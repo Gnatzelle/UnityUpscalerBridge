@@ -515,12 +515,21 @@ struct Twin12 {
 };
 static Twin12 g_twins12[8];
 
+// Field by field: D3D12_RESOURCE_DESC has padding after Dimension, garbage in a GetDesc() copy, so memcmp missed
+// matching twins now and then (Valheim recreated them every few seconds).
+static bool SameDesc(const D3D12_RESOURCE_DESC& a, const D3D12_RESOURCE_DESC& b) {
+    return a.Dimension == b.Dimension && a.Alignment == b.Alignment && a.Width == b.Width && a.Height == b.Height &&
+           a.DepthOrArraySize == b.DepthOrArraySize && a.MipLevels == b.MipLevels && a.Format == b.Format &&
+           a.SampleDesc.Count == b.SampleDesc.Count && a.SampleDesc.Quality == b.SampleDesc.Quality &&
+           a.Layout == b.Layout && a.Flags == b.Flags;
+}
+
 static Twin12* Dx12Twin(ID3D12Resource* out) {
     D3D12_RESOURCE_DESC want = out->GetDesc();
     want.Flags = (want.Flags | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) &
                  ~(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
     for (Twin12& t : g_twins12)
-        if (t.tex && memcmp(&t.desc, &want, sizeof want) == 0) return t.lastUse = ++g_twinClock, &t;
+        if (t.tex && SameDesc(t.desc, want)) return t.lastUse = ++g_twinClock, &t;
     UINT64 completed = GpuCompleted();
     Twin12* slot = nullptr;
     for (Twin12& t : g_twins12)
