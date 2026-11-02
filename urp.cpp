@@ -103,10 +103,16 @@ static void ResolveAsset() {
     g_asset.ok = ok;
 }
 
-static bool D3D11Renderer() {
+static int UrpRenderer() {
     static int renderer = -1;  // main thread
     if (renderer < 0) renderer = MainThreadRenderer();
-    return renderer == kRendererD3D11;
+    return renderer;
+}
+// TAA upscaling reads the FSR pass's bound target and copies with D3D11: D3D11 only.
+static bool D3D11Renderer() { return UrpRenderer() == kRendererD3D11; }
+// URP TAA and Force TAA: D3D11, or D3D12 through ngx.cpp's output twin; an upscaling frame on D3D12 keeps URP's passes.
+static bool TaaRenderer(bool upscale) {
+    return UrpRenderer() == kRendererD3D11 || (UrpRenderer() == kRendererD3D12 && !upscale);
 }
 
 // A frame from URP's camera data; `upscale`: output at the camera's pixel size (STP), else at render size (TAA).
@@ -257,7 +263,7 @@ static void HookedFsrPass(void* self, uint8_t* data, uint8_t* ctx, const MethodI
 // --- TAA (TemporalAA.Render) ---
 // Record keeps the camera's frame; the TAA blit's execute (TemporalAA's first TaaPassData lambda) queues NGX into its
 // destination instead; the history copy after it still runs (harmless). The destination is a plain render target:
-// D3D11 writes it through ngx.cpp's UAV twin. shortcut: D3D11 only; on D3D12 / Vulkan (no twin yet) URP's TAA runs.
+// D3D11 and D3D12 write it through ngx.cpp's output twin; on Vulkan (no twin) URP's TAA runs.
 static struct {
     TaaRecordFn origRecord;
     PassFn origExecute;
@@ -269,7 +275,7 @@ static struct {
 static void HookedUrpTaaRecord(void* renderGraph, void* material, uint8_t* cd, void* src, void* depth, void* mv, void* dst,
                                const MethodInfo* method) {
     bool upscale = Upscale17(cd);
-    g_urpTaa.pending = !g_disabled && g_opt.taa && cd && D3D11Renderer() ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
+    g_urpTaa.pending = !g_disabled && g_opt.taa && cd && TaaRenderer(upscale) ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
     if (upscale && g_urpTaa.pending) *reinterpret_cast<float*>(cd + g_up17.cdSharpness) = 0.0f;  // see NoFinalSharpening
     g_urpTaa.origRecord(renderGraph, material, cd, src, depth, mv, dst, method);
 }
@@ -378,7 +384,7 @@ static uint8_t* HookedCreateCameraData(void* frameData, void* camera, void* addi
     uint8_t* cd = g_urpForce.orig(frameData, camera, additionalData, method);
     auto field = [&](size_t offset) { return reinterpret_cast<int*>(cd + offset); };
     if (cd && g_opt.forceTaa && g_opt.taa && !g_disabled && *field(g_urpForce.type) == kCameraGame &&
-        *field(g_urpForce.msaa) <= 1 && *field(g_urpForce.aa) != kUrpTaa && D3D11Renderer())
+        *field(g_urpForce.msaa) <= 1 && *field(g_urpForce.aa) != kUrpTaa && TaaRenderer(false))
         *field(g_urpForce.aa) = kUrpTaa;
     return cd;
 }
@@ -414,7 +420,7 @@ static bool ResolveCameraData(void* cameraData, bool isStruct) {
 // --- URP 14-16 TAA (TemporalAA.ExecutePass, no render graph) ---
 // ExecutePass(cmd, material, ref CameraData, RTHandle source, RTHandle destination, RenderTexture motionVectors) is
 // replaced by NGX writing `destination`; depth is the renderer's depth copy (_CameraDepthTexture, what URP's TAA
-// shader samples), else its depth attachment. D3D11 only, as URP 17's TAA path (no D3D12 / Vulkan output twin).
+// shader samples), else its depth attachment. D3D11 / D3D12, as URP 17's TAA path (no Vulkan output twin).
 using Taa14Fn = void (*)(void* cmd, void* material, uint8_t* cd, uint8_t* source, uint8_t* destination, void* mv,
                          const MethodInfo* method);
 static struct {
@@ -479,7 +485,7 @@ static void HookedTaa14(void* cmd, void* material, uint8_t* cd, uint8_t* source,
     bool upscale = g_urpUp.ready && cd && *reinterpret_cast<int*>(cd + g_urpUp.cdScaling) == kScalingUpscale &&
                    *reinterpret_cast<int*>(cd + g_urpUp.cdFilter) == kCameraFilterFsr &&
                    *reinterpret_cast<float*>(cd + g_urpUp.cdScale) < 0.99f;
-    Frame* f = !g_disabled && g_opt.taa && cd && cmd && D3D11Renderer() ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
+    Frame* f = !g_disabled && g_opt.taa && cd && cmd && TaaRenderer(upscale) ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
     if (f) {
         auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_urp14.renderer);
         bool universal = renderer && ObjectClass(renderer) == g_urp14.universalRenderer;
@@ -549,7 +555,7 @@ static void HookedInitCamera(void* camera, uint8_t* additional, bool resolveFina
     int* aa = additional ? reinterpret_cast<int*>(additional + g_urp14Force.aa) : nullptr;
     int original = aa ? *aa : 0;
     bool force = aa && g_urp14Force.additionalSeen && g_opt.forceTaa && g_opt.taa && !g_disabled && original != kUrpTaa &&
-                 camera && D3D11Renderer() && CameraTypeOf(camera) == kCameraGame;
+                 camera && TaaRenderer(false) && CameraTypeOf(camera) == kCameraGame;
     if (force) *aa = kUrpTaa;
     // Upscaling: game cameras that will run TAA (post-processing on, TAA their own or forced) get the render scale and
     // FSR filter (see SwapAsset).

@@ -327,14 +327,15 @@ static bool Evaluate(const Frame& f, Feature& feature, void* target, void* outpu
 
 // Hands our list to Unity with the states NGX needs; Unity barriers from its tracked states and
 // records these as the states afterwards.
-static void SubmitD3D12(int slot, const Frame& f) {
+static void SubmitD3D12(int slot, const Frame& f, bool copiedIntoOutput) {
     constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     UnityD3D12ResourceState states[5];
     int n = 0;
     for (void* input : {f.color, f.depth, f.mv, f.exposure})
         if (input) states[n++] = {static_cast<ID3D12Resource*>(input), kRead, kRead};
-    states[n++] = {static_cast<ID3D12Resource*>(f.output), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                   D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
+    constexpr auto kOut = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    const auto out = copiedIntoOutput ? D3D12_RESOURCE_STATE_COPY_DEST : kOut;
+    states[n++] = {static_cast<ID3D12Resource*>(f.output), out, out};
     g_d12.done[slot] = g_d12.lastSubmit = g_d3d12->executeCommandList(g_d12.list[slot], n, states);
 }
 
@@ -399,6 +400,7 @@ static void ConfigureNgxEvent(IUnityInterfaces* interfaces) {
     if (!configure) return Log("D3D12: no ConfigureEvent (IUnityGraphicsD3D12v6+), NGX may be out of order with graphics jobs");
     const UnityD3D12EventConfig config{1, 2 | 4 | 8, false};
     configure(kNgxEvent, &config);
+    for (int slot = 0; slot < 16; slot++) configure(kGlEvent + slot, &config);  // PPv1's GL.IssuePluginEvent ids
     Log("D3D12: NGX event configured (IUnityGraphicsD3D12v%d: flush recorded work, sync worker threads)", v7 ? 7 : 6);
 }
 
@@ -502,6 +504,49 @@ static ID3D11Resource* Dx11Writable(ID3D11Resource* out) {
     return slot->tex;
 }
 
+// D3D12: the same twin idea. Ours, created as a UAV and kept there between uses; the copy into the game's target is
+// recorded in our list after NGX, with Unity putting the target into COPY_DEST first. A twin is only replaced once
+// the GPU has finished the last list that used it.
+struct Twin12 {
+    ID3D12Resource* tex;
+    D3D12_RESOURCE_DESC desc;
+    unsigned lastUse;
+    UINT64 lastSubmit;
+};
+static Twin12 g_twins12[8];
+
+static Twin12* Dx12Twin(ID3D12Resource* out) {
+    D3D12_RESOURCE_DESC want = out->GetDesc();
+    want.Flags = (want.Flags | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) &
+                 ~(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
+    for (Twin12& t : g_twins12)
+        if (t.tex && memcmp(&t.desc, &want, sizeof want) == 0) return t.lastUse = ++g_twinClock, &t;
+    UINT64 completed = GpuCompleted();
+    Twin12* slot = nullptr;
+    for (Twin12& t : g_twins12)
+        if (!t.tex || (t.lastSubmit <= completed && (!slot || (slot->tex && t.lastUse < slot->lastUse)))) {
+            slot = &t;
+            if (!t.tex) break;
+        }
+    if (!slot) return nullptr;  // all eight still in flight
+    if (slot->tex) slot->tex->Release(), slot->tex = nullptr;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    HRESULT hr = g_d3d12->getDevice()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &want,
+                                                               D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                               IID_PPV_ARGS(&slot->tex));
+    if (FAILED(hr)) {
+        slot->tex = nullptr;
+        Log("cannot create a D3D12 UAV twin of the output (format %d, samples %u, 0x%08X)", want.Format,
+            want.SampleDesc.Count, hr);
+        return nullptr;
+    }
+    slot->desc = want, slot->lastUse = ++g_twinClock, slot->lastSubmit = 0;
+    Log("D3D12 output has no UAV: evaluating into a %llux%u twin (format %d), copied back", want.Width, want.Height,
+        want.Format);
+    return slot;
+}
+
 void __stdcall OnRenderEvent(int, void* data) {
     if (g_disabled) return;
     Frame queued = *static_cast<const Frame*>(data);
@@ -565,9 +610,14 @@ void __stdcall OnRenderEvent(int, void* data) {
         return;
     }
 
-    // shortcut: no D3D12 twin yet; a render-target-only output (PPv1/PPv2) needs D3D11.
-    if (!(static_cast<ID3D12Resource*>(f.output)->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
-        return Disable("D3D12 output is not UAV-capable (PPv1/PPv2 need -force-d3d11)", 0);
+    auto output = static_cast<ID3D12Resource*>(f.output);
+    Twin12* twin = nullptr;
+    if (!(output->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && !(twin = Dx12Twin(output))) {
+        static bool logged;  // render thread
+        if (!logged && (logged = true)) Log("%s: no D3D12 output twin available, frame skipped", f.source);
+        return;
+    }
+    ID3D12Resource* target = twin ? twin->tex : output;
     ReleaseRetired(false);
     int slot = AcquireList();
     if (slot < 0) return Disable("cannot get a D3D12 command list", 0);
@@ -575,9 +625,21 @@ void __stdcall OnRenderEvent(int, void* data) {
     g_d12.alloc[slot]->Reset();
     list->Reset(g_d12.alloc[slot], nullptr);
     Feature* feature = EnsureFeature(f.key, f.init, list);
-    bool ok = feature && Evaluate(f, *feature, list, f.output);
+    bool ok = feature && Evaluate(f, *feature, list, target);
+    if (ok && twin) {  // NGX leaves the twin as a UAV; copy it into the game's target (COPY_DEST, set by Unity)
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition = {target, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE};
+        list->ResourceBarrier(1, &b);
+        list->CopyResource(output, target);
+        std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+        list->ResourceBarrier(1, &b);
+    }
     list->Close();
-    if (ok) SubmitD3D12(slot, f);
+    if (!ok) return;
+    SubmitD3D12(slot, f, twin != nullptr);
+    if (twin) twin->lastSubmit = g_d12.lastSubmit;
 }
 
 // 16-byte handles go by pointer (to a copy), 8-byte ones by value.

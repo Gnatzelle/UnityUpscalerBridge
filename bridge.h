@@ -262,6 +262,7 @@ extern unsigned g_frameIndex;
 
 constexpr int kRendererD3D11 = 2, kRendererD3D12 = 18, kRendererVulkan = 21;  // UnityGfxRenderer
 constexpr int kNgxEvent = 0x48463244;  // plugin event id of the NGX evaluation ("HF2D")
+constexpr int kGlEvent = 0x48463260;   // PPv1: + g_frames slot (GL.IssuePluginEvent carries no data pointer)
 constexpr size_t kNoField = ~size_t{0};  // optional field absent in this HDRP version
 // Unity DLSSFeatureFlags as HDRP's DLSS pass sets them (IsHDR | MVLowRes | DepthInverted), plus AutoExposure
 // for passes that have no exposure value to hand over.

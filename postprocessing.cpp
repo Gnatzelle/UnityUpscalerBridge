@@ -357,7 +357,6 @@ void InstallPpv2Hooks() {
 // GetNativeTexturePtr; motion vectors and depth are Unity's camera textures, which v1's TAA requests from the camera
 // (found by global name as for PPv2). v1 records no command buffer: NGX is queued with GL.IssuePluginEvent, whose
 // callback only gets an event id, which carries the g_frames slot.
-constexpr int kGlEvent = 0x48463260;  // + g_frames slot
 
 static struct {
     void (*orig)(uint8_t* self, void* source, void* destination, const MethodInfo* method);
@@ -382,8 +381,9 @@ void __stdcall OnGlEvent(int eventId) { OnRenderEvent(0, &g_frames[(eventId - kG
 
 static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, const MethodInfo* method) {
     g_pp1.bridged = false;
-    // D3D11 only: v1's destination is a plain render target, which NGX cannot write on D3D12 / Vulkan (no output copy).
-    if (!g_disabled && g_opt.taa && source && destination && Renderer() == kRendererD3D11) {
+    // D3D11 / D3D12: v1's destination is a plain render target, written through ngx.cpp's output twin (none on Vulkan).
+    if (!g_disabled && g_opt.taa && source && destination &&
+        (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12)) {
         EnsureGlobalIds();
         void* color = NativeTexture(source);
         void* output = NativeTexture(destination);
