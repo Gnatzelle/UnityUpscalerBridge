@@ -400,6 +400,7 @@ static void ConfigureNgxEvent(IUnityInterfaces* interfaces) {
     if (!configure) return Log("D3D12: no ConfigureEvent (IUnityGraphicsD3D12v6+), NGX may be out of order with graphics jobs");
     const UnityD3D12EventConfig config{1, 2 | 4 | 8, false};
     configure(kNgxEvent, &config);
+    configure(kNgxEvent + 1, &config);                                           // copy events
     for (int slot = 0; slot < 16; slot++) configure(kGlEvent + slot, &config);  // PPv1's GL.IssuePluginEvent ids
     Log("D3D12: NGX event configured (IUnityGraphicsD3D12v%d: flush recorded work, sync worker threads)", v7 ? 7 : 6);
 }
@@ -434,6 +435,7 @@ int MainThreadRenderer() {
 }
 
 static bool DetectApi(void* anyGameResource) {
+    if (g_d3d12) return true;  // already found by an earlier copy event
     // Unity's answer first: a Vulkan texture pointer is a VkImage*, not something to QueryInterface. So the plugin scan
     // runs here unconditionally, not at UnityRenderer's once-a-second pace.
     if (!g_unityInterfaces) g_unityInterfaces = InterfacesFromLoadedPlugin();
@@ -859,9 +861,29 @@ static unsigned g_copyIndex;  // main thread
 
 static void __stdcall OnCopyEvent(int, void* data) {
     auto* job = static_cast<CopyJob*>(data);
-    auto* dst = static_cast<ID3D11Resource*>(ResolveTexture(job->dst));
-    auto* src = static_cast<ID3D11Resource*>(ResolveTexture(job->src));
-    if (!dst || !src) return;
+    void* dstNative = ResolveTexture(job->dst);
+    void* srcNative = ResolveTexture(job->src);
+    if (g_disabled || !dstNative || !srcNative) return;
+    // D3D12: recorded in our own list, Unity putting the two textures into copy states first. The copy can come
+    // before the frame's first NGX event, so the API may be found here.
+    if (g_d3d12 || UnityRenderer() == kRendererD3D12) {
+        if (!g_d3d12 && !DetectApi(dstNative)) return;
+        auto dst = static_cast<ID3D12Resource*>(dstNative), src = static_cast<ID3D12Resource*>(srcNative);
+        ReleaseRetired(false);
+        int slot = AcquireList();
+        if (slot < 0) return Disable("cannot get a D3D12 command list", 0);
+        ID3D12GraphicsCommandList* list = g_d12.list[slot];
+        g_d12.alloc[slot]->Reset();
+        list->Reset(g_d12.alloc[slot], nullptr);
+        list->CopyResource(dst, src);
+        list->Close();
+        UnityD3D12ResourceState states[2] = {{dst, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_DEST},
+                                             {src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE}};
+        g_d12.done[slot] = g_d12.lastSubmit = g_d3d12->executeCommandList(list, 2, states);
+        return;
+    }
+    auto* dst = static_cast<ID3D11Resource*>(dstNative);
+    auto* src = static_cast<ID3D11Resource*>(srcNative);
     ID3D11Device* device = nullptr;
     dst->GetDevice(&device);
     ID3D11DeviceContext* context = nullptr;

@@ -237,7 +237,7 @@ static void DrawStatusTab(void*) {
     a.ItemTooltip(UrpUpscaleAvailable() ? "Below 1.00: URP renders at this scale and the TAA frame is\n"
                                           "upscaled to the output by OptiScaler\n"
                                           "(needs TAA, the game's or Force TAA).\n1.00: off."
-                                        : "Needs URP 14-17 TAA (D3D11)");
+                                        : "Needs URP TAA: URP 14-16 on D3D11 / D3D12, URP 17 on D3D11");
     a.Disabled(false);
     toggle("HDRP FSR 1 -> TAAU (experimental)", g_opt.fsr1Taau, "Fsr1ToTaau", Fsr1SwapAvailable(),
            "Ticked: when the game uses HDRP's FSR 1 with TAA, TAA upscales to\n"

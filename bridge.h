@@ -274,7 +274,7 @@ void Disable(const char* why, int result);
 // ngx.cpp
 void SetCamera(Frame& f, void* camera);  // main thread: near/far/FOV from a UnityEngine.Camera
 void JitterTransparents(void* camera);   // main thread: Camera.useJitteredProjectionMatrixForTransparentRendering
-void IssueCopyEvent(void* cmd, void* dst, void* src);  // D3D11 CopyResource on the render thread, in cmd's order
+void IssueCopyEvent(void* cmd, void* dst, void* src);  // D3D11 / D3D12 CopyResource on the render thread, in cmd's order
 int UnityRenderer();       // UnityGfxRenderer, -1 without Unity's plugin interfaces
 int MainThreadRenderer();  // main thread: UnityRenderer(), else SystemInfo.graphicsDeviceType
 float RenderFraction(uint32_t outW, uint32_t outH, uint32_t quality);

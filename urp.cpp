@@ -15,6 +15,7 @@ static struct {
 static void* HandleNative(const uint8_t* handle) { return TextureHandleRef(handle, g_urp.toRt, g_urp.handleSize); }
 
 static bool D3D11Renderer();
+static int UrpRenderer();
 
 // QualitySettings.activeColorSpace for the log (Gamma 0, Linear 1). Main thread.
 static const char* ColorSpaceName() {
@@ -58,9 +59,11 @@ struct AssetSwap {
     int filter = 0;
 };
 
-static AssetSwap SwapAsset(void* camera, bool taa) {
+// `d3d12`: the caller's upscaling path also works on D3D12 (URP 14-16; URP 17 reads the FSR pass's bound target).
+static AssetSwap SwapAsset(void* camera, bool taa, bool d3d12) {
     AssetSwap swap;
-    if (!g_asset.ok || !g_opt.taa || g_disabled || !camera || !D3D11Renderer()) return swap;
+    bool api = D3D11Renderer() || (d3d12 && UrpRenderer() == kRendererD3D12);
+    if (!g_asset.ok || !g_opt.taa || g_disabled || !camera || !api) return swap;
     uint8_t* asset = reinterpret_cast<uint8_t* (*)(const MethodInfo*)>(Code(g_asset.getAsset))(g_asset.getAsset);
     if (!asset) return swap;
     float own = *reinterpret_cast<float*>(asset + g_asset.scale);
@@ -379,7 +382,7 @@ static uint8_t* HookedCreateCameraData(void* frameData, void* camera, void* addi
     // TAA if the camera runs post-processing (URP's TAA is part of it) and its own mode is TAA or Force TAA switches it.
     AssetSwap swap;
     if (auto* extra = static_cast<uint8_t*>(additionalData); g_up17.ready && extra && extra[g_up17.ownPost])
-        swap = SwapAsset(camera, g_opt.forceTaa || *reinterpret_cast<int*>(extra + g_up17.ownAa) == kUrpTaa);
+        swap = SwapAsset(camera, g_opt.forceTaa || *reinterpret_cast<int*>(extra + g_up17.ownAa) == kUrpTaa, false);
     OnExit restore{[&] { RestoreAsset(swap); }};
     uint8_t* cd = g_urpForce.orig(frameData, camera, additionalData, method);
     auto field = [&](size_t offset) { return reinterpret_cast<int*>(cd + offset); };
@@ -485,7 +488,7 @@ static void HookedTaa14(void* cmd, void* material, uint8_t* cd, uint8_t* source,
     bool upscale = g_urpUp.ready && cd && *reinterpret_cast<int*>(cd + g_urpUp.cdScaling) == kScalingUpscale &&
                    *reinterpret_cast<int*>(cd + g_urpUp.cdFilter) == kCameraFilterFsr &&
                    *reinterpret_cast<float*>(cd + g_urpUp.cdScale) < 0.99f;
-    Frame* f = !g_disabled && g_opt.taa && cd && cmd && TaaRenderer(upscale) ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
+    Frame* f = !g_disabled && g_opt.taa && cd && cmd && TaaRenderer(false) ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
     if (f) {
         auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_urp14.renderer);
         bool universal = renderer && ObjectClass(renderer) == g_urp14.universalRenderer;
@@ -560,7 +563,7 @@ static void HookedInitCamera(void* camera, uint8_t* additional, bool resolveFina
     // Upscaling: game cameras that will run TAA (post-processing on, TAA their own or forced) get the render scale and
     // FSR filter (see SwapAsset).
     bool post = additional && additional[g_urp14Force.post];
-    AssetSwap swap = g_urpUp.ready && post ? SwapAsset(camera, force || original == kUrpTaa) : AssetSwap{};
+    AssetSwap swap = g_urpUp.ready && post ? SwapAsset(camera, force || original == kUrpTaa, true) : AssetSwap{};
     OnExit restore{[&] {
         RestoreAsset(swap);
         if (force) *aa = original;
@@ -649,9 +652,11 @@ void InstallUrpHooks() {
 
 bool UrpStpHooked() { return g_stp.origRecord != nullptr; }
 bool UrpTaaHooked() { return g_urpTaa.origRecord != nullptr || g_urp14.orig != nullptr; }
-// TAA upscaling is D3D11 only (see D3D11Renderer); Unity's answer is thread safe (the menu asks from the present thread).
+// TAA upscaling: URP 14-16 on D3D11 / D3D12, URP 17 on D3D11 only. Unity's answer is thread safe (the menu asks from
+// the present thread); -1 without Unity's interfaces (Wine) leaves it to the gates in SwapAsset.
 bool UrpUpscaleAvailable() {
-    int renderer = UnityRenderer();  // -1 without Unity's interfaces (Wine): leave it to the D3D11 gate
-    return (g_urpUp.ready || g_up17.ready) && (renderer < 0 || renderer == kRendererD3D11);
+    int renderer = UnityRenderer();
+    bool d3d11 = renderer < 0 || renderer == kRendererD3D11;
+    return (g_urpUp.ready && (d3d11 || renderer == kRendererD3D12)) || (g_up17.ready && d3d11);
 }
 bool UrpForceTaaAvailable() { return g_urpForce.orig != nullptr || g_urp14Force.origCamera != nullptr; }
