@@ -799,17 +799,37 @@ static bool LeadsTo(const void* object, const void* value, int hops) {
     return false;
 }
 
+// Unity's TextureFromRenderBuffer does not check that the surface has a texture yet: D3D12 dereferences its texture
+// holder unchecked (a URP target not yet created on the GPU crashed Touhou at a camera change). The fault comes before
+// Unity takes any lock (PEAK disassembly), so it is caught and the texture treated as absent: that copy or frame is
+// skipped instead.
+static void* SafeFromRenderBuffer(void* surface) {
+    __try {
+        return g_rbApi.fromRenderBuffer(surface);
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return reinterpret_cast<void*>(1);  // marker: faulted (never a real resource, which is aligned)
+    }
+}
+
+static void* FromRenderBuffer(void* surface) {
+    void* r = SafeFromRenderBuffer(surface);
+    if (r != reinterpret_cast<void*>(1)) return r;
+    static bool logged;  // render thread
+    if (!logged && (logged = true)) Log("textures: a render surface had no GPU texture yet (Unity's lookup faulted), skipped");
+    return nullptr;
+}
+
 // Render thread, on a texture with GetNativeTexturePtr's answer: where the render-thread surface is.
 static void FindSurface(const RenderBuffers& rb) {
     for (void* proxy : {rb.color, rb.depth})  // single-threaded rendering: the buffer is the surface itself
-        if (proxy && LeadsTo(proxy, rb.check, 2) && g_rbApi.fromRenderBuffer(proxy) == rb.check) {
+        if (proxy && LeadsTo(proxy, rb.check, 2) && FromRenderBuffer(proxy) == rb.check) {
             g_rbSurface = kSurfaceDirect;
             return Log("textures: render buffers are the render thread's surfaces (single-threaded rendering)");
         }
     for (ptrdiff_t k = 0; k < 0x100; k += sizeof(void*))
         for (void* proxy : {rb.color, rb.depth}) {
             void* surface = proxy && ReadableBytes(static_cast<uint8_t*>(proxy) + k, 8) ? *reinterpret_cast<void**>(static_cast<uint8_t*>(proxy) + k) : nullptr;
-            if (surface && LeadsTo(surface, rb.check, 2) && g_rbApi.fromRenderBuffer(surface) == rb.check) {
+            if (surface && LeadsTo(surface, rb.check, 2) && FromRenderBuffer(surface) == rb.check) {
                 g_rbSurface = k;
                 return Log("textures: threaded rendering, render-thread surface at +0x%zX of each render buffer", static_cast<size_t>(k));
             }
@@ -820,7 +840,7 @@ static void FindSurface(const RenderBuffers& rb) {
 static void* SurfaceTexture(void* proxy) {
     if (!proxy) return nullptr;
     void* surface = g_rbSurface == kSurfaceDirect ? proxy : *reinterpret_cast<void**>(static_cast<uint8_t*>(proxy) + g_rbSurface);
-    return surface ? g_rbApi.fromRenderBuffer(surface) : nullptr;
+    return surface ? FromRenderBuffer(surface) : nullptr;
 }
 
 void* ResolveTexture(void* ref) {
