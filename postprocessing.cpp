@@ -1,0 +1,450 @@
+// postprocessing.cpp: Post Processing Stack v1 / v2 TAA (built-in pipeline), Force TAA, global-texture lookup.
+#include "bridge.h"
+
+// --- Post Processing Stack v2 (built-in pipeline): TemporalAntialiasing.Render(PostProcessRenderContext) ---
+// PPv2 hands TAA its textures as RenderTargetIdentifiers, often temporary-RT ids with no Texture object behind them,
+// and Unity's camera motion vectors are not reachable from scripts at all. So PPv2's own TAA draw runs and the render
+// thread reads what it used: our command buffer binds the source first (captured), then right after PPv2's draw a
+// plugin event reads the still-bound destination and shader inputs (motion vectors, depth), and NGX overwrites the
+// destination. A frame missing a texture keeps PPv2's result. Only configured global names (PpMotionVectors / PpDepth,
+// for games whose TAA inputs are not the camera's own) are looked up on the main thread: GetNativeTexturePtr waits for
+// Unity's render thread (R.E.P.O.: ~180 us per call, ~1 ms per frame), the bound inputs cost nothing.
+// shortcut: D3D11 only. D3D12 has no bound-state query (OMGetRenderTargets), so the identifiers would have to be
+// mapped to resources another way.
+constexpr int kCaptureEvent = 0x48463250;  // + 0: source bound by us, + 1: after PPv2's TAA draw
+using SetRtFn = void (*)(void* cmd, const void* rt, const MethodInfo* method);
+
+static struct {
+    void (*orig)(uint8_t* self, uint8_t* ctx, const MethodInfo* method);
+    const MethodInfo *setRt, *whiteTexture;               // CommandBuffer.SetRenderTarget(rt), Texture2D.whiteTexture
+    const MethodInfo* propertyToId;                       // Shader.PropertyToID(string)
+    void* propertyToIdIcall;
+    const MethodInfo* getGlobal;                          // Shader.GetGlobalTexture(int)
+    const MethodInfo* depthBufferPtr;                     // RenderTexture.GetNativeDepthBufferPtr()
+    int mvId, depthId;
+    bool mvNamed, depthNamed;  // configured names differing from Unity's
+    void* whiteIcall;
+    size_t cmd, source, width, height, camera, format;  // PostProcessRenderContext (destination is read bound)
+    size_t jitter, reset;                                             // TemporalAntialiasing
+    int32_t rtiSize;
+    bool apiChecked;
+    ID3D11DeviceContext* context;  // set once on the main thread, used on the render thread
+} g_pp;
+
+static void __stdcall OnCaptureEvent(int eventId, void* data) {
+    Frame& f = *static_cast<Frame*>(data);
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3D11DepthStencilView* dsv = nullptr;
+    g_pp.context->OMGetRenderTargets(1, &rtv, &dsv);
+    auto resource = [](ID3D11View* view) -> void* {
+        if (!view) return nullptr;
+        ID3D11Resource* r = nullptr;
+        view->GetResource(&r);
+        r->Release();  // Unity keeps the texture alive for the frame
+        view->Release();
+        return r;
+    };
+    void* color = resource(rtv);
+    resource(dsv);
+    if (eventId == kCaptureEvent) {  // before PPv2's TAA: its source bound by us
+        f.color = color;
+        return;
+    }
+    // Right after PPv2's TAA draw: its destination is still bound, and so are the textures its shader read. Motion
+    // vectors are the two-channel 16/32-bit float one, depth the one created for depth-stencil use; whatever the game
+    // names them. Only fills what the main-thread lookups did not find.
+    f.output = color;
+    // Upscalers write at most 16 bits per channel; a 4x32-bit float target (R.E.P.O.'s screen camera) came back black
+    // while NGX reported success. Such frames keep PPv2's own result.
+    if (D3D11_TEXTURE2D_DESC od; Dx11Desc(color, od) && od.Format >= DXGI_FORMAT_R32G32B32A32_TYPELESS &&
+                                 od.Format <= DXGI_FORMAT_R32G32B32A32_SINT)
+        f.output = nullptr;
+    ID3D11ShaderResourceView* srv[16] = {};
+    g_pp.context->PSGetShaderResources(0, 16, srv);
+    for (ID3D11ShaderResourceView* view : srv) {
+        void* r = resource(view);
+        D3D11_TEXTURE2D_DESC d;
+        if (!Dx11Desc(r, d) || d.Width < f.init.inW || d.Height < f.init.inH) continue;
+        bool twoChannel = (d.Format >= DXGI_FORMAT_R16G16_TYPELESS && d.Format <= DXGI_FORMAT_R16G16_SINT) ||
+                          (d.Format >= DXGI_FORMAT_R32G32_TYPELESS && d.Format <= DXGI_FORMAT_R32G32_SINT);
+        if (!f.depth && (d.BindFlags & D3D11_BIND_DEPTH_STENCIL)) f.depth = r;
+        else if (!f.mv && twoChannel) f.mv = r;
+    }
+    static const void* described[8];  // render thread: the first 8 cameras' textures, once each
+    auto* slot = std::find(std::begin(described), std::end(described), f.key);
+    if (slot == std::end(described) && (slot = std::find(std::begin(described), std::end(described), nullptr)) != std::end(described)) {
+        *slot = f.key;
+        Log("PPv2 camera %p (%ux%u):", f.key, f.init.inW, f.init.inH);
+        LogFrameTextures(f);
+    }
+}
+
+// Shared by PPv1 and PPv2: Shader.PropertyToID / GetGlobalTexture(int) and RenderTexture.GetNativeDepthBufferPtr. Install thread, metadata only; true when globals can be looked up.
+bool ResolveGlobalTextureApi() {
+    static bool done, ok;
+    if (done) return ok;
+    done = true;
+    void* shader = FindClass("UnityEngine", "Shader");
+    g_pp.propertyToId = shader ? il2cpp.methodFromName(shader, "PropertyToID", 1) : nullptr;
+    if (!g_pp.propertyToId && il2cpp.resolveIcall) g_pp.propertyToIdIcall = il2cpp.resolveIcall("UnityEngine.Shader::PropertyToID");
+    void* renderTexture = FindClass("UnityEngine", "RenderTexture");
+    g_pp.depthBufferPtr = renderTexture ? il2cpp.methodFromName(renderTexture, "GetNativeDepthBufferPtr", 0) : nullptr;
+    if (g_pp.depthBufferPtr && IsStub(g_pp.depthBufferPtr)) g_pp.depthBufferPtr = nullptr;
+    void* int32 = FindClass("System", "Int32");
+    void* iter = nullptr;
+    while (const MethodInfo* m = shader ? il2cpp.classGetMethods(shader, &iter) : nullptr)  // GetGlobalTexture(int), not (string)
+        if (!strcmp(il2cpp.methodGetName(m), "GetGlobalTexture") && il2cpp.methodGetParamCount(m) == 1 &&
+            il2cpp.classFromType(il2cpp.methodGetParam(m, 0)) == int32 && !IsStub(m))
+            g_pp.getGlobal = m;
+    return ok = (g_pp.propertyToId || g_pp.propertyToIdIcall) && il2cpp.stringNew;
+}
+
+// The configured motion-vector / depth names as shader property ids; main thread, once.
+// Shader.PropertyToID(name); main thread, after ResolveGlobalTextureApi.
+int ShaderPropertyId(const char* name) {
+    void* text = il2cpp.stringNew(name);
+    return g_pp.propertyToId ? reinterpret_cast<int (*)(void*, const MethodInfo*)>(Code(g_pp.propertyToId))(text, g_pp.propertyToId)
+                             : reinterpret_cast<int (*)(void*)>(g_pp.propertyToIdIcall)(text);
+}
+
+static void EnsureGlobalIds() {
+    static bool done;
+    if (done) return;
+    done = true;
+    g_pp.mvId = ShaderPropertyId(g_opt.ppMotionVectors);
+    g_pp.depthId = ShaderPropertyId(g_opt.ppDepth);
+    g_pp.mvNamed = strcmp(g_opt.ppMotionVectors, "_CameraMotionVectorsTexture") != 0;
+    g_pp.depthNamed = strcmp(g_opt.ppDepth, "_CameraDepthTexture") != 0;
+    Log("motion vectors from %s, depth from %s (global textures; PPv2 reads Unity's own from its bound TAA inputs)",
+        g_opt.ppMotionVectors, g_opt.ppDepth);
+}
+
+// Native resource of the texture currently set globally under `id` (null if none or not a Texture object).
+void* GlobalNative(int id) {
+    if (!g_pp.getGlobal) return nullptr;
+    void* texture = reinterpret_cast<void* (*)(int, const MethodInfo*)>(Code(g_pp.getGlobal))(id, g_pp.getGlobal);
+    return texture ? NativeTexture(texture) : nullptr;
+}
+
+// The depth texture set globally under `id`. A global naming a RenderTexture whose colour is not depth-like (The Long
+// Dark's _MergedDepthTexture: an RGBA16F motion-vector target) stands for that target's depth buffer.
+static void* GlobalDepthNative(int id) {
+    if (!g_pp.getGlobal) return nullptr;
+    void* texture = reinterpret_cast<void* (*)(int, const MethodInfo*)>(Code(g_pp.getGlobal))(id, g_pp.getGlobal);
+    void* native = texture ? NativeTexture(texture) : nullptr;
+    static void* renderTexture = FindClass("UnityEngine", "RenderTexture");  // main thread
+    D3D11_TEXTURE2D_DESC d;
+    if (!native || !g_pp.depthBufferPtr || ObjectClass(texture) != renderTexture || !Dx11Desc(native, d) ||
+        DepthLikeFormat(d.Format))
+        return native;
+    void* depth = reinterpret_cast<void* (*)(void*, const MethodInfo*)>(Code(g_pp.depthBufferPtr))(texture, g_pp.depthBufferPtr);
+    return depth ? depth : native;
+}
+
+// Size and HDR-ness of a native D3D11 or D3D12 texture.
+bool TextureSize(void* native, uint32_t& w, uint32_t& h, bool& hdr) {
+    auto unknown = static_cast<IUnknown*>(native);
+    ID3D11Texture2D* t11 = nullptr;
+    ID3D12Resource* t12 = nullptr;
+    DXGI_FORMAT format;
+    if (!unknown) return false;
+    if (SUCCEEDED(unknown->QueryInterface(IID_PPV_ARGS(&t11)))) {
+        D3D11_TEXTURE2D_DESC d;
+        t11->GetDesc(&d);
+        t11->Release();
+        w = d.Width, h = d.Height, format = d.Format;
+    } else if (SUCCEEDED(unknown->QueryInterface(IID_PPV_ARGS(&t12)))) {
+        D3D12_RESOURCE_DESC d = t12->GetDesc();
+        t12->Release();
+        w = static_cast<uint32_t>(d.Width), h = d.Height, format = d.Format;
+    } else {
+        return false;
+    }
+    hdr = (format >= DXGI_FORMAT_R32G32B32A32_TYPELESS && format <= DXGI_FORMAT_R32G32B32A32_SINT) ||
+          (format >= DXGI_FORMAT_R16G16B16A16_TYPELESS && format <= DXGI_FORMAT_R16G16B16A16_SINT) ||
+          format == DXGI_FORMAT_R11G11B10_FLOAT;
+    return true;
+}
+
+// PPv2's TAA is bridged on D3D11 only: take the device context off an engine texture, once, on the main thread.
+// PPv1/PPv2 read texture sizes and formats through D3D: on Vulkan (a texture pointer is a VkImage*) both step aside.
+static int Renderer() {
+    static int renderer = -1;  // main thread
+    if (renderer < 0) renderer = MainThreadRenderer();
+    return renderer;
+}
+static bool VulkanRenderer() { return Renderer() == kRendererVulkan; }
+
+static bool PpReady() {
+    if (g_pp.apiChecked) return g_pp.context != nullptr;
+    g_pp.apiChecked = true;
+    if (VulkanRenderer()) return Log("PPv2 TAA: Vulkan, path off (D3D11 only)"), false;
+    void* white = g_pp.whiteTexture
+                      ? reinterpret_cast<void* (*)(const MethodInfo*)>(Code(g_pp.whiteTexture))(g_pp.whiteTexture)
+                      : reinterpret_cast<void* (*)()>(g_pp.whiteIcall)();
+    ID3D11Resource* resource = nullptr;
+    void* native = NativeTexture(white);
+    if (!native || FAILED(static_cast<IUnknown*>(native)->QueryInterface(IID_PPV_ARGS(&resource))))
+        return Log("PPv2 TAA: graphics API is not D3D11, path off (run the game with -force-d3d11)"), false;
+    ID3D11Device* device = nullptr;
+    resource->GetDevice(&device);
+    resource->Release();
+    device->GetImmediateContext(&g_pp.context);  // kept: the device outlives the game's rendering
+    device->Release();
+    EnsureGlobalIds();
+    Log("PPv2 TAA: D3D11, capturing PPv2's source and destination");
+    return true;
+}
+
+static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* method) {
+    void* cmd = *reinterpret_cast<void**>(ctx + g_pp.cmd);
+    if (g_disabled || !g_opt.taa || !cmd || !PpReady()) return g_pp.orig(self, ctx, method);
+    uint32_t w = *reinterpret_cast<uint32_t*>(ctx + g_pp.width), h = *reinterpret_cast<uint32_t*>(ctx + g_pp.height);
+    // Stock PPv2 builds the matrix from a pixel offset, then keeps it divided by the camera size (UV); forks may
+    // keep pixels. Told apart by size: Halton offsets in pixels reach +-0.5*spread, in UV they stay below ~1e-3.
+    static float largest;  // main thread
+    float jitter[2] = {reinterpret_cast<const float*>(self + g_pp.jitter)[0], reinterpret_cast<const float*>(self + g_pp.jitter)[1]};
+    largest = (std::max)(largest, (std::max)(fabsf(jitter[0]), fabsf(jitter[1])));
+    if (largest < 0.01f) jitter[0] *= static_cast<float>(w), jitter[1] *= static_cast<float>(h);
+    int format = *reinterpret_cast<int*>(ctx + g_pp.format);  // RenderTextureFormat
+    bool hdr = format == 2 || format == 9 || format == 11 || format == 22;  // ARGBHalf, DefaultHDR, ARGBFloat, RGB111110Float
+    Frame& f = g_frames[g_frameIndex++ % 16];
+    f = {};
+    f.key = *reinterpret_cast<void**>(ctx + g_pp.camera);
+    SetCamera(f, const_cast<void*>(f.key));
+    f.source = "PPv2 TAA pass";
+    f.optional = true;
+    // Auto exposure is for HDR input; on an LDR frame (R.E.P.O.'s 8-bit cameras) it can darken the result.
+    f.init = {w, h, w, h, QualityFor(w, w), {}, 0x2 | 0x8 | (hdr ? 0x1u | kAutoExposure : 0u), 0};
+    // PPv2 shifts the image by -jitter (pixels) like HDRP, and HDRP hands DLSS -taaJitter. Read before PPv2's Render
+    // consumes its reset flag.
+    f.exec = {self[g_pp.reset] ? 1 : 0, 0.0f, -static_cast<float>(w), -static_cast<float>(h), -jitter[0], -jitter[1],
+              1.0f, 0, 0, w, h, 0, 0, 0};
+    // Configured names (games with their own motion vectors, e.g. The Long Dark) on the main thread; a candidate must
+    // cover the frame: a screen-sized buffer from another camera would hand NGX flat depth.
+    auto covers = [&](void* native) {
+        D3D11_TEXTURE2D_DESC d;
+        return Dx11Desc(native, d) && d.Width >= w && d.Height >= h;
+    };
+    const char* mvRoute = "PPv2's TAA inputs";
+    const char* depthRoute = "PPv2's TAA inputs";
+    if (void* t = g_pp.mvNamed ? GlobalNative(g_pp.mvId) : nullptr; covers(t)) f.mv = t, mvRoute = "global texture";
+    if (void* t = g_pp.depthNamed ? GlobalDepthNative(g_pp.depthId) : nullptr; covers(t)) f.depth = t, depthRoute = "global texture";
+    struct Route {
+        uint32_t w, h;
+        const char *mv, *depth;
+    };
+    static Route seen[8];  // main thread: each camera size / route combination logged once
+    static unsigned seenCount;
+    bool known = false;
+    for (unsigned i = 0; i < seenCount; i++)
+        known = known || (seen[i].w == w && seen[i].h == h && seen[i].mv == mvRoute && seen[i].depth == depthRoute);
+    if (!known && seenCount < 8) {
+        seen[seenCount++] = {w, h, mvRoute, depthRoute};
+        Log("PPv2 TAA %ux%u: motion vectors via %s, depth via %s", w, h, mvRoute, depthRoute);
+    }
+    uint8_t source[64];  // RenderTargetIdentifier copy (callee-owned)
+    memcpy(source, ctx + g_pp.source, static_cast<size_t>(g_pp.rtiSize));
+    reinterpret_cast<SetRtFn>(Code(g_pp.setRt))(cmd, source, g_pp.setRt);
+    IssueEvent(cmd, &OnCaptureEvent, kCaptureEvent, &f);
+    g_pp.orig(self, ctx, method);  // PPv2's own TAA: kept when NGX cannot run, and it binds every input we need
+    IssueEvent(cmd, &OnCaptureEvent, kCaptureEvent + 1, &f);
+    IssueNgxEvent(cmd, &f);  // NGX overwrites PPv2's destination
+}
+
+// CommandBuffer.SetRenderTarget overload whose parameters are all RenderTargetIdentifier.
+static const MethodInfo* FindSetRenderTarget(void* commandBuffer, void* rti, uint32_t params) {
+    void* iter = nullptr;
+    while (const MethodInfo* m = il2cpp.classGetMethods(commandBuffer, &iter)) {
+        if (strcmp(il2cpp.methodGetName(m), "SetRenderTarget") != 0 || il2cpp.methodGetParamCount(m) != params) continue;
+        bool all = true;
+        for (uint32_t i = 0; i < params; i++) all = all && il2cpp.classFromType(il2cpp.methodGetParam(m, i)) == rti;
+        if (all && !IsStub(m)) return m;
+    }
+    return nullptr;
+}
+
+// Force TAA (opt-in, ForceTaa): a game shipping PPv2 without offering its TAA gets PostProcessLayer.antialiasingMode set
+// to TAA before each OnPreCull, where PPv2 decides on jitter and camera motion vectors; the PPv2 TAA hook then hands it
+// to NGX. Unticked (or the bridge disabled), the game's own mode comes back.
+constexpr int kPpTaa = 3;  // PostProcessLayer.Antialiasing.TemporalAntialiasing
+static struct {
+    void (*orig)(uint8_t* self, const MethodInfo* method);
+    size_t mode;    // PostProcessLayer.antialiasingMode
+    size_t camera;  // PostProcessLayer.m_Camera (optional: jittered transparents)
+    struct {
+        uint8_t* layer;  // a layer we switched to TAA, and the mode it had (main thread only)
+        int original;
+        unsigned lastSeen;
+    } forced[8];
+    unsigned clock;
+} g_ppForce;
+
+static void HookedPpLayerPreCull(uint8_t* self, const MethodInfo* method) {
+    int* mode = reinterpret_cast<int*>(self + g_ppForce.mode);
+    auto* entry = std::find_if(std::begin(g_ppForce.forced), std::end(g_ppForce.forced), [&](auto& e) { return e.layer == self; });
+    if (g_opt.forceTaa && !g_disabled) {
+        // Not TAA while forced: a layer we have not seen, the game switching it back, or a new layer at a destroyed
+        // one's address; its current mode is the one to restore. Destroyed layers are never told apart from live ones,
+        // so a full table reuses the entry seen least recently.
+        if (*mode != kPpTaa) {
+            if (entry == std::end(g_ppForce.forced))
+                entry = std::min_element(std::begin(g_ppForce.forced), std::end(g_ppForce.forced),
+                                         [](auto& a, auto& b) { return (a.layer ? a.lastSeen + 1 : 0) < (b.layer ? b.lastSeen + 1 : 0); });
+            *entry = {self, *mode, 0};
+            *mode = kPpTaa;
+        }
+        if (entry != std::end(g_ppForce.forced)) entry->lastSeen = ++g_ppForce.clock;  // none: the game's own TAA
+    } else if (entry != std::end(g_ppForce.forced)) {  // unticked / bridge off: this layer's own mode back
+        *mode = entry->original;
+        *entry = {};
+    }
+    g_ppForce.orig(self, method);
+    // OnPreCull just set up PPv2's jitter and told the camera to draw transparents unjittered; when the bridge runs
+    // PPv2's TAA (D3D11 context taken), they keep the jitter so the upscaler resolves them like the rest of the frame.
+    // Elsewhere PPv2's own TAA runs and keeps Unity's choice.
+    if (*mode == kPpTaa && g_opt.taa && g_opt.jitterTransparents && !g_disabled && g_pp.context && g_ppForce.camera != kNoField)
+        JitterTransparents(*reinterpret_cast<void**>(self + g_ppForce.camera));
+}
+
+static void InstallPpv2ForceTaa() {
+    void* layer = FindClass("UnityEngine.Rendering.PostProcessing", "PostProcessLayer");
+    const MethodInfo* preCull = layer ? il2cpp.methodFromName(layer, "OnPreCull", 0) : nullptr;
+    bool ok = preCull && !IsStub(preCull);
+    g_ppForce.mode = FieldOffset(layer, "antialiasingMode", false, ok);
+    g_ppForce.camera = OptionalOffset(layer, "m_Camera", false);
+    Log("PPv2 Force TAA: %s", ok && Hook(preCull, reinterpret_cast<void*>(&HookedPpLayerPreCull), &g_ppForce.orig)
+                                  ? "available (ForceTaa)" : "unavailable");
+}
+
+void InstallPpv2Hooks() {
+    const char* ns = "UnityEngine.Rendering.PostProcessing";
+    void* taa = FindClass(ns, "TemporalAntialiasing");
+    void* ctx = FindClass(ns, "PostProcessRenderContext");
+    if (!taa || !ctx) return;  // no Post Processing Stack v2
+    void* commandBuffer = FindClass("UnityEngine.Rendering", "CommandBuffer");
+    void* rti = FindClass("UnityEngine.Rendering", "RenderTargetIdentifier");
+    void* texture2d = FindClass("UnityEngine", "Texture2D");
+    const MethodInfo* render = il2cpp.methodFromName(taa, "Render", 1);
+    bool ok = render && !IsStub(render) && commandBuffer && rti && texture2d && il2cpp.classValueSize;
+    uint32_t align = 0;
+    g_pp.rtiSize = ok ? il2cpp.classValueSize(rti, &align) : 0;
+    g_pp.setRt = ok ? FindSetRenderTarget(commandBuffer, rti, 1) : nullptr;
+    g_pp.whiteTexture = ok ? il2cpp.methodFromName(texture2d, "get_whiteTexture", 0) : nullptr;
+    if (!ResolveGlobalTextureApi()) ok = false;
+    if (!g_pp.whiteTexture && il2cpp.resolveIcall) g_pp.whiteIcall = il2cpp.resolveIcall("UnityEngine.Texture2D::get_whiteTexture");
+    g_pp.cmd = FieldOffset(ctx, "<command>k__BackingField", false, ok);
+    g_pp.source = FieldOffset(ctx, "<source>k__BackingField", false, ok);
+    g_pp.width = FieldOffset(ctx, "<width>k__BackingField", false, ok);
+    g_pp.height = FieldOffset(ctx, "<height>k__BackingField", false, ok);
+    g_pp.camera = FieldOffset(ctx, "m_Camera", false, ok);
+    g_pp.format = FieldOffset(ctx, "<sourceFormat>k__BackingField", false, ok);
+    g_pp.jitter = FieldOffset(taa, "<jitter>k__BackingField", false, ok);
+    g_pp.reset = FieldOffset(taa, "m_ResetHistory", false, ok);
+    if (!ok || !g_pp.setRt || (!g_pp.whiteTexture && !g_pp.whiteIcall) ||
+        g_pp.rtiSize <= 0 ||
+        g_pp.rtiSize > 64)
+        return Log("PPv2 present but its TAA / CommandBuffer API changed, PPv2 TAA path off");
+    if (!Hook(render, reinterpret_cast<void*>(&HookedPpTaaRender), &g_pp.orig)) return Log("PPv2 TAA path off");
+    InstallPpv2ForceTaa();
+    Log("hooked PPv2 TemporalAntialiasing.Render: context cmd +0x%zX src +0x%zX size +0x%zX/+0x%zX, "
+        "jitter +0x%zX, RenderTargetIdentifier %d bytes", g_pp.cmd, g_pp.source, g_pp.width, g_pp.height,
+        g_pp.jitter, g_pp.rtiSize);
+}
+
+// --- Post Processing Stack v1 (built-in pipeline): TaaComponent.Render(RenderTexture source, RenderTexture destination) ---
+// v1 renders in OnRenderImage with real RenderTextures, so source and destination come straight from
+// GetNativeTexturePtr; motion vectors and depth are Unity's camera textures, which v1's TAA requests from the camera
+// (found by global name as for PPv2). v1 records no command buffer: NGX is queued with GL.IssuePluginEvent, whose
+// callback only gets an event id, which carries the g_frames slot.
+constexpr int kGlEvent = 0x48463260;  // + g_frames slot
+
+static struct {
+    void (*orig)(uint8_t* self, void* source, void* destination, const MethodInfo* method);
+    const MethodInfo* issue;  // GL.IssuePluginEvent(IntPtr, int)
+    void* issueIcall;
+    size_t jitter, reset;  // TaaComponent: jitterVector (UV units), m_ResetHistory
+    size_t context, camera;  // TaaComponent.context (PostProcessingContext), its camera; optional
+    void (*origSetProjection)(uint8_t* self, void* jitteredFunc, const MethodInfo* method);
+    bool bridged;  // main thread: the last TaaComponent.Render went to NGX (else v1's own TAA ran)
+} g_pp1;
+
+// TaaComponent.SetProjectionMatrix applies v1's jitter and draws transparents unjittered; while the bridge replaces v1's
+// TAA (its previous Render went to NGX), they keep it. Runs before Render, so it follows the last frame's outcome.
+static void HookedPp1SetProjection(uint8_t* self, void* jitteredFunc, const MethodInfo* method) {
+    g_pp1.origSetProjection(self, jitteredFunc, method);
+    uint8_t* context = g_pp1.context != kNoField ? *reinterpret_cast<uint8_t**>(self + g_pp1.context) : nullptr;
+    if (context && g_pp1.camera != kNoField && g_pp1.bridged && g_opt.taa && g_opt.jitterTransparents && !g_disabled)
+        JitterTransparents(*reinterpret_cast<void**>(context + g_pp1.camera));
+}
+
+void __stdcall OnGlEvent(int eventId) { OnRenderEvent(0, &g_frames[(eventId - kGlEvent) & 15]); }
+
+static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, const MethodInfo* method) {
+    g_pp1.bridged = false;
+    // D3D11 only: v1's destination is a plain render target, which NGX cannot write on D3D12 / Vulkan (no output copy).
+    if (!g_disabled && g_opt.taa && source && destination && Renderer() == kRendererD3D11) {
+        EnsureGlobalIds();
+        void* color = NativeTexture(source);
+        void* output = NativeTexture(destination);
+        uint32_t w = 0, h = 0, mw = 0, mh = 0, dw = 0, dh = 0;
+        bool hdr = false, unused = false;
+        void* mv = GlobalNative(g_pp.mvId);
+        void* depth = GlobalDepthNative(g_pp.depthId);
+        bool sized = color && output && TextureSize(color, w, h, hdr);
+        bool mvOk = sized && mv && TextureSize(mv, mw, mh, unused) && mw >= w && mh >= h;
+        bool depthOk = sized && depth && TextureSize(depth, dw, dh, unused) && dw >= w && dh >= h;
+        static bool logged;  // main thread
+        if (sized && !logged && (logged = true))
+            Log("PPv1 TAA %ux%u: motion vectors %s (%ux%u), depth %s (%ux%u)", w, h, mvOk ? "found" : "MISSING", mw, mh,
+                depthOk ? "found" : "MISSING", dw, dh);
+        if (mvOk && depthOk) {
+            const float* jitter = reinterpret_cast<const float*>(self + g_pp1.jitter);  // offset / camera size
+            unsigned slot = g_frameIndex++ % 16;
+            Frame& f = g_frames[slot];
+            f = {color, depth, mv, nullptr, output};
+            f.key = self;  // one TaaComponent per camera
+            uint8_t* context = g_pp1.context != kNoField ? *reinterpret_cast<uint8_t**>(self + g_pp1.context) : nullptr;
+            SetCamera(f, context && g_pp1.camera != kNoField ? *reinterpret_cast<void**>(context + g_pp1.camera) : nullptr);
+            f.source = "PPv1 TAA pass";
+            f.init = {w, h, w, h, QualityFor(w, w), {}, 0x2 | 0x8 | (hdr ? 0x1u | kAutoExposure : 0u), 0};
+            // v1 shifts the image by -offset (pixels) like HDRP, and HDRP hands DLSS -taaJitter.
+            f.exec = {self[g_pp1.reset] ? 1 : 0, 0.0f, -static_cast<float>(w), -static_cast<float>(h),
+                      -jitter[0] * static_cast<float>(w), -jitter[1] * static_cast<float>(h), 1.0f, 0, 0, w, h, 0, 0, 0};
+            self[g_pp1.reset] = 0;  // consumed, as v1's own Render does
+            g_pp1.bridged = true;
+            auto callback = reinterpret_cast<void*>(&OnGlEvent);
+            if (g_pp1.issue)
+                reinterpret_cast<void (*)(void*, int, const MethodInfo*)>(Code(g_pp1.issue))(callback, kGlEvent + static_cast<int>(slot), g_pp1.issue);
+            else
+                reinterpret_cast<void (*)(void*, int)>(g_pp1.issueIcall)(callback, kGlEvent + static_cast<int>(slot));
+            return;  // NGX writes v1's destination instead of its TAA shader
+        }
+    }
+    g_pp1.orig(self, source, destination, method);
+}
+
+void InstallPpv1Hooks() {
+    void* taa = FindClass("UnityEngine.PostProcessing", "TaaComponent");
+    if (!taa) return;  // no Post Processing Stack v1
+    const MethodInfo* render = il2cpp.methodFromName(taa, "Render", 2);
+    void* gl = FindClass("UnityEngine", "GL");
+    g_pp1.issue = gl ? il2cpp.methodFromName(gl, "IssuePluginEvent", 2) : nullptr;
+    if (g_pp1.issue && IsStub(g_pp1.issue)) g_pp1.issue = nullptr;
+    if (!g_pp1.issue && il2cpp.resolveIcall) g_pp1.issueIcall = il2cpp.resolveIcall("UnityEngine.GL::GLIssuePluginEvent");
+    bool ok = render && !IsStub(render) && (g_pp1.issue || g_pp1.issueIcall) && ResolveGlobalTextureApi() && g_pp.getGlobal;
+    g_pp1.jitter = FieldOffset(taa, "<jitterVector>k__BackingField", false, ok);
+    g_pp1.reset = FieldOffset(taa, "m_ResetHistory", false, ok);
+    g_pp1.context = OptionalOffset(taa, "context", false);
+    g_pp1.camera = g_pp1.context != kNoField ? OptionalOffset(FieldClass(taa, "context"), "camera", false) : kNoField;
+    if (!ok) return Log("PPv1 present but its TAA API changed, PPv1 TAA path off");
+    if (!Hook(render, reinterpret_cast<void*>(&HookedPp1TaaRender), &g_pp1.orig)) return Log("PPv1 TAA path off");
+    const MethodInfo* setProjection = il2cpp.methodFromName(taa, "SetProjectionMatrix", 1);
+    if (g_pp1.camera != kNoField && setProjection && !IsStub(setProjection))
+        Hook(setProjection, reinterpret_cast<void*>(&HookedPp1SetProjection), &g_pp1.origSetProjection);
+    Log("hooked PPv1 TaaComponent.Render: jitter +0x%zX reset +0x%zX", g_pp1.jitter, g_pp1.reset);
+}
+
+bool Ppv2Hooked() { return g_pp.orig != nullptr; }
+bool Ppv1Hooked() { return g_pp1.orig != nullptr; }
+bool ForceTaaAvailable() { return g_ppForce.orig != nullptr; }

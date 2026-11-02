@@ -1,0 +1,346 @@
+// UnityUpscalerBridge: routes Unity's own temporal AA and upscaling passes to NGX (the DLSS API), which OptiScaler turns
+// into FSR / XeSS / DLSS. Pipelines: HDRP 12-17 (below), URP 14-17 TAA and STP, Post Processing v1 / v2 TAA (built-in);
+// URP TAA can also upscale (UrpRenderScale). APIs: D3D11, D3D12, Vulkan (TAA paths without a UAV output: D3D11 only).
+//
+// Every capture point queues a render-thread plugin event that evaluates NGX through its D3D11 / D3D12 / Vulkan
+// exports. HDRP picks one of these per camera in DoUpscalingAndAntiAliasing:
+//  - DLSS: DLSSPass.Render, always bridged (whatever device HDRP has: NVIDIA module, TND's stand-in, none).
+//    DLSSPass.SetupFeature is forced true so HDRP offers DLSS anywhere, and SetupDRSScaling sizes the render
+//    target from NGX's optimal-settings query.
+//  - FSR2: FSR2Pass.Render, always bridged (same inputs as DLSS). Skipped when the build compiled FSR2 out.
+//  - STP: DoStpPasses re-records HDRP's DLSS pass instead, so it is bridged in DLSSPass.Render.
+//  - TAA/TAAU: the TAA render-graph pass is replaced (DLAA at native resolution).
+//  - TND framework, fallback only when DLSSPass.Render cannot be hooked (House Flipper 2's "DLSS" mode has no
+//    TND DLSS plugin and silently runs TND's FSR3): HDRP fills a DLSSContext with NGX-ready data and calls the
+//    virtual TND UpscalerContext.Execute; we replace that vtable slot for DLSSContext.
+// Everything is resolved by name through the IL2CPP or Mono runtime API, so no per-build addresses are needed
+// (HDRP 12 / Unity 2021.2 and HDRP 17 / Unity 6 layouts).
+// D3D11: NGX runs on the immediate context inside the plugin event. D3D12: NGX records into our own command
+// list, handed to Unity's IUnityGraphicsD3D12::ExecuteCommandList with the resource states it needs, so Unity
+// inserts the barriers and orders it with its own work (IUnityInterfaces is caught from a native plugin's
+// UnityPluginLoad). Vulkan: NGX records into Unity's own command buffer (ngx_vk.cpp).
+// Loaded by OptiScaler as an .asi plugin (Plugins.LoadAsiPlugins = true).
+//
+// bridge.h: what the modules share. main.cpp (install thread, logging, DllMain), runtime.cpp (IL2CPP / Mono name
+// resolution and hooking), ngx.cpp (NGX and the D3D11/D3D12 evaluation), ngx_vk.cpp (Vulkan), hdrp.cpp (HDRP and TND),
+// postprocessing.cpp (Post Processing Stack v1/v2, built-in pipeline), urp.cpp (URP STP, TAA, Force TAA, TAA
+// upscaling), optiscaler.cpp (options, per-game defaults, menu tab, OptiPatcher exports), pure.h (conversion rules,
+// checked by selftest.cpp at build time).
+#pragma once
+
+#include <windows.h>
+#include <d3d11.h>
+#include <d3d12.h>
+#include <psapi.h>
+#include "MinHook.h"
+#include "optiscaler_plugin.h"
+#include "version.h"
+#include "pure.h"  // conversion rules checked by selftest.cpp
+#include <algorithm>
+#include <intrin.h>
+#include <atomic>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <iterator>
+#include <string>
+#include <type_traits>
+#include <utility>
+
+// UnityEngine.NVIDIA.DLSSCommandInitializationData / DLSSCommandExecutionData
+struct DLSSInit {
+    uint32_t inW, inH, outW, outH, quality, presets[5], flags, slot;
+};
+struct DLSSExec {
+    int32_t reset;
+    float sharpness, mvScaleX, mvScaleY, jitterX, jitterY, preExposure;
+    uint32_t subX, subY, subW, subH, invertX, invertY, slot;
+};
+static_assert(sizeof(DLSSInit) == 0x30 && sizeof(DLSSExec) == 0x38, "Unity struct layout");
+
+// NGX parameter interface, declared exactly as nvsdk_ngx_params.h so MSVC builds the same vtable.
+struct NVSDK_NGX_Parameter {
+    virtual void Set(const char*, unsigned long long) = 0;
+    virtual void Set(const char*, float) = 0;
+    virtual void Set(const char*, double) = 0;
+    virtual void Set(const char*, unsigned int) = 0;
+    virtual void Set(const char*, int) = 0;
+    virtual void Set(const char*, ID3D11Resource*) = 0;
+    virtual void Set(const char*, struct ID3D12Resource*) = 0;
+    virtual void Set(const char*, void*) = 0;
+    virtual int Get(const char*, unsigned long long*) const = 0;
+    virtual int Get(const char*, float*) const = 0;
+    virtual int Get(const char*, double*) const = 0;
+    virtual int Get(const char*, unsigned int*) const = 0;
+    virtual int Get(const char*, int*) const = 0;
+    virtual int Get(const char*, ID3D11Resource**) const = 0;
+    virtual int Get(const char*, struct ID3D12Resource**) const = 0;
+    virtual int Get(const char*, void**) const = 0;
+    virtual void Reset() = 0;
+};
+struct NVSDK_NGX_Handle;
+struct NVSDK_NGX_FeatureCommonInfo {  // nvsdk_ngx_defs.h, SDK version 0x14
+    const wchar_t* const* paths;      // PathListInfo: where the driver looks for nvngx_dlss.dll
+    unsigned int pathCount;
+    void* internalData;
+    void* logCallback;                // LoggingInfo
+    int minLogLevel;
+    bool disableOtherLogSinks;
+};
+
+// D3D11 and D3D12 exports share these shapes: device = ID3D11Device* / ID3D12Device*,
+// target = ID3D11DeviceContext* / ID3D12GraphicsCommandList*.
+using NgxInit = int(__cdecl*)(unsigned long long, const wchar_t*, void* device, const void*, int);
+using NgxAllocParams = int(__cdecl*)(NVSDK_NGX_Parameter**);
+using NgxCreate = int(__cdecl*)(void* target, int, NVSDK_NGX_Parameter*, NVSDK_NGX_Handle**);
+using NgxEvaluate = int(__cdecl*)(void* target, const NVSDK_NGX_Handle*, const NVSDK_NGX_Parameter*, void*);
+using NgxRelease = int(__cdecl*)(NVSDK_NGX_Handle*);
+using NgxOptimalSettings = int(__cdecl*)(NVSDK_NGX_Parameter*);  // capability "DLSSOptimalSettingsCallback"
+
+
+// il2cpp: a MethodInfo starts with its native method pointer; managed calls take MethodInfo* last.
+struct MethodInfo {
+    void* methodPointer;
+};
+void* Code(const MethodInfo* m);  // callable code (Mono: compiled on first use)
+
+// A C# method, or (when IL2CPP stripped the wrapper) the engine binding behind it; neither when the build lacks both.
+struct Managed {
+    const MethodInfo* method;
+    void* icall;
+    bool found() const { return method || icall; }
+};
+Managed FindManaged(const char* ns, const char* klass, const char* name, int params, const char* icallName);  // runtime.cpp
+// Calls it: a C# method takes the MethodInfo* last, the binding does not. R() when there is neither.
+template <typename R, typename... A>
+R CallManaged(const Managed& m, A... args) {
+    if (m.method) return reinterpret_cast<R (*)(A..., const MethodInfo*)>(Code(m.method))(args..., m.method);
+    if (m.icall) return reinterpret_cast<R (*)(A...)>(m.icall)(args...);
+    return R();
+}
+using ExecuteFn = void (*)(void* self, void* cmd, uint8_t* params, const MethodInfo* method);
+using IssueEventFn = void (*)(void* cmd, void* callback, int eventId, void* data, const MethodInfo* method);
+using NativePtrFn = void* (*)(void* texture, const MethodInfo* method);
+
+struct GameApi {
+    ExecuteFn origExecute;
+    const MethodInfo* execute;
+    const MethodInfo* issueEvent;  // C# wrappers, null when IL2CPP stripped them;
+    const MethodInfo* nativePtr;   // then the engine bindings below are called directly
+    void* issueIcall;              // CommandBuffer::IssuePluginEventAndDataInternal(this, callback, id, data)
+    void* nativePtrIcall;          // Texture::GetNativeTexturePtr(this), or ..._Injected(m_CachedPtr)
+    bool nativePtrInjected;
+    size_t cachedPtr;              // UnityEngine.Object.m_CachedPtr
+    size_t initData, execData;                             // DLSSContext field offsets
+    size_t color, depth, mv, exposure, output, texture;    // UpscalerDispatchParams / TextureRef offsets
+};
+extern GameApi g_game;
+
+// Unity native plugin API (IUnityInterface.h / IUnityGraphicsD3D12.h). v2's four entries open every later
+// version too, so v2 works from Unity 2017 to 6.
+struct IUnityInterfaces {
+    void* getInterface;  // takes a GUID struct by value; the split variant is simpler to call
+    void* registerInterface;
+    void* (__stdcall* getInterfaceSplit)(unsigned long long high, unsigned long long low);
+    void* registerInterfaceSplit;
+};
+struct UnityD3D12ResourceState {
+    ID3D12Resource* resource;
+    D3D12_RESOURCE_STATES expected;  // Unity transitions to this before our list runs
+    D3D12_RESOURCE_STATES current;   // and records this as the state afterwards
+};
+struct IUnityGraphicsD3D12v2 {
+    ID3D12Device* (__stdcall* getDevice)();
+    ID3D12Fence* (__stdcall* getFrameFence)();
+    UINT64(__stdcall* getNextFrameFenceValue)();
+    UINT64(__stdcall* executeCommandList)(ID3D12GraphicsCommandList*, int stateCount, UnityD3D12ResourceState*);
+};
+constexpr unsigned long long kD3D12v2High = 0xEC39D2F18446C745ull, kD3D12v2Low = 0xB1A2626641D6B11Full;
+
+extern std::atomic<IUnityInterfaces*> g_unityInterfaces;
+using GetProcAddressFn = FARPROC(WINAPI*)(HMODULE, LPCSTR);
+extern GetProcAddressFn g_origGetProcAddress;  // set once our GetProcAddress hook is in
+extern IUnityGraphicsD3D12v2* g_d3d12;          // set before any hook on D3D12, null on D3D11
+
+struct Frame {
+    void *color, *depth, *mv, *exposure, *output;  // ID3D11Resource* or ID3D12Resource*
+    DLSSInit init;
+    DLSSExec exec;
+    const void* key;  // which camera (HDCamera, or TND's DLSSContext): each gets its own feature and history
+    const char* source;  // pass that fed it, for the OptiScaler menu tab
+    bool optional;       // the game's own pass already ran (PPv2): a frame missing a texture just keeps its result
+    float nearPlane, farPlane, fovY;  // the Unity camera's, for OptiScaler's FSR depth handling; 0 = unknown (TND)
+    bool boundOutput;  // D3D11: output is the render target bound when the event runs (a render graph raster pass's)
+};
+
+// One NGX feature per camera: games render several HDRP cameras per frame (Sons of the Forest: the DLSS camera plus
+// a TAA one), and a single shared feature was recreated on every switch.
+struct Feature {
+    const void* key;
+    DLSSInit init;
+    NVSDK_NGX_Handle* handle;
+    unsigned evaluations, lastUse;
+    const char* source;  // last evaluation's, shown in the OptiScaler tab
+    DLSSExec last;
+    ULONGLONG lastTick;
+    LARGE_INTEGER lastQpc;          // previous evaluation, for FrameTimeDeltaInMsec and the history-gap reset
+    float lastJitterX, lastJitterY;  // jitter health: a camera whose jitter never moves gets no sub-pixel detail
+    unsigned frozenJitter;
+};
+
+// Per-pass switches ([Plugin.UnityUpscalerBridge] in OptiScaler.ini, live from the menu tab). Only passes whose own HDRP
+// implementation still works when we step aside: HDRP's DLSS has no device/contexts once bridged, so it stays on.
+struct Options {
+    std::atomic<bool> taa{true}, fsr2{true}, stp{true};
+    std::atomic<bool> fsr1Taau{false};  // opt-in: HDRP's FSR 1 upscale replaced by TAAU (NGX upscale)
+    std::atomic<bool> forceTaa{false};  // opt-in: PPv2 games that do not offer TAA get it (then bridged to NGX)
+    std::atomic<bool> jitterTransparents{true};  // PPv1/PPv2: transparents drawn jittered too, so NGX resolves them
+    std::atomic<float> urpRenderScale{1.0f};      // URP TAA games: below 1, render smaller and NGX upscales (TAAU)
+    std::atomic<bool> log{true};        // UnityUpscalerBridge.log and its copy in OptiScaler's log
+    // PPv1/PPv2: global names of the camera motion vectors and depth (PpMotionVectors, PpDepth)
+    char ppMotionVectors[64] = "_CameraMotionVectorsTexture", ppDepth[64] = "_CameraDepthTexture";
+};
+extern Options g_opt;
+
+struct NgxState {
+    NgxCreate create;
+    NgxEvaluate evaluate;
+    NgxRelease release;
+    ID3D11DeviceContext* context;  // D3D11 only
+    NVSDK_NGX_Parameter* params;
+    Feature features[8];  // render thread only; one per bridged camera, the least recently used one replaced
+    unsigned useClock;
+    NgxOptimalSettings optimal;
+    std::atomic<NVSDK_NGX_Parameter*> caps;  // published by the render thread, queried by the main thread only
+};
+extern NgxState g_ngx;
+
+// il2cpp_* exports, or the Mono backend's adapters with the same shapes (runtime.cpp).
+struct RuntimeApi {
+    void* (*threadAttach)(void*);
+    void (*threadDetach)(void*);
+    void* (*domainGet)();
+    void** (*domainGetAssemblies)(void*, size_t*);
+    void* (*assemblyGetImage)(void*);
+    void* (*classFromName)(void*, const char*, const char*);
+    const MethodInfo* (*methodFromName)(void*, const char*, int);
+    void* (*fieldFromName)(void*, const char*);
+    size_t (*fieldOffset)(void*);
+    const void* (*fieldGetType)(void*);
+    void* (*classFromType)(const void*);
+    const char* (*classGetName)(void*);
+    void* (*classGetNestedTypes)(void*, void**);
+    const MethodInfo* (*classGetMethods)(void*, void**);
+    const char* (*methodGetName)(const MethodInfo*);
+    uint32_t (*methodGetParamCount)(const MethodInfo*);
+    const void* (*methodGetParam)(const MethodInfo*, uint32_t);
+    const void* (*methodGetReturnType)(const MethodInfo*);
+    void* (*resolveIcall)(const char*);  // optional: engine bindings behind stripped C# wrappers
+    int32_t (*classValueSize)(void*, uint32_t*);  // optional
+    void (*wbarrierSetField)(void* obj, void** field, void* value);  // optional: store a reference into a managed object
+    void* (*stringNew)(const char*);                                  // optional: managed string (Shader.PropertyToID)
+    bool (*classIsValueType)(void*);                                  // optional
+};
+extern RuntimeApi il2cpp;
+extern bool g_mono;  // Mono runtime (else IL2CPP)
+
+extern std::atomic<bool> g_disabled;
+extern const char* g_disabledWhy;  // string literal
+extern int g_disabledResult;
+extern wchar_t g_ngxPath[MAX_PATH];
+extern wchar_t g_logPath[MAX_PATH];
+extern const OptiPluginApi* g_opti;  // set when OptiScaler has the plugin API
+extern OptiPlugin* g_optiPlugin;
+extern std::atomic<bool> g_optionsLoaded;  // from the plugin API or the OptiScaler.ini fallback
+// shortcut: a ring of 16 frames read by the render thread a frame or two later; more than ~8 bridged cameras per frame
+// would reuse a slot before it is read. Grow it if a game renders that many.
+extern Frame g_frames[16];
+extern unsigned g_frameIndex;
+
+constexpr int kRendererD3D11 = 2, kRendererD3D12 = 18, kRendererVulkan = 21;  // UnityGfxRenderer
+constexpr int kNgxEvent = 0x48463244;  // plugin event id of the NGX evaluation ("HF2D")
+constexpr size_t kNoField = ~size_t{0};  // optional field absent in this HDRP version
+// Unity DLSSFeatureFlags as HDRP's DLSS pass sets them (IsHDR | MVLowRes | DepthInverted), plus AutoExposure
+// for passes that have no exposure value to hand over.
+constexpr uint32_t kHdrpFlags = 0x1 | 0x2 | 0x8, kAutoExposure = 0x20;
+
+// main.cpp
+void Log(const char* fmt, ...);
+void Disable(const char* why, int result);
+// ngx.cpp
+void SetCamera(Frame& f, void* camera);  // main thread: near/far/FOV from a UnityEngine.Camera
+void JitterTransparents(void* camera);   // main thread: Camera.useJitteredProjectionMatrixForTransparentRendering
+void IssueCopyEvent(void* cmd, void* dst, void* src);  // D3D11 CopyResource on the render thread, in cmd's order
+int UnityRenderer();       // UnityGfxRenderer, -1 without Unity's plugin interfaces
+int MainThreadRenderer();  // main thread: UnityRenderer(), else SystemInfo.graphicsDeviceType
+float RenderFraction(uint32_t outW, uint32_t outH, uint32_t quality);
+void* NativeTexture(void* texture);  // main thread; waits for Unity's render thread
+// Main thread, for a Frame or copy event: a RenderTexture as a tagged reference to its render buffers (no wait),
+// anything else (or on Vulkan / without Unity's plugin interfaces) its native texture. Resolved on the render thread.
+void* TextureRef(void* texture);
+struct RenderBuffers {
+    void *color, *depth;  // UnityRenderBuffer handles
+    void* check;          // GetNativeTexturePtr's answer for the first textures, compared on the render thread
+};
+const RenderBuffers* RenderBuffersOf(const void* ref);  // null unless `ref` is a render-buffer reference
+void* ResolveTexture(void* ref);  // render thread: the GPU resource (null if a render buffer has none)
+// A render-graph TextureHandle (by value in pass data) -> TextureRef, through TextureHandle -> RenderTexture.
+void* TextureHandleRef(const uint8_t* handle, const MethodInfo* toRenderTexture, int32_t handleSize);
+bool Dx11Desc(void* resource, D3D11_TEXTURE2D_DESC& desc);  // false (desc zeroed) unless a D3D11 2D texture
+void LogFrameTextures(const Frame& f);                       // the frame's four textures, one log line each
+void IssueEvent(void* cmd, void(__stdcall* callback)(int, void*), int eventId, void* data);
+void IssueNgxEvent(void* cmd, Frame* frame);
+void __stdcall OnRenderEvent(int, void* data);
+// ngx_vk.cpp
+extern bool g_vulkan;
+bool VulkanAttach(IUnityInterfaces* interfaces);
+void VulkanNgxDevice(void** instance, void** physicalDevice, void** device, void** gipa, void** gdpa);
+unsigned long long VulkanSubmitted();
+unsigned long long VulkanCompleted();
+void* VulkanBegin();
+bool VulkanResources(const Frame& f, Frame& out);
+// runtime.cpp
+void* FindClass(const char* ns, const char* name);
+size_t FieldOffset(void* klass, const char* name, bool valueType, bool& ok);
+size_t OptionalOffset(void* klass, const char* name, bool valueType);
+void* FieldClass(void* klass, const char* name);
+void* ObjectClass(void* object);  // a managed object's class
+bool IsStub(const MethodInfo* m);
+bool Hook(const MethodInfo* m, void* detour, void* original);
+bool LoadIl2cppExports(HMODULE ga);
+bool LoadMonoExports(HMODULE m);
+void MonoHooksQueued();
+bool ResolveCommon();
+// hdrp.cpp
+void HookedExecute(void* self, void* cmd, uint8_t* params, const MethodInfo* method);
+bool ResolveTnd(bool& absent);
+void** FindVtableSlot(void* dlssContext);
+void InstallHdrpHooks();
+bool HdrpDlssHooked();
+bool HdrpFsr2Hooked();
+bool HdrpStpHooked();
+bool HdrpTaaHooked();
+bool Fsr1SwapAvailable();
+const MethodInfo* FindHandleToRenderTexture(void* textureHandle);
+// postprocessing.cpp
+bool ResolveGlobalTextureApi();  // install thread: Shader.PropertyToID / GetGlobalTexture available
+int ShaderPropertyId(const char* name);  // main thread
+void* GlobalNative(int id);  // native texture set globally under `id`, or null (main thread)
+bool TextureSize(void* native, uint32_t& w, uint32_t& h, bool& hdr);  // D3D11 / D3D12 textures
+void InstallPpv2Hooks();
+void InstallPpv1Hooks();
+bool Ppv2Hooked();
+bool Ppv1Hooked();
+bool ForceTaaAvailable();
+// urp.cpp
+void InstallUrpHooks();
+bool UrpStpHooked();
+bool UrpTaaHooked();
+bool UrpForceTaaAvailable();
+bool UrpUpscaleAvailable();
+// optiscaler.cpp
+void LoadOptions();
+void ApplyGameDefaults();  // DllMain: per-exe defaults (kGames in optiscaler.cpp)

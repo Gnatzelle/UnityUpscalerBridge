@@ -1,0 +1,292 @@
+// optiscaler.cpp: options (plugin API / OptiScaler.ini), OptiPatcher exports, OptiScaler menu tab.
+#include "bridge.h"
+
+Options g_opt;
+const OptiPluginApi* g_opti;
+OptiPlugin* g_optiPlugin;
+std::atomic<bool> g_optionsLoaded;
+
+// Per-game defaults, keyed by exe name: they replace the built-in defaults only, so the ini / menu still win.
+static const struct GameDefaults {
+    const wchar_t* exe;
+    const char *ppMotionVectors, *ppDepth;  // nullptr: Unity's
+    bool forceTaa;
+} kGames[] = {
+    // The Long Dark: own merged world + weapon motion vectors and depth (CameraGlobalRT)
+    {L"tld.exe", "_MergedMotionVectorsTexture", "_MergedDepthTexture", false},
+    // R.E.P.O.: PPv2 without a TAA option
+    {L"REPO.exe", nullptr, nullptr, true},
+    // Touhou Dystopian (and its demo): URP 14 with FXAA on the main camera, no TAA option
+    {L"Touhou Dystopian.exe", nullptr, nullptr, true},
+};
+static const GameDefaults* g_gameDefaults;
+
+// DllMain, before any options are read.
+void ApplyGameDefaults() {
+    wchar_t path[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    const wchar_t* slash = wcsrchr(path, L'\\');
+    const wchar_t* exe = slash ? slash + 1 : path;
+    for (const auto& g : kGames)
+        if (!_wcsicmp(exe, g.exe)) {
+            g_gameDefaults = &g;
+            if (g.ppMotionVectors) strcpy_s(g_opt.ppMotionVectors, g.ppMotionVectors);
+            if (g.ppDepth) strcpy_s(g_opt.ppDepth, g.ppDepth);
+            if (g.forceTaa) g_opt.forceTaa = true;
+        }
+}
+
+static void ReadOptions(const wchar_t* ini, const wchar_t* section);
+static void LoadIniFallback();
+
+// [Plugin.<name>]: <name> is this file's name without extension or "-loadlate", as OptiScaler has it.
+static void PluginSection(wchar_t (&section)[MAX_PATH]) {
+    wchar_t name[MAX_PATH];
+    wcscpy_s(name, wcsrchr(g_logPath, L'\\') + 1);  // <name>.log
+    *wcsrchr(name, L'.') = 0;
+    if (size_t n = wcslen(name); n > 9 && !_wcsicmp(name + n - 9, L"-loadlate")) name[n - 9] = 0;
+    swprintf_s(section, L"Plugin.%s", name);
+}
+
+// <plugins>\<name>.ini next to the .asi, same [Plugin.<name>] section and keys: read after OptiScaler's options, so keys
+// set there win, and the bridge can be configured without touching OptiScaler.ini.
+static void LoadOwnIni() {
+    wchar_t ini[MAX_PATH], section[MAX_PATH];
+    wcscpy_s(ini, g_logPath);  // <plugins>\<name>.log
+    wcscpy_s(wcsrchr(ini, L'.'), 5, L".ini");
+    if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) return;
+    PluginSection(section);
+    ReadOptions(ini, section);
+    Log("options from %ls (over OptiScaler's): BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, "
+        "JitterTransparents %d, UrpRenderScale %.2f", ini, g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(),
+        g_opt.fsr1Taau.load(), g_opt.forceTaa.load(), g_opt.jitterTransparents.load(), g_opt.urpRenderScale.load());
+}
+
+void LoadOptions() {
+    if (!g_optionsLoaded.exchange(true)) LoadIniFallback();
+    static bool own;
+    if (!own && (own = true)) LoadOwnIni();
+    static bool logged;
+    if (g_gameDefaults && !logged && (logged = true))
+        Log("game defaults for %ls: PpMotionVectors %s, PpDepth %s, ForceTaa %d (now %s, %s, %d)", g_gameDefaults->exe,
+            g_gameDefaults->ppMotionVectors ? g_gameDefaults->ppMotionVectors : "Unity's",
+            g_gameDefaults->ppDepth ? g_gameDefaults->ppDepth : "Unity's", g_gameDefaults->forceTaa, g_opt.ppMotionVectors,
+            g_opt.ppDepth, g_opt.forceTaa.load());
+}
+
+// The bridge's keys from one ini section; a missing key or "auto" leaves the option as it is.
+static void ReadOptions(const wchar_t* ini, const wchar_t* section) {
+    auto get = [&](const wchar_t* key, std::atomic<bool>& opt) {
+        wchar_t v[16];
+        GetPrivateProfileStringW(section, key, L"auto", v, 16, ini);
+        if (!_wcsicmp(v, L"true") || !wcscmp(v, L"1")) opt = true;
+        else if (!_wcsicmp(v, L"false") || !wcscmp(v, L"0")) opt = false;
+    };
+    get(L"Logging", g_opt.log);  // first: decides whether anything below is written
+    get(L"BridgeTaa", g_opt.taa);
+    get(L"BridgeFsr2", g_opt.fsr2);
+    get(L"BridgeStp", g_opt.stp);
+    get(L"Fsr1ToTaau", g_opt.fsr1Taau);
+    get(L"ForceTaa", g_opt.forceTaa);
+    get(L"JitterTransparents", g_opt.jitterTransparents);
+    wchar_t scale[32];
+    GetPrivateProfileStringW(section, L"UrpRenderScale", L"auto", scale, 32, ini);
+    if (_wcsicmp(scale, L"auto") != 0 && scale[0]) g_opt.urpRenderScale = ClampRenderScale(static_cast<float>(_wtof(scale)));
+    auto shaderName = [&](const wchar_t* key, char* out) {  // ASCII shader names; a missing key or "auto" keeps the default
+        wchar_t v[64];
+        GetPrivateProfileStringW(section, key, L"auto", v, 64, ini);
+        if (_wcsicmp(v, L"auto") != 0 && v[0])
+            for (int i = 0; i < 64; i++) out[i] = static_cast<char>(v[i]);
+    };
+    shaderName(L"PpMotionVectors", g_opt.ppMotionVectors);
+    shaderName(L"PpDepth", g_opt.ppDepth);
+}
+
+// [Plugin.<name>] of OptiScaler.ini read directly, for OptiScaler builds without the plugin API: same file, keys and
+// "auto" meaning default as the API.
+static void LoadIniFallback() {
+    wchar_t dir[MAX_PATH], section[MAX_PATH], ini[MAX_PATH], exeDir[MAX_PATH];
+    PluginSection(section);
+    wcscpy_s(dir, g_logPath);  // <plugins>\<name>.log
+    *wcsrchr(dir, L'\\') = 0;  // dir = plugins folder
+    GetModuleFileNameW(nullptr, exeDir, MAX_PATH);
+    *wcsrchr(exeDir, L'\\') = 0;
+    // OptiScaler.ini sits next to OptiScaler: the game folder, or a folder above plugins.
+    bool found = false;
+    for (int i = 0; i < 4 && !found; i++) {
+        if (i == 0) swprintf_s(ini, L"%s\\OptiScaler.ini", exeDir);
+        else {
+            swprintf_s(ini, L"%s\\OptiScaler.ini", dir);
+            if (wchar_t* up = wcsrchr(dir, L'\\')) *up = 0;
+        }
+        found = GetFileAttributesW(ini) != INVALID_FILE_ATTRIBUTES;
+    }
+    if (!found) return Log("UnityUpscalerBridge " UUB_VERSION_STR " loaded, no OptiScaler.ini found: options at defaults");
+    ReadOptions(ini, section);
+    Log("UnityUpscalerBridge " UUB_VERSION_STR " loaded, options from [%ls] of %ls (no OptiScaler plugin API): BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d",
+        section, ini, g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load());
+}
+
+// OptiScaler calls these right after loading an .asi (the OptiPatcher contract). PatchResult() == true tells it the
+// game's vendor check is handled, so it turns DXGI/Vulkan spoofing off where the ini leaves it on auto. The bridge
+// handles HDRP's DLSS check (forced SetupFeature, late DLSSPass, GetOptimalSettings) when the game ships HDRP with
+// Unity's NVIDIA module; nothing has run yet at this point, so that is read off the build's assembly list.
+static bool GameHasHdrpDlss() {
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    *wcsrchr(exe, L'.') = 0;  // "...\Game" -> "...\Game_Data\..."
+    wchar_t path[MAX_PATH];
+    swprintf_s(path, L"%s_Data\\ScriptingAssemblies.json", exe);  // IL2CPP and Mono builds since Unity 2020
+    if (FILE* f = nullptr; !_wfopen_s(&f, path, L"rb") && f) {  // the whole list: big games pass 64 KB
+        fseek(f, 0, SEEK_END);
+        long size = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        std::string text(size > 0 ? static_cast<size_t>(size) : 0, '\0');
+        text.resize(fread(text.data(), 1, text.size(), f));
+        fclose(f);
+        return text.find("Unity.RenderPipelines.HighDefinition.Runtime") != std::string::npos &&
+               text.find("UnityEngine.NVIDIAModule") != std::string::npos;
+    }
+    auto managed = [&](const wchar_t* dll) {  // older Mono builds: the assemblies themselves
+        swprintf_s(path, L"%s_Data\\Managed\\%s", exe, dll);
+        return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    };
+    return managed(L"Unity.RenderPipelines.HighDefinition.Runtime.dll") && managed(L"UnityEngine.NVIDIAModule.dll");
+}
+
+extern "C" __declspec(dllexport) void InitializeASI() {}
+
+extern "C" __declspec(dllexport) bool PatchResult() {
+    LoadOptions();  // OptiPluginInit, if this OptiScaler has the API, ran just before
+    bool handled = GameHasHdrpDlss();
+    Log("PatchResult: %s", handled ? "true (HDRP + NVIDIA module: the bridge handles the DLSS check, no spoofing needed)"
+                                   : "false (no HDRP DLSS in this build, spoofing left as configured)");
+    return handled;
+}
+
+// OptiScaler menu tab (plugin API, OptiScaler's plugin-api branch): what the bridge feeds NGX. Runs on the present
+// thread while the menu is open; it only reads render-thread state, so a value may be a frame old.
+static void DrawStatusTab(void*) {
+    const OptiPluginApi& a = *g_opti;
+    char line[512];
+    a.Section("Bridge");
+    a.TextDisabled("UnityUpscalerBridge " UUB_VERSION_STR);
+    if (g_disabled) {
+        sprintf_s(line, "Disabled: %s (0x%08X). The game runs its own passes.", g_disabledWhy ? g_disabledWhy : "?",
+                  g_disabledResult);
+        a.TextColored(1.0f, 0.4f, 0.4f, 1.0f, line);
+    } else {
+        a.Text(g_ngx.params ? "Active" : "Waiting for the first upscaler/TAA frame");
+    }
+    // Before the first frame, Unity's own answer (IUnityGraphics::GetRenderer, thread safe).
+    int renderer = g_ngx.params ? (g_vulkan ? kRendererVulkan : g_d3d12 ? kRendererD3D12 : kRendererD3D11) : UnityRenderer();
+    sprintf_s(line, "Graphics API: %s", renderer == kRendererD3D11 ? "D3D11" : renderer == kRendererD3D12 ? "D3D12"
+                                        : renderer == kRendererVulkan ? "Vulkan" : renderer < 0 ? "not known yet" : "other (not supported)");
+    a.Text(line);
+    if (g_ngxPath[0]) {
+        sprintf_s(line, "NGX provider: %ls", g_ngxPath);
+        a.Text(line);
+    }
+
+    a.Section("Passes");
+    auto hooked = [&](const char* name, bool on) {
+        sprintf_s(line, "%s: %s", name, on ? "hooked" : "not hooked");
+        on ? a.Text(line) : a.TextDisabled(line);
+    };
+    hooked("HDRP DLSS", HdrpDlssHooked());
+    hooked("URP STP", UrpStpHooked());
+    hooked("URP TAA (URP 14-17, D3D11)", UrpTaaHooked());
+    hooked("PPv2 TAA (built-in pipeline, D3D11)", Ppv2Hooked());
+    hooked("PPv1 TAA (built-in pipeline)", Ppv1Hooked());
+    hooked("TND DLSSContext (fallback)", g_game.origExecute != nullptr);
+    // Unticked: the engine's own pass runs again from the next frame, for A/B comparison.
+    auto toggle = [&](const char* label, std::atomic<bool>& opt, const char* key, bool present, const char* tip) {
+        a.Disabled(!present);
+        bool v = opt;
+        if (a.Checkbox(label, &v)) opt = v, a.SetBool(g_optiPlugin, key, v);
+        a.ItemTooltip(present ? tip : "This pass is not hooked in this game");
+        a.Disabled(false);
+    };
+    toggle("Bridge TAA (HDRP / URP / PPv1 / PPv2)", g_opt.taa, "BridgeTaa",
+           HdrpTaaHooked() || Ppv2Hooked() || Ppv1Hooked() || UrpTaaHooked(),
+           "Ticked: TAA frames go to OptiScaler's upscaler (DLAA-style at\n"
+           "render size, or upscaled with URP render scale / FSR 1 -> TAAU).\n"
+           "Unticked: the engine's own TAA shader.");
+    toggle("Bridge HDRP FSR2", g_opt.fsr2, "BridgeFsr2", HdrpFsr2Hooked(),
+           "Ticked: HDRP's FSR2 pass goes to OptiScaler.\nUnticked: HDRP's built-in FSR2.");
+    toggle("Bridge STP (HDRP / URP)", g_opt.stp, "BridgeStp", HdrpStpHooked() || UrpStpHooked(),
+           "Ticked: STP's upscale goes to OptiScaler (HDRP: through the DLSS pass).\n"
+           "Unticked: the engine's STP.");
+    toggle("Write log", g_opt.log, "Logging", true,
+           "UnityUpscalerBridge.log in the plugins folder,\nalso copied into OptiScaler's log.");
+    toggle("Force TAA (games without TAA)", g_opt.forceTaa, "ForceTaa", ForceTaaAvailable() || UrpForceTaaAvailable(),
+           "Ticked: PPv2 and URP (D3D11) games get TAA, which the bridge\n"
+           "hands to OptiScaler. Not with MSAA. Changes the game's look.");
+    toggle("Jitter transparents (PPv1 / PPv2)", g_opt.jitterTransparents, "JitterTransparents", Ppv2Hooked() || Ppv1Hooked(),
+           "Ticked: particles, water and glass are drawn with TAA jitter too,\n"
+           "so the upscaler resolves their edges.\n"
+           "Unticked: PPv1/PPv2 draw them unjittered (the engine default);\n"
+           "try this if transparents shimmer.");
+    a.Disabled(!UrpUpscaleAvailable());
+    float renderScale = g_opt.urpRenderScale;
+    // Ctrl+click typing commits every keystroke ("0." is 0): keep the range here too.
+    if (a.SliderFloat("URP render scale (TAA upscaling)", &renderScale, 0.33f, 1.0f, "%.2f")) {
+        renderScale = ClampRenderScale(renderScale);
+        g_opt.urpRenderScale = renderScale, a.SetFloat(g_optiPlugin, "UrpRenderScale", renderScale);
+    }
+    a.ItemTooltip(UrpUpscaleAvailable() ? "Below 1.00: URP renders at this scale and the TAA frame is\n"
+                                          "upscaled to the output by OptiScaler\n"
+                                          "(needs TAA, the game's or Force TAA).\n1.00: off."
+                                        : "Needs URP 14-17 TAA (D3D11)");
+    a.Disabled(false);
+    toggle("HDRP FSR 1 -> TAAU (experimental)", g_opt.fsr1Taau, "Fsr1ToTaau", Fsr1SwapAvailable(),
+           "Ticked: when the game uses HDRP's FSR 1 with TAA, TAA upscales to\n"
+           "output size through OptiScaler and FSR 1 is skipped.\n"
+           "Unticked: TAA at render size, then FSR 1.");
+    a.TextDisabled("Use Save INI to keep these settings.");
+
+    a.Section("Cameras");
+    static const char* kQuality[] = {"Performance", "Balanced", "Quality", "Ultra Performance", "DLAA"};
+    ULONGLONG now = GetTickCount64();
+    bool any = false;
+    for (const Feature& ft : g_ngx.features) {
+        if (!ft.handle) continue;
+        any = true;
+        const DLSSInit& in = ft.init;
+        bool live = now - ft.lastTick < 1000;
+        sprintf_s(line, "%s%s", ft.source ? ft.source : "?", live ? "" : "  (idle)");
+        live ? a.Text(line) : a.TextDisabled(line);
+        sprintf_s(line, "  %ux%u -> %ux%u (%.0f%%), %s, exposure %s", in.inW, in.inH, in.outW, in.outH,
+                  in.outW ? 100.0f * static_cast<float>(in.inW) / static_cast<float>(in.outW) : 0.0f,
+                  in.quality < 5 ? kQuality[in.quality] : "?", in.flags & kAutoExposure ? "auto" : "from game");
+        a.Text(line);
+        sprintf_s(line, "  jitter %.3f, %.3f  mv scale %.0f, %.0f  evaluations %u", ft.last.jitterX, ft.last.jitterY,
+                  ft.last.mvScaleX, ft.last.mvScaleY, ft.evaluations);
+        a.TextDisabled(line);
+    }
+    if (!any) a.TextDisabled("No NGX feature yet");
+}
+
+// Called by OptiScaler builds with the plugin API, right after InitializeASI; older builds never call it.
+extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, OptiPlugin* plugin) {
+    if (!OPTI_API_HAS(api, Log)) return false;  // v1 table, Log is its last field
+    g_optionsLoaded = true;
+    g_opt.log = api->GetBool(plugin, "Logging", true);
+    g_opt.taa = api->GetBool(plugin, "BridgeTaa", true);
+    g_opt.fsr2 = api->GetBool(plugin, "BridgeFsr2", true);
+    g_opt.stp = api->GetBool(plugin, "BridgeStp", true);
+    g_opt.fsr1Taau = api->GetBool(plugin, "Fsr1ToTaau", false);
+    g_opt.forceTaa = api->GetBool(plugin, "ForceTaa", g_opt.forceTaa);  // a per-game default may have set it
+    g_opt.jitterTransparents = api->GetBool(plugin, "JitterTransparents", true);
+    g_opt.urpRenderScale = ClampRenderScale(api->GetFloat(plugin, "UrpRenderScale", 1.0f));
+    for (auto [key, out] : {std::pair<const char*, char*>{"PpMotionVectors", g_opt.ppMotionVectors}, {"PpDepth", g_opt.ppDepth}}) {
+        char v[64];
+        if (api->GetString(plugin, key, v, sizeof v, "auto") && _stricmp(v, "auto") != 0 && v[0]) strcpy_s(out, 64, v);
+    }
+    g_optiPlugin = plugin;
+    g_opti = api;
+    Log("UnityUpscalerBridge " UUB_VERSION_STR " loaded, OptiScaler plugin API v%u: BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d", api->version,
+        g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load());
+    return api->RegisterTab(plugin, "Unity Bridge", "Routes HDRP upscaling and TAA to DLSS",
+                            DrawStatusTab, nullptr);
+}

@@ -1,0 +1,45 @@
+// selftest.cpp: checks pure.h's rules; build.bat builds and runs it before the plugin, and stops on a failure.
+#include <cmath>
+#include <cstdio>
+#include "pure.h"
+
+static int g_failed;
+#define CHECK(x) (void)((x) || (std::printf("selftest FAILED: %s (line %d)\n", #x, __LINE__), ++g_failed))
+
+int main() {
+    CHECK(NgxOk(1) && NgxOk(0) && !NgxOk(static_cast<int>(0xBAD00005u)));
+    CHECK(NgxQuality(4) == 5 && NgxQuality(2) == 2);
+
+    CHECK(QualityFor(1920, 1920) == 4);  // DLAA
+    CHECK(QualityFor(1280, 1920) == 2);  // 1.5x, Quality
+    CHECK(QualityFor(1114, 1920) == 1);  // 1.72x, Balanced
+    CHECK(QualityFor(960, 1920) == 0);   // 2x, Performance
+    CHECK(QualityFor(640, 1920) == 3);   // 3x, Ultra Performance
+    CHECK(QualityFor(0, 1920) == 3);     // no division by zero
+
+    CHECK(NgxFeatureFlags(0x1 | 0x2 | 0x8) == 0xB);    // IsHDR | MVLowRes | DepthInverted pass through
+    CHECK(NgxFeatureFlags(0x2 | 0x8 | 0x20) == 0x4A);  // AutoExposure 32 -> 1 << 6
+    CHECK(NgxFeatureFlags(0x10) == 0x20);              // DoSharpening 16 -> 1 << 5
+
+    CHECK(ClampRenderScale(0.67f) == 0.67f);
+    CHECK(ClampRenderScale(0.1f) == 0.33f);
+    CHECK(ClampRenderScale(2.0f) == 1.0f);
+    CHECK(ClampRenderScale(0.0f) == 1.0f);   // "abc" in the ini reads as 0: off, not 0.33
+    CHECK(ClampRenderScale(-1.0f) == 1.0f);
+
+    FsrPlanes inverted = FsrCameraPlanes(0.3f, 300.0f, true), normal = FsrCameraPlanes(0.3f, 300.0f, false);
+    CHECK(inverted.cameraNear == 300.0f && inverted.cameraFar == 0.3f);
+    CHECK(normal.cameraNear == 0.3f && normal.cameraFar == 300.0f);
+
+    CHECK(std::fabs(UrpJitterPixels(2.0f / 1920.0f, 1920) - 1.0f) < 1e-5f);  // clip translation of one pixel
+    CHECK(UrpJitterPixels(-0.5f * 2.0f / 1080.0f, 1080) < 0.0f);
+
+    CHECK(DepthLikeFormat(DXGI_FORMAT_R32G8X24_TYPELESS) && DepthLikeFormat(DXGI_FORMAT_R32_FLOAT) &&
+          DepthLikeFormat(DXGI_FORMAT_R24G8_TYPELESS) && DepthLikeFormat(DXGI_FORMAT_D16_UNORM));
+    CHECK(!DepthLikeFormat(DXGI_FORMAT_R16G16B16A16_FLOAT) && !DepthLikeFormat(DXGI_FORMAT_R11G11B10_FLOAT) &&
+          !DepthLikeFormat(DXGI_FORMAT_R16G16_FLOAT));
+
+    if (g_failed) return 1;
+    std::printf("selftest ok\n");
+    return 0;
+}

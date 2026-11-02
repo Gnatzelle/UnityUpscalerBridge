@@ -1,0 +1,9 @@
+# build outputs
+*.obj
+*.exe
+*.lib
+*.exp
+*.res
+*.pdb
+*.asi
+*.7z

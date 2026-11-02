@@ -1,0 +1,10 @@
+@echo off
+call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+cd /d "%~dp0"
+rem pure.h's rules first: a failing check stops the build.
+cl /nologo /std:c++17 /O2 /EHsc /W4 selftest.cpp /Fe:selftest.exe || exit /b 1
+"%~dp0selftest.exe" || exit /b 1
+rem MinHook (third-party) at its own warning level; the bridge at /W4.
+cl /nologo /c /O2 /W1 /I minhook\include minhook\src\buffer.c minhook\src\hook.c minhook\src\trampoline.c minhook\src\hde\hde64.c || exit /b 1
+rc /nologo /fo UnityUpscalerBridge.res UnityUpscalerBridge.rc || exit /b 1
+cl /nologo /std:c++17 /O2 /EHsc /W4 /LD /I minhook\include main.cpp runtime.cpp ngx.cpp ngx_vk.cpp hdrp.cpp postprocessing.cpp urp.cpp optiscaler.cpp buffer.obj hook.obj trampoline.obj hde64.obj UnityUpscalerBridge.res /Fe:UnityUpscalerBridge.asi /link advapi32.lib || exit /b 1

@@ -1,0 +1,179 @@
+// main.cpp: install thread (runtime gate, Unity plugin-interface capture), logging, DllMain.
+#include "bridge.h"
+#include <share.h>
+
+std::atomic<bool> g_disabled{false};
+const char* g_disabledWhy;
+int g_disabledResult;
+wchar_t g_logPath[MAX_PATH];
+std::atomic<IUnityInterfaces*> g_unityInterfaces;
+GetProcAddressFn g_origGetProcAddress;
+
+// Main, render, install and menu threads all log: one writer at a time, and the file opened shared (an exclusive open
+// failing under another thread's lost that line).
+static SRWLOCK g_logLock = SRWLOCK_INIT;
+void Log(const char* fmt, ...) {
+    if (!g_opt.log) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char text[1024];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(text, sizeof text, fmt, a);
+    va_end(a);
+    AcquireSRWLockExclusive(&g_logLock);
+    if (FILE* f = _wfsopen(g_logPath, L"a", _SH_DENYNO)) {
+        fprintf(f, "[%02d:%02d:%02d.%03d] %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, text);
+        fclose(f);
+    }
+    ReleaseSRWLockExclusive(&g_logLock);
+    if (g_opti) g_opti->Log(g_optiPlugin, OptiLog_Info, text);
+}
+
+
+void Disable(const char* why, int result) {
+    Log("disabled (%s, result 0x%08X), game falls back to its own passes", why, result);
+    g_disabledWhy = why;
+    g_disabledResult = result;
+    g_disabled = true;
+}
+
+
+// Unity invokes managed code (Awake, Update, ...) through this export only after il2cpp_init has finished;
+// earlier il2cpp calls from another thread race the init (il2cpp_domain_get crashed right after corlib was set).
+using RuntimeInvokeFn = void* (*)(const MethodInfo*, void*, void**, void**);
+static RuntimeInvokeFn g_origRuntimeInvoke;
+static std::atomic<bool> g_runtimeReady{false};
+static void* HookedRuntimeInvoke(const MethodInfo* method, void* obj, void** params, void** exc) {
+    g_runtimeReady = true;
+    return g_origRuntimeInvoke(method, obj, params, exc);
+}
+
+// Unity hands IUnityInterfaces only to native plugins, through their UnityPluginLoad export, which it looks up
+// with GetProcAddress: wrap what it gets back and keep the pointer (the same object for every plugin).
+using PluginLoadFn = void(__stdcall*)(IUnityInterfaces*);
+static PluginLoadFn g_pluginLoads[8];
+static std::atomic<int> g_pluginLoadCount;
+
+template <int N>
+static void __stdcall CapturePluginLoad(IUnityInterfaces* interfaces) {
+    if (!g_unityInterfaces.exchange(interfaces)) Log("captured IUnityInterfaces %p from UnityPluginLoad", interfaces);
+    g_pluginLoads[N](interfaces);
+}
+static const PluginLoadFn kCaptures[] = {&CapturePluginLoad<0>, &CapturePluginLoad<1>, &CapturePluginLoad<2>,
+                                         &CapturePluginLoad<3>, &CapturePluginLoad<4>, &CapturePluginLoad<5>,
+                                         &CapturePluginLoad<6>, &CapturePluginLoad<7>};
+
+// Unity asks every native plugin it loads for UnityPluginLoad (steam_api64, EOS, Burst...). One without it gets this
+// entry point instead, so Unity hands us IUnityInterfaces even when no plugin of the game exports UnityPluginLoad.
+static void __stdcall AnswerPluginLoad(IUnityInterfaces* interfaces) {
+    if (!g_unityInterfaces.exchange(interfaces)) Log("captured IUnityInterfaces %p (Unity loading a plugin)", interfaces);
+}
+
+// kernel32's GetProcAddress is a stub jumping to kernelbase's GetProcAddressForCaller (so does kernelbase's own
+// GetProcAddress): hooking GetProcAddress alone never saw Unity's lookups, which go through kernel32.
+using GetProcAddressForCallerFn = FARPROC(WINAPI*)(HMODULE, LPCSTR, void*);
+static GetProcAddressForCallerFn g_origForCaller;
+static FARPROC WINAPI OriginalGetProcAddress(HMODULE module, LPCSTR name) {
+    return g_origForCaller(module, name, _ReturnAddress());
+}
+
+static FARPROC WINAPI HookedGetProcAddress(HMODULE module, LPCSTR name, void* caller) {
+    FARPROC proc = g_origForCaller(module, name, caller);
+    if (IS_INTRESOURCE(name) || strcmp(name, "UnityPluginLoad") != 0) return proc;
+    if (!proc) return g_unityInterfaces ? nullptr : reinterpret_cast<FARPROC>(&AnswerPluginLoad);
+    int n = g_pluginLoadCount++;
+    if (n >= 8) return proc;
+    g_pluginLoads[n] = reinterpret_cast<PluginLoadFn>(proc);
+    return reinterpret_cast<FARPROC>(kCaptures[n]);
+}
+
+static DWORD WINAPI InstallThread(void*) {
+    // First, before Unity loads its native plugins.
+    MH_STATUS s = MH_Initialize();
+    void* gpa = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "GetProcAddressForCaller"));
+    if (s == MH_OK && gpa &&
+        (MH_CreateHook(gpa, reinterpret_cast<void*>(&HookedGetProcAddress), reinterpret_cast<void**>(&g_origForCaller)) != MH_OK ||
+         MH_EnableHook(gpa) != MH_OK))
+        Log("cannot hook GetProcAddressForCaller, Unity's plugin interfaces only from plugins loaded before us");
+    else if (s == MH_OK && gpa)
+        g_origGetProcAddress = &OriginalGetProcAddress;  // lookups of our own that must not be answered by the hook
+
+    // IL2CPP builds load GameAssembly.dll, Mono builds MonoBleedingEdge's runtime; the same API either way.
+    HMODULE runtime = nullptr;
+    for (int i = 0; i < 1200; i++, Sleep(50)) {
+        if ((runtime = GetModuleHandleW(L"GameAssembly.dll")) != nullptr) break;
+        if ((runtime = GetModuleHandleW(L"mono-2.0-bdwgc.dll")) != nullptr) {
+            g_mono = true;
+            break;
+        }
+    }
+    if (!runtime) return Log("neither GameAssembly.dll (IL2CPP) nor mono-2.0-bdwgc.dll (Mono) loaded"), 0;
+    if (!(g_mono ? LoadMonoExports(runtime) : LoadIl2cppExports(runtime)))
+        return Log("%s exports missing", g_mono ? "Mono" : "il2cpp"), 0;
+    Log("scripting backend: %s", g_mono ? "Mono" : "IL2CPP");
+
+    // Touch nothing until Unity starts invoking managed code (runtime init done), then register this thread
+    // with the runtime/GC; an unattached caller aborts with "Collecting from unknown thread".
+    void* invoke = reinterpret_cast<void*>(GetProcAddress(runtime, g_mono ? "mono_runtime_invoke" : "il2cpp_runtime_invoke"));
+    if (s == MH_OK) s = invoke ? MH_CreateHook(invoke, reinterpret_cast<void*>(&HookedRuntimeInvoke),
+                                               reinterpret_cast<void**>(&g_origRuntimeInvoke))
+                               : MH_ERROR_FUNCTION_NOT_FOUND;
+    if (s == MH_OK) s = MH_EnableHook(invoke);
+    if (s != MH_OK) return Log("cannot watch runtime_invoke (%s), not hooking", MH_StatusToString(s)), 0;
+    for (int i = 0; i < 2400 && !g_runtimeReady; i++) Sleep(50);
+    MH_DisableHook(invoke);  // only needed once
+    if (!g_runtimeReady) return Log("runtime never started invoking managed code, not hooking"), 0;
+    LoadOptions();  // OptiScaler builds that never call PatchResult
+    void* thread = il2cpp.threadAttach(il2cpp.domainGet());
+
+    // No engine calls from here (e.g. SystemInfo.graphicsDeviceType): managed code can start before Unity's
+    // graphics device is up (Unity 2021.2 crashed in that icall). The API is read off the first frame's textures.
+
+    // HDRP paths hook as soon as types resolve; DLSSContext's vtable (TND path) is only filled once HDRP
+    // first creates one (entering gameplay), so that keeps polling unless the game has no TND.
+    // shortcut: the TND fallback swaps an il2cpp vtable slot; Mono would need a hook on Execute instead.
+    bool hdrpTried = false, tndOff = g_mono;
+    void** slot = nullptr;
+    if (!ResolveCommon()) {  // metadata is complete once il2cpp runs, so a miss here is final
+        il2cpp.threadDetach(thread);
+        return Log("Unity plugin-event / native-texture API unavailable, not hooking"), 0;
+    }
+    for (int i = 0; i < 6000 && !(hdrpTried && (slot || tndOff)); i++, Sleep(100)) {
+        // Mono loads assemblies as they are first used: wait (up to ~30 s) for a render pipeline to show up.
+        if (!hdrpTried && (!g_mono || i >= 300 || FindClass("UnityEngine.Rendering.HighDefinition", "HDRenderPipeline") ||
+                           FindClass("UnityEngine.Rendering.Universal", "UniversalRenderPipeline"))) {
+            InstallHdrpHooks(), InstallUrpHooks(), InstallPpv2Hooks(), InstallPpv1Hooks(), hdrpTried = true;
+            if (HdrpDlssHooked()) tndOff = true, Log("TND path not needed: HDRP's DLSS pass is bridged directly");
+            if (g_mono) MonoHooksQueued();
+        }
+        if (tndOff || (!g_game.execute && !ResolveTnd(tndOff))) continue;
+        slot = FindVtableSlot(FindClass("UnityEngine.Rendering.HighDefinition.NVIDIA", "DLSSContext"));
+    }
+    il2cpp.threadDetach(thread);
+    if (!slot) {
+        if (!tndOff) Log("DLSSContext vtable slot for UpscalerContext.Execute not found, TND path off");
+        return 0;
+    }
+
+    g_game.origExecute = reinterpret_cast<ExecuteFn>(g_game.execute->methodPointer);
+    DWORD old;
+    VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old);
+    *slot = reinterpret_cast<void*>(&HookedExecute);  // single aligned pointer store, safe while running
+    VirtualProtect(slot, sizeof(void*), old, &old);
+    Log("hooked DLSSContext vtable slot at %p (UpscalerContext.Execute %p)", slot, g_game.origExecute);
+    return 0;
+}
+
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(module);
+        GetModuleFileNameW(module, g_logPath, MAX_PATH);
+        ApplyGameDefaults();
+        wcscpy_s(wcsrchr(g_logPath, L'.'), 8, L".log");
+        // First log line comes once the options (Logging) are known: OptiPluginInit or PatchResult.
+        if (HANDLE t = CreateThread(nullptr, 0, InstallThread, nullptr, 0, nullptr)) CloseHandle(t);
+    }
+    return TRUE;
+}
