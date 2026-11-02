@@ -649,5 +649,9 @@ void InstallUrpHooks() {
 
 bool UrpStpHooked() { return g_stp.origRecord != nullptr; }
 bool UrpTaaHooked() { return g_urpTaa.origRecord != nullptr || g_urp14.orig != nullptr; }
-bool UrpUpscaleAvailable() { return g_urpUp.ready || g_up17.ready; }
+// TAA upscaling is D3D11 only (see D3D11Renderer); Unity's answer is thread safe (the menu asks from the present thread).
+bool UrpUpscaleAvailable() {
+    int renderer = UnityRenderer();  // -1 without Unity's interfaces (Wine): leave it to the D3D11 gate
+    return (g_urpUp.ready || g_up17.ready) && (renderer < 0 || renderer == kRendererD3D11);
+}
 bool UrpForceTaaAvailable() { return g_urpForce.orig != nullptr || g_urp14Force.origCamera != nullptr; }
