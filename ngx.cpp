@@ -127,10 +127,13 @@ float RenderFraction(uint32_t outW, uint32_t outH, uint32_t quality) {
 // D3D12: our command lists, each reusable once Unity's frame fence passes the value ExecuteCommandList
 // returned for it. Nothing here waits: a fence value from the frame being recorded is only signalled after
 // the render thread (us) moves on.
+// shortcut: 64 lists, created on demand; URP 14-16 upscaling takes two per camera per frame (copy + NGX), with
+// two or three frames in flight.
+constexpr int kD3D12Lists = 64;
 static struct {
-    ID3D12CommandAllocator* alloc[16];
-    ID3D12GraphicsCommandList* list[16];
-    UINT64 done[16];
+    ID3D12CommandAllocator* alloc[kD3D12Lists];
+    ID3D12GraphicsCommandList* list[kD3D12Lists];
+    UINT64 done[kD3D12Lists];
     int count;
     UINT64 lastSubmit;
     struct {
@@ -164,7 +167,7 @@ static int AcquireList() {
     for (int i = 0; i < g_d12.count; i++)
         if (g_d12.done[i] <= completed) return i;
     int i = g_d12.count;
-    if (i == 16) return -1;
+    if (i == kD3D12Lists) return -1;
     ID3D12Device* device = g_d3d12->getDevice();
     if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g_d12.alloc[i]))))
         return -1;
@@ -471,7 +474,7 @@ static bool DetectApi(void* anyGameResource) {
 
 // NGX upscalers write their output from compute shaders (UAV). A plain render target (PPv2's TAA destination) gets a
 // UAV-capable twin of the same size and format, copied back after the evaluation. Render thread only.
-// shortcut: D3D11 only; a D3D12 path would need a committed twin and a COPY_DEST state for the game's target.
+// D3D12 has its own twin (Dx12Twin below).
 // One twin per size/format (several cameras of different sizes run each frame), least recently used one replaced:
 // recreating a twin every frame would also hand OptiScaler freed resources at reused addresses.
 struct Twin {
@@ -540,19 +543,25 @@ static Twin12* Dx12Twin(ID3D12Resource* out) {
             if (!t.tex) break;
         }
     if (!slot) return nullptr;  // all eight still in flight
-    if (slot->tex) slot->tex->Release(), slot->tex = nullptr;
+    // A description that cannot be a UAV (MSAA, some formats) fails every time: tried once, not every frame.
+    static D3D12_RESOURCE_DESC failed[4];  // render thread
+    static int failedCount;
+    for (int i = 0; i < failedCount; i++)
+        if (SameDesc(failed[i], want)) return nullptr;
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    ID3D12Resource* tex = nullptr;
     HRESULT hr = g_d3d12->getDevice()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &want,
                                                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
-                                                               IID_PPV_ARGS(&slot->tex));
-    if (FAILED(hr)) {
-        slot->tex = nullptr;
+                                                               IID_PPV_ARGS(&tex));
+    if (FAILED(hr)) {  // the slot's own twin, if any, stays
+        failed[failedCount++ % 4] = want;
         Log("cannot create a D3D12 UAV twin of the output (format %d, samples %u, 0x%08X)", want.Format,
             want.SampleDesc.Count, hr);
         return nullptr;
     }
-    slot->desc = want, slot->lastUse = ++g_twinClock, slot->lastSubmit = 0;
+    if (slot->tex) slot->tex->Release();
+    slot->tex = tex, slot->desc = want, slot->lastUse = ++g_twinClock, slot->lastSubmit = 0;
     Log("D3D12 output has no UAV: evaluating into a %llux%u twin (format %d), copied back", want.Width, want.Height,
         want.Format);
     return slot;
@@ -814,8 +823,10 @@ static void* SafeFromRenderBuffer(void* surface) {
 static void* FromRenderBuffer(void* surface) {
     void* r = SafeFromRenderBuffer(surface);
     if (r != reinterpret_cast<void*>(1)) return r;
-    static bool logged;  // render thread
-    if (!logged && (logged = true)) Log("textures: a render surface had no GPU texture yet (Unity's lookup faulted), skipped");
+    // Only one D3D12 build's fault point was checked to come before Unity's locks: after any fault, stop calling it.
+    if (!g_rbOff.exchange(true))
+        Log("textures: Unity's render-buffer lookup faulted (a surface without a GPU texture?): frame skipped, "
+            "back to GetNativeTexturePtr");
     return nullptr;
 }
 
@@ -839,8 +850,12 @@ static void FindSurface(const RenderBuffers& rb) {
 
 static void* SurfaceTexture(void* proxy) {
     if (!proxy) return nullptr;
-    void* surface = g_rbSurface == kSurfaceDirect ? proxy : *reinterpret_cast<void**>(static_cast<uint8_t*>(proxy) + g_rbSurface);
-    return surface ? FromRenderBuffer(surface) : nullptr;
+    void* surface = proxy;
+    if (g_rbSurface != kSurfaceDirect) {
+        auto link = static_cast<uint8_t*>(proxy) + g_rbSurface;
+        surface = ReadableBytes(link, sizeof(void*)) ? *reinterpret_cast<void**>(link) : nullptr;
+    }
+    return surface && !g_rbOff ? FromRenderBuffer(surface) : nullptr;
 }
 
 void* ResolveTexture(void* ref) {
@@ -873,7 +888,7 @@ void IssueEvent(void* cmd, void (__stdcall* callback)(int, void*), int eventId, 
 
 void IssueNgxEvent(void* cmd, Frame* frame) { IssueEvent(cmd, &OnRenderEvent, kNgxEvent, frame); }
 
-// A plain GPU copy recorded into a command buffer (D3D11): replaces a pass whose work NGX does later.
+// A plain GPU copy recorded into a command buffer (D3D11 / D3D12): replaces a pass whose work NGX does later.
 static struct CopyJob {
     void *dst, *src;
 } g_copies[16];
@@ -885,13 +900,34 @@ static void __stdcall OnCopyEvent(int, void* data) {
     void* srcNative = ResolveTexture(job->src);
     if (g_disabled || !dstNative || !srcNative) return;
     // D3D12: recorded in our own list, Unity putting the two textures into copy states first. The copy can come
-    // before the frame's first NGX event, so the API may be found here.
-    if (g_d3d12 || UnityRenderer() == kRendererD3D12) {
+    // before the frame's first NGX event, so the API is found here from the texture itself (Unity's renderer query
+    // is -1 under Wine, and rescans modules there).
+    static int api;  // render thread: 0 unknown, 11, 12
+    if (!api) {
+        ID3D12Resource* probe = nullptr;
+        api = SUCCEEDED(static_cast<IUnknown*>(dstNative)->QueryInterface(IID_PPV_ARGS(&probe))) ? 12 : 11;
+        if (probe) probe->Release();
+    }
+    if (api == 12) {
         if (!g_d3d12 && !DetectApi(dstNative)) return;
         auto dst = static_cast<ID3D12Resource*>(dstNative), src = static_cast<ID3D12Resource*>(srcNative);
+        // D3D11 ignores a copy between mismatched textures; on D3D12 it is invalid, so check first.
+        D3D12_RESOURCE_DESC dd = dst->GetDesc(), sd = src->GetDesc();
+        if (dd.Width != sd.Width || dd.Height != sd.Height || dd.DepthOrArraySize != sd.DepthOrArraySize ||
+            dd.MipLevels != sd.MipLevels || dd.SampleDesc.Count != sd.SampleDesc.Count || dd.Format != sd.Format) {
+            static bool logged;  // render thread
+            if (!logged && (logged = true))
+                Log("D3D12 copy skipped: %llux%u format %d -> %llux%u format %d do not match", sd.Width, sd.Height,
+                    sd.Format, dd.Width, dd.Height, dd.Format);
+            return;
+        }
         ReleaseRetired(false);
         int slot = AcquireList();
-        if (slot < 0) return Disable("cannot get a D3D12 command list", 0);
+        if (slot < 0) {
+            static bool logged;  // render thread
+            if (!logged && (logged = true)) Log("D3D12 copy skipped: all %d command lists in flight", kD3D12Lists);
+            return;
+        }
         ID3D12GraphicsCommandList* list = g_d12.list[slot];
         g_d12.alloc[slot]->Reset();
         list->Reset(g_d12.alloc[slot], nullptr);

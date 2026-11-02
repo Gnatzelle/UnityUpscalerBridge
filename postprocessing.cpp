@@ -133,9 +133,13 @@ static void* GlobalDepthNative(int id) {
     void* texture = reinterpret_cast<void* (*)(int, const MethodInfo*)>(Code(g_pp.getGlobal))(id, g_pp.getGlobal);
     void* native = texture ? NativeTexture(texture) : nullptr;
     static void* renderTexture = FindClass("UnityEngine", "RenderTexture");  // main thread
-    D3D11_TEXTURE2D_DESC d;
-    if (!native || !g_pp.depthBufferPtr || ObjectClass(texture) != renderTexture || !Dx11Desc(native, d) ||
-        DepthLikeFormat(d.Format))
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;  // D3D11 or D3D12 (PPv1 runs on both)
+    ID3D12Resource* d3d12 = nullptr;
+    if (D3D11_TEXTURE2D_DESC d; Dx11Desc(native, d)) format = d.Format;
+    else if (native && SUCCEEDED(static_cast<IUnknown*>(native)->QueryInterface(IID_PPV_ARGS(&d3d12))))
+        format = d3d12->GetDesc().Format, d3d12->Release();
+    if (!native || !g_pp.depthBufferPtr || ObjectClass(texture) != renderTexture || format == DXGI_FORMAT_UNKNOWN ||
+        DepthLikeFormat(format))
         return native;
     void* depth = reinterpret_cast<void* (*)(void*, const MethodInfo*)>(Code(g_pp.depthBufferPtr))(texture, g_pp.depthBufferPtr);
     return depth ? depth : native;

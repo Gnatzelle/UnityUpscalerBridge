@@ -106,10 +106,10 @@ static void ResolveAsset() {
     g_asset.ok = ok;
 }
 
+static std::atomic<int> g_urpRenderer{-1};  // set on the main thread, read by the menu too
 static int UrpRenderer() {
-    static int renderer = -1;  // main thread
-    if (renderer < 0) renderer = MainThreadRenderer();
-    return renderer;
+    if (g_urpRenderer < 0) g_urpRenderer = MainThreadRenderer();
+    return g_urpRenderer;
 }
 // TAA upscaling reads the FSR pass's bound target and copies with D3D11: D3D11 only.
 static bool D3D11Renderer() { return UrpRenderer() == kRendererD3D11; }
@@ -292,7 +292,7 @@ static void HookedUrpTaaExecute(void* self, uint8_t* data, uint8_t* ctx, const M
         f->mv = HandleNative(data + g_urpTaa.mv);
         f->output = HandleNative(data + g_urpTaa.dst);
         void* cmd = ContextCmd(ctx, g_urpTaa.ctxCmd, g_urpTaa.wrapped);
-        static bool logged;  // main thread; D3D11 only here, so the textures are D3D11 resources
+        static bool logged;  // main thread; render-buffer references show as 0x0 here (resolved on the render thread)
         if (!logged && (logged = true)) Log("URP TAA: %ux%u", f->init.inW, f->init.inH), LogFrameTextures(*f);
         if (cmd && f->color && f->depth && f->mv && f->output && (f->init.outW != f->init.inW || f->init.outH != f->init.inH)) {
             // Upscaling: TAA becomes a copy; NGX gets the post-processed frame at the FSR pass.
@@ -362,7 +362,7 @@ static bool InstallUrpTaa() {
     if (!Hook(record, reinterpret_cast<void*>(&HookedUrpTaaRecord), &g_urpTaa.origRecord) ||
         !Hook(execute, reinterpret_cast<void*>(&HookedUrpTaaExecute), &g_urpTaa.origExecute))
         return Log("URP TAA path off"), false;
-    Log("hooked URP TAA (TemporalAA.Render, %s): context %s, cmd +0x%zX/+0x%zX (D3D11)", il2cpp.methodGetName(execute),
+    Log("hooked URP TAA (TemporalAA.Render, %s): context %s, cmd +0x%zX/+0x%zX (D3D11 / D3D12)", il2cpp.methodGetName(execute),
         ctxStruct ? "struct" : "class", g_urpTaa.ctxCmd, g_urpTaa.wrapped);
     return true;
 }
@@ -534,7 +534,7 @@ static void InstallUrp14Taa(void* cameraData) {
     g_urp14.depthAttachment = FieldOffset(g_urp14.universalRenderer, "m_CameraDepthAttachment", false, ok);
     if (!ok) return Log("URP 14-16 TAA found but its API changed, URP TAA path off");
     if (!Hook(execute, reinterpret_cast<void*>(&HookedTaa14), &g_urp14.orig)) return Log("URP 14-16 TAA path off");
-    Log("hooked URP 14-16 TAA (TemporalAA.ExecutePass): CameraData struct, renderer +0x%zX, RTHandle.m_RT +0x%zX (D3D11)",
+    Log("hooked URP 14-16 TAA (TemporalAA.ExecutePass): CameraData struct, renderer +0x%zX, RTHandle.m_RT +0x%zX (D3D11 / D3D12)",
         g_urp14.renderer, g_urp14.rt);
     InstallUrp14ForceTaa(cameraData);
 }
@@ -652,11 +652,11 @@ void InstallUrpHooks() {
 
 bool UrpStpHooked() { return g_stp.origRecord != nullptr; }
 bool UrpTaaHooked() { return g_urpTaa.origRecord != nullptr || g_urp14.orig != nullptr; }
-// TAA upscaling: URP 14-16 on D3D11 / D3D12, URP 17 on D3D11 only. Unity's answer is thread safe (the menu asks from
-// the present thread); -1 without Unity's interfaces (Wine) leaves it to the gates in SwapAsset.
+// TAA upscaling: URP 14-16 on D3D11 / D3D12, URP 17 on D3D11 only. The same renderer the gates use (SystemInfo
+// under Wine), as the main thread found it; unknown until URP has set up a camera.
 bool UrpUpscaleAvailable() {
-    int renderer = UnityRenderer();
-    bool d3d11 = renderer < 0 || renderer == kRendererD3D11;
+    int renderer = g_urpRenderer;
+    bool d3d11 = renderer == kRendererD3D11;
     return (g_urpUp.ready && (d3d11 || renderer == kRendererD3D12)) || (g_up17.ready && d3d11);
 }
 bool UrpForceTaaAvailable() { return g_urpForce.orig != nullptr || g_urp14Force.origCamera != nullptr; }
