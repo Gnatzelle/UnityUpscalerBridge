@@ -247,7 +247,18 @@ struct RuntimeApi {
 extern RuntimeApi il2cpp;
 extern bool g_mono;  // Mono runtime (else IL2CPP)
 
-extern std::atomic<bool> g_disabled;
+// The bridge's off switch: for good after Disable, for a few seconds after Pause (then it reads as on again). Read as a
+// bool everywhere; the game runs its own passes while it is set.
+struct DisabledFlag {
+    std::atomic<bool> off{false};
+    std::atomic<ULONGLONG> until{0};  // Pause: GetTickCount64() deadline; 0 = for good
+    operator bool() const {
+        if (!off) return false;
+        ULONGLONG u = until;
+        return u == 0 || GetTickCount64() < u;
+    }
+};
+extern DisabledFlag g_disabled;
 extern const char* g_disabledWhy;  // string literal
 extern int g_disabledResult;
 extern wchar_t g_logPath[MAX_PATH];
@@ -270,6 +281,7 @@ constexpr uint32_t kHdrpFlags = 0x1 | 0x2 | 0x8, kAutoExposure = 0x20;
 // main.cpp
 void Log(const char* fmt, ...);
 void Disable(const char* why, int result);
+void Pause(const char* why, int result, unsigned ms);  // off for `ms`, unless already off for good
 // ngx.cpp
 void SetCamera(Frame& f, void* camera);  // main thread: near/far/FOV from a UnityEngine.Camera
 void JitterTransparents(void* camera);   // main thread: Camera.useJitteredProjectionMatrixForTransparentRendering

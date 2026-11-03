@@ -229,7 +229,15 @@ static Feature* EnsureFeature(const void* key, const DLSSInit& in, void* target)
     p->Set("CreationNodeMask", 1u);
     p->Set("VisibilityNodeMask", 1u);
     int r = g_ngx.create(target, 1 /* NVSDK_NGX_Feature_SuperSampling */, p, &slot->handle);
-    if (!NgxOk(r) || !slot->handle) return Disable("NGX CreateFeature failed", r), nullptr;
+    // A failed creation can pass (the upscaler picked in OptiScaler's menu cannot start, a second context of it while
+    // the old one is still alive): the game's own passes for 2 s, then again; three in a row turn the bridge off.
+    static int failures;  // render thread, consecutive
+    if (!NgxOk(r) || !slot->handle) {
+        slot->handle = nullptr;
+        if (++failures >= 3) return Disable("NGX CreateFeature failed 3 times in a row", r), nullptr;
+        return Pause("NGX CreateFeature failed", r, 2000), nullptr;
+    }
+    failures = 0;
     slot->key = key;
     slot->init = in;
     slot->evaluations = 0;

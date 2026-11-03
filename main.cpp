@@ -2,7 +2,7 @@
 #include "bridge.h"
 #include <share.h>
 
-std::atomic<bool> g_disabled{false};
+DisabledFlag g_disabled;
 const char* g_disabledWhy;
 int g_disabledResult;
 wchar_t g_logPath[MAX_PATH];
@@ -35,7 +35,17 @@ void Disable(const char* why, int result) {
     Log("disabled (%s, result 0x%08X), game falls back to its own passes", why, result);
     g_disabledWhy = why;
     g_disabledResult = result;
-    g_disabled = true;
+    g_disabled.until = 0;
+    g_disabled.off = true;
+}
+
+void Pause(const char* why, int result, unsigned ms) {
+    if (g_disabled.off && g_disabled.until == 0) return;  // already off for good
+    Log("paused for %u ms (%s, result 0x%08X), game runs its own passes meanwhile", ms, why, result);
+    g_disabledWhy = why;
+    g_disabledResult = result;
+    g_disabled.until = GetTickCount64() + ms;
+    g_disabled.off = true;
 }
 
 

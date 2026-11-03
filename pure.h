@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <dxgiformat.h>
 
@@ -26,10 +27,18 @@ inline int NgxFeatureFlags(uint32_t unityFlags) {
     return flags;
 }
 
-// UrpRenderScale as read from an ini or the menu: 1/3 - 1.00 (1/3, not 0.33: 1920 x 0.33 is 633, a 3.03 ratio); anything not a positive number (a typo reads as 0) is
-// 1.00, i.e. off, never the strongest upscale.
+// UrpRenderScale as read from an ini or the menu: 1/3 - 1.00; anything not a positive number (a typo reads as 0) is
+// 1.00, i.e. off, never the strongest upscale. A value that shows (to two decimals) as 1/r for a one-decimal ratio r
+// means exactly that ratio: 1920 x 0.67 is 1286, a 1.49 ratio, so 0.67 becomes 1/1.5 (a hair above, as URP truncates
+// width x scale: 1080 x float(1/1.2) is 899.99997).
 constexpr float kMinRenderScale = 1.0f / 3;
-inline float ClampRenderScale(float scale) { return scale > 0.0f ? std::clamp(scale, kMinRenderScale, 1.0f) : 1.0f; }
+inline float ClampRenderScale(float scale) {
+    if (!(scale > 0.0f)) return 1.0f;
+    scale = std::clamp(scale, kMinRenderScale, 1.0f);
+    for (int r10 = 11; r10 <= 30; r10++)  // ratio 1.1 - 3.0
+        if (std::lround(1000.0f / r10) == std::lround(scale * 100.0f)) return (std::min)(10.0f / r10 + 1e-6f, 1.0f);
+    return scale;
+}
 
 // FidelityFX's camera planes for OptiScaler: with inverted depth, "near" is the far plane.
 struct FsrPlanes {

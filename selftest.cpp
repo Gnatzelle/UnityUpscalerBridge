@@ -21,10 +21,14 @@ int main() {
     CHECK(NgxFeatureFlags(0x2 | 0x8 | 0x20) == 0x4A);  // AutoExposure 32 -> 1 << 6
     CHECK(NgxFeatureFlags(0x10) == 0x20);              // DoSharpening 16 -> 1 << 5
 
-    CHECK(ClampRenderScale(0.67f) == 0.67f);
-    CHECK(ClampRenderScale(0.1f) == kMinRenderScale);
-    CHECK(ClampRenderScale(0.33f) == kMinRenderScale);
-    CHECK(static_cast<int>(1920 * kMinRenderScale) == 640 && static_cast<int>(1080 * kMinRenderScale) == 360);
+    CHECK(static_cast<int>(1920 * ClampRenderScale(0.67f)) == 1280);  // 1.5, not 1286 (1.49)
+    CHECK(static_cast<int>(1920 * ClampRenderScale(0.1f)) == 640 && static_cast<int>(1080 * ClampRenderScale(0.33f)) == 360);
+    CHECK(ClampRenderScale(0.65f) == 0.65f);  // not 1/r for a one-decimal r: kept
+    for (int r10 = 11; r10 <= 30; r10++)       // every one-decimal ratio, as the menu shows it, gives exact sizes
+        for (int h : {720, 900, 1080, 1440, 2160}) {
+            float shown = std::lround(1000.0f / r10) / 100.0f;
+            CHECK(static_cast<int>(h * ClampRenderScale(shown)) == h * 10 / r10);
+        }
     CHECK(ClampRenderScale(2.0f) == 1.0f);
     CHECK(ClampRenderScale(0.0f) == 1.0f);   // "abc" in the ini reads as 0: off, not 1/3
     CHECK(ClampRenderScale(-1.0f) == 1.0f);
