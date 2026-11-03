@@ -399,6 +399,7 @@ static void* Pp1Input(void* texture, uint32_t& w, uint32_t& h, bool& hdr, bool d
     static void* renderTexture = FindClass("UnityEngine", "RenderTexture");  // main thread
     if (!texture) return nullptr;
     if (!g_pp1.width || ObjectClass(texture) != renderTexture) {
+        if (Renderer() == kRendererVulkan) return nullptr;  // TextureSize reads D3D descriptions: a VkImage* is not one
         void* native = NativeTexture(texture);
         return native && TextureSize(native, w, h, hdr) ? native : nullptr;
     }
@@ -413,9 +414,9 @@ void __stdcall OnGlEvent(int eventId) { OnRenderEvent(0, &g_frames[(eventId - kG
 
 static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, const MethodInfo* method) {
     g_pp1.bridged = false;
-    // D3D11 / D3D12: v1's destination is a plain render target, written through ngx.cpp's output twin (none on Vulkan).
+    // v1's destination is a plain render target, written through an output twin (ngx.cpp, ngx_vk.cpp).
     if (!g_disabled && g_opt.taa && source && destination &&
-        (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12)) {
+        (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12 || Renderer() == kRendererVulkan)) {
         EnsureGlobalIds();
         uint32_t w = 0, h = 0, ow = 0, oh = 0, mw = 0, mh = 0, dw = 0, dh = 0;
         bool hdr = false, unused = false;

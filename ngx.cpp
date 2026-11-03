@@ -616,8 +616,9 @@ void __stdcall OnRenderEvent(int, void* data) {
         if (!cmd) return Disable("Vulkan: Unity handed out no command buffer", 0);
         ReleaseRetired(false);
         Frame vk = f;
-        if (!VulkanResources(f, vk)) return Disable("Vulkan: a texture could not be accessed or viewed", 0);
-        if (Feature* feature = EnsureFeature(f.key, f.init, cmd)) Evaluate(vk, *feature, cmd, vk.output);
+        if (!VulkanResources(cmd, f, vk)) return Disable("Vulkan: a texture could not be accessed or viewed", 0);
+        Feature* feature = EnsureFeature(f.key, f.init, cmd);
+        VulkanFinish(cmd, feature && Evaluate(vk, *feature, cmd, vk.output));
         return;
     }
     if (!g_d3d12) {
