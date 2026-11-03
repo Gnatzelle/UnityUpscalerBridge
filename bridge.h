@@ -280,7 +280,8 @@ float RenderFraction(uint32_t outW, uint32_t outH, uint32_t quality);
 void* NativeTexture(void* texture);  // main thread; waits for Unity's render thread
 // Main thread, for a Frame or copy event: a RenderTexture as a tagged reference to its render buffers (no wait),
 // anything else (or on Vulkan / without Unity's plugin interfaces) its native texture. Resolved on the render thread.
-void* TextureRef(void* texture);
+void* TextureRef(void* texture, bool depthBuffer = false);  // depthBuffer: the RenderTexture's depth buffer only
+void* NativeDepthBuffer(void* renderTexture);              // main thread; RenderTexture.GetNativeDepthBufferPtr
 struct RenderBuffers {
     void *color, *depth;  // UnityRenderBuffer handles
     void* check;          // GetNativeTexturePtr's answer for the first textures, compared on the render thread

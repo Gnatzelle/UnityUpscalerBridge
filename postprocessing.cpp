@@ -119,18 +119,28 @@ static void EnsureGlobalIds() {
         g_opt.ppMotionVectors, g_opt.ppDepth);
 }
 
+// The texture object currently set globally under `id` (null if none).
+static void* GlobalTexture(int id) {
+    return g_pp.getGlobal ? reinterpret_cast<void* (*)(int, const MethodInfo*)>(Code(g_pp.getGlobal))(id, g_pp.getGlobal)
+                          : nullptr;
+}
+
 // Native resource of the texture currently set globally under `id` (null if none or not a Texture object).
 void* GlobalNative(int id) {
-    if (!g_pp.getGlobal) return nullptr;
-    void* texture = reinterpret_cast<void* (*)(int, const MethodInfo*)>(Code(g_pp.getGlobal))(id, g_pp.getGlobal);
+    void* texture = GlobalTexture(id);
     return texture ? NativeTexture(texture) : nullptr;
+}
+
+void* NativeDepthBuffer(void* renderTexture) {
+    return g_pp.depthBufferPtr ? reinterpret_cast<void* (*)(void*, const MethodInfo*)>(Code(g_pp.depthBufferPtr))(
+                                     renderTexture, g_pp.depthBufferPtr)
+                               : nullptr;
 }
 
 // The depth texture set globally under `id`. A global naming a RenderTexture whose colour is not depth-like (The Long
 // Dark's _MergedDepthTexture: an RGBA16F motion-vector target) stands for that target's depth buffer.
 static void* GlobalDepthNative(int id) {
-    if (!g_pp.getGlobal) return nullptr;
-    void* texture = reinterpret_cast<void* (*)(int, const MethodInfo*)>(Code(g_pp.getGlobal))(id, g_pp.getGlobal);
+    void* texture = GlobalTexture(id);
     void* native = texture ? NativeTexture(texture) : nullptr;
     static void* renderTexture = FindClass("UnityEngine", "RenderTexture");  // main thread
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;  // D3D11 or D3D12 (PPv1 runs on both)
@@ -141,7 +151,7 @@ static void* GlobalDepthNative(int id) {
     if (!native || !g_pp.depthBufferPtr || ObjectClass(texture) != renderTexture || format == DXGI_FORMAT_UNKNOWN ||
         DepthLikeFormat(format))
         return native;
-    void* depth = reinterpret_cast<void* (*)(void*, const MethodInfo*)>(Code(g_pp.depthBufferPtr))(texture, g_pp.depthBufferPtr);
+    void* depth = NativeDepthBuffer(texture);
     return depth ? depth : native;
 }
 
@@ -357,9 +367,9 @@ void InstallPpv2Hooks() {
 }
 
 // --- Post Processing Stack v1 (built-in pipeline): TaaComponent.Render(RenderTexture source, RenderTexture destination) ---
-// v1 renders in OnRenderImage with real RenderTextures, so source and destination come straight from
-// GetNativeTexturePtr; motion vectors and depth are Unity's camera textures, which v1's TAA requests from the camera
-// (found by global name as for PPv2). v1 records no command buffer: NGX is queued with GL.IssuePluginEvent, whose
+// v1 renders in OnRenderImage with real RenderTextures: source, destination and Unity's camera motion vectors and depth
+// (which v1's TAA requests from the camera, found by global name as for PPv2) go as render-buffer references (TextureRef),
+// sized from the managed RenderTexture, so the main thread never waits for the render thread. v1 records no command buffer: NGX is queued with GL.IssuePluginEvent, whose
 // callback only gets an event id, which carries the g_frames slot.
 
 static struct {
@@ -368,6 +378,7 @@ static struct {
     void* issueIcall;
     size_t jitter, reset;  // TaaComponent: jitterVector (UV units), m_ResetHistory
     size_t context, camera;  // TaaComponent.context (PostProcessingContext), its camera; optional
+    const MethodInfo *width, *height, *format;  // RenderTexture getters; all three or none
     void (*origSetProjection)(uint8_t* self, void* jitteredFunc, const MethodInfo* method);
     bool bridged;  // main thread: the last TaaComponent.Render went to NGX (else v1's own TAA ran)
 } g_pp1;
@@ -381,6 +392,23 @@ static void HookedPp1SetProjection(uint8_t* self, void* jitteredFunc, const Meth
         JitterTransparents(*reinterpret_cast<void**>(context + g_pp1.camera));
 }
 
+// A PPv1 input: its reference, size and HDR-ness. A RenderTexture answers from managed state; anything else (a
+// global left unset can be a Texture2D) through its native texture. `depthGlobal`: a RenderTexture whose colour is not
+// depth-like stands for its depth buffer (The Long Dark's _MergedDepthTexture, as GlobalDepthNative).
+static void* Pp1Input(void* texture, uint32_t& w, uint32_t& h, bool& hdr, bool depthGlobal = false) {
+    static void* renderTexture = FindClass("UnityEngine", "RenderTexture");  // main thread
+    if (!texture) return nullptr;
+    if (!g_pp1.width || ObjectClass(texture) != renderTexture) {
+        void* native = NativeTexture(texture);
+        return native && TextureSize(native, w, h, hdr) ? native : nullptr;
+    }
+    auto get = [&](const MethodInfo* m) { return reinterpret_cast<int (*)(void*, const MethodInfo*)>(Code(m))(texture, m); };
+    int format = get(g_pp1.format);
+    w = static_cast<uint32_t>(get(g_pp1.width)), h = static_cast<uint32_t>(get(g_pp1.height));
+    hdr = HdrRenderTextureFormat(format);
+    return TextureRef(texture, depthGlobal && g_pp.depthBufferPtr && !DepthLikeRenderTextureFormat(format));
+}
+
 void __stdcall OnGlEvent(int eventId) { OnRenderEvent(0, &g_frames[(eventId - kGlEvent) & 15]); }
 
 static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, const MethodInfo* method) {
@@ -389,15 +417,15 @@ static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, c
     if (!g_disabled && g_opt.taa && source && destination &&
         (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12)) {
         EnsureGlobalIds();
-        void* color = NativeTexture(source);
-        void* output = NativeTexture(destination);
-        uint32_t w = 0, h = 0, mw = 0, mh = 0, dw = 0, dh = 0;
+        uint32_t w = 0, h = 0, ow = 0, oh = 0, mw = 0, mh = 0, dw = 0, dh = 0;
         bool hdr = false, unused = false;
-        void* mv = GlobalNative(g_pp.mvId);
-        void* depth = GlobalDepthNative(g_pp.depthId);
-        bool sized = color && output && TextureSize(color, w, h, hdr);
-        bool mvOk = sized && mv && TextureSize(mv, mw, mh, unused) && mw >= w && mh >= h;
-        bool depthOk = sized && depth && TextureSize(depth, dw, dh, unused) && dw >= w && dh >= h;
+        void* color = Pp1Input(source, w, h, hdr);
+        void* output = Pp1Input(destination, ow, oh, unused);
+        void* mv = Pp1Input(GlobalTexture(g_pp.mvId), mw, mh, unused);
+        void* depth = Pp1Input(GlobalTexture(g_pp.depthId), dw, dh, unused, true);
+        bool sized = color && output && w && h;
+        bool mvOk = sized && mv && mw >= w && mh >= h;
+        bool depthOk = sized && depth && dw >= w && dh >= h;
         static bool logged;  // main thread
         if (sized && !logged && (logged = true))
             Log("PPv1 TAA %ux%u: motion vectors %s (%ux%u), depth %s (%ux%u)", w, h, mvOk ? "found" : "MISSING", mw, mh,
@@ -441,12 +469,21 @@ void InstallPpv1Hooks() {
     g_pp1.reset = FieldOffset(taa, "m_ResetHistory", false, ok);
     g_pp1.context = OptionalOffset(taa, "context", false);
     g_pp1.camera = g_pp1.context != kNoField ? OptionalOffset(FieldClass(taa, "context"), "camera", false) : kNoField;
+    if (void* rt = FindClass("UnityEngine", "RenderTexture")) {
+        auto getter = [&](const char* name) -> const MethodInfo* {
+            const MethodInfo* m = il2cpp.methodFromName(rt, name, 0);
+            return m && !IsStub(m) ? m : nullptr;
+        };
+        g_pp1.width = getter("get_width"), g_pp1.height = getter("get_height"), g_pp1.format = getter("get_format");
+        if (!g_pp1.width || !g_pp1.height || !g_pp1.format) g_pp1.width = g_pp1.height = g_pp1.format = nullptr;
+    }
     if (!ok) return Log("PPv1 present but its TAA API changed, PPv1 TAA path off");
     if (!Hook(render, reinterpret_cast<void*>(&HookedPp1TaaRender), &g_pp1.orig)) return Log("PPv1 TAA path off");
     const MethodInfo* setProjection = il2cpp.methodFromName(taa, "SetProjectionMatrix", 1);
     if (g_pp1.camera != kNoField && setProjection && !IsStub(setProjection))
         Hook(setProjection, reinterpret_cast<void*>(&HookedPp1SetProjection), &g_pp1.origSetProjection);
-    Log("hooked PPv1 TaaComponent.Render: jitter +0x%zX reset +0x%zX", g_pp1.jitter, g_pp1.reset);
+    Log("hooked PPv1 TaaComponent.Render: jitter +0x%zX reset +0x%zX, sizes from %s", g_pp1.jitter, g_pp1.reset,
+        g_pp1.width ? "RenderTexture getters" : "native textures");
 }
 
 bool Ppv2Hooked() { return g_pp.orig != nullptr; }

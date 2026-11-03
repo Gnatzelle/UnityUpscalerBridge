@@ -44,6 +44,12 @@ inline FsrPlanes FsrCameraPlanes(float nearPlane, float farPlane, bool invertedD
 inline float UrpJitterPixels(float clipTranslation, uint32_t size) { return clipTranslation * static_cast<float>(size) * 0.5f; }
 
 // D3D11 formats a depth input can come in: depth-stencil typeless/views and single-channel R32 / R16.
+// The same two questions for Unity's RenderTextureFormat (as RenderTexture.format answers on the main thread):
+// HDR = ARGBHalf, DefaultHDR, ARGB64, ARGBFloat, ARGBInt, RGB111110Float, RGBAUShort; depth-like = Depth, Shadowmap and
+// the single-channel 32/16-bit formats DepthLikeFormat accepts (RFloat, RHalf, R16).
+inline bool HdrRenderTextureFormat(int f) { return f == 2 || f == 9 || f == 10 || f == 11 || f == 17 || f == 22 || f == 24; }
+inline bool DepthLikeRenderTextureFormat(int f) { return f == 1 || f == 3 || f == 14 || f == 15 || f == 28; }
+
 inline bool DepthLikeFormat(DXGI_FORMAT f) {
     return (f >= DXGI_FORMAT_R32G8X24_TYPELESS && f <= DXGI_FORMAT_X32_TYPELESS_G8X24_UINT) ||
            (f >= DXGI_FORMAT_R32_TYPELESS && f <= DXGI_FORMAT_R32_FLOAT) ||

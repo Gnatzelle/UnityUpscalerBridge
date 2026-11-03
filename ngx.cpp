@@ -771,13 +771,14 @@ static void* BufferOf(void* texture, const MethodInfo* getter) {
     return *reinterpret_cast<void**>(buffer + g_rbApi.bufferPtr);
 }
 
-void* TextureRef(void* texture) {
+void* TextureRef(void* texture, bool depthBuffer) {
     if (!texture) return nullptr;
-    if (!RenderBuffersUsable() || ObjectClass(texture) != g_rbApi.renderTexture) return NativeTexture(texture);
+    auto native = [&] { return depthBuffer ? NativeDepthBuffer(texture) : NativeTexture(texture); };
+    if (!RenderBuffersUsable() || ObjectClass(texture) != g_rbApi.renderTexture) return native();
     RenderBuffers& rb = g_rb[g_rbIndex++ % 256];
-    rb = {BufferOf(texture, g_rbApi.color), BufferOf(texture, g_rbApi.depth), nullptr};
-    if (!rb.color && !rb.depth) return NativeTexture(texture);
-    if (!g_rbVerified) rb.check = NativeTexture(texture);
+    rb = {depthBuffer ? nullptr : BufferOf(texture, g_rbApi.color), BufferOf(texture, g_rbApi.depth), nullptr};
+    if (!rb.color && !rb.depth) return native();
+    if (!g_rbVerified) rb.check = native();
     return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&rb) | 1);
 }
 

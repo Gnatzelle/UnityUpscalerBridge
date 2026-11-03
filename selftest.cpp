@@ -41,6 +41,9 @@ int main() {
     CHECK(!DepthLikeFormat(DXGI_FORMAT_R16G16B16A16_FLOAT) && !DepthLikeFormat(DXGI_FORMAT_R11G11B10_FLOAT) &&
           !DepthLikeFormat(DXGI_FORMAT_R16G16_FLOAT));
 
+    CHECK(HdrRenderTextureFormat(2) && HdrRenderTextureFormat(22) && !HdrRenderTextureFormat(0) && !HdrRenderTextureFormat(1));
+    CHECK(DepthLikeRenderTextureFormat(1) && DepthLikeRenderTextureFormat(14) && !DepthLikeRenderTextureFormat(2));
+
     if (g_failed) return 1;
     std::printf("selftest ok\n");
     return 0;
