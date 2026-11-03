@@ -22,9 +22,11 @@ int main() {
     CHECK(NgxFeatureFlags(0x10) == 0x20);              // DoSharpening 16 -> 1 << 5
 
     CHECK(ClampRenderScale(0.67f) == 0.67f);
-    CHECK(ClampRenderScale(0.1f) == 0.33f);
+    CHECK(ClampRenderScale(0.1f) == kMinRenderScale);
+    CHECK(ClampRenderScale(0.33f) == kMinRenderScale);
+    CHECK(static_cast<int>(1920 * kMinRenderScale) == 640 && static_cast<int>(1080 * kMinRenderScale) == 360);
     CHECK(ClampRenderScale(2.0f) == 1.0f);
-    CHECK(ClampRenderScale(0.0f) == 1.0f);   // "abc" in the ini reads as 0: off, not 0.33
+    CHECK(ClampRenderScale(0.0f) == 1.0f);   // "abc" in the ini reads as 0: off, not 1/3
     CHECK(ClampRenderScale(-1.0f) == 1.0f);
 
     FsrPlanes inverted = FsrCameraPlanes(0.3f, 300.0f, true), normal = FsrCameraPlanes(0.3f, 300.0f, false);

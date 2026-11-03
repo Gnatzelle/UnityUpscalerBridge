@@ -183,10 +183,6 @@ static void DrawStatusTab(void*) {
     sprintf_s(line, "Graphics API: %s", renderer == kRendererD3D11 ? "D3D11" : renderer == kRendererD3D12 ? "D3D12"
                                         : renderer == kRendererVulkan ? "Vulkan" : renderer < 0 ? "not known yet" : "other (not supported)");
     a.Text(line);
-    if (g_ngxPath[0]) {
-        sprintf_s(line, "NGX provider: %ls", g_ngxPath);
-        a.Text(line);
-    }
 
     a.Section("Passes");
     auto hooked = [&](const char* name, bool on) {
@@ -230,7 +226,7 @@ static void DrawStatusTab(void*) {
     a.Disabled(!UrpUpscaleAvailable());
     float renderScale = g_opt.urpRenderScale;
     // Ctrl+click typing commits every keystroke ("0." is 0): keep the range here too.
-    if (a.SliderFloat("URP render scale (TAA upscaling)", &renderScale, 0.33f, 1.0f, "%.2f")) {
+    if (a.SliderFloat("URP render scale (TAA upscaling)", &renderScale, kMinRenderScale, 1.0f, "%.2f")) {
         renderScale = ClampRenderScale(renderScale);
         g_opt.urpRenderScale = renderScale, a.SetFloat(g_optiPlugin, "UrpRenderScale", renderScale);
     }
@@ -260,7 +256,8 @@ static void DrawStatusTab(void*) {
                   in.outW ? 100.0f * static_cast<float>(in.inW) / static_cast<float>(in.outW) : 0.0f,
                   in.quality < 5 ? kQuality[in.quality] : "?", in.flags & kAutoExposure ? "auto" : "from game");
         a.Text(line);
-        sprintf_s(line, "  jitter %.3f, %.3f  mv scale %.0f, %.0f  evaluations %u", ft.last.jitterX, ft.last.jitterY,
+        // Always signed: "+0.123" / "-0.123" keep the row's width.
+        sprintf_s(line, "  jitter %+.3f, %+.3f  mv scale %.0f, %.0f  evaluations %u", ft.last.jitterX, ft.last.jitterY,
                   ft.last.mvScaleX, ft.last.mvScaleY, ft.evaluations);
         a.TextDisabled(line);
     }

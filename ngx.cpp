@@ -2,7 +2,7 @@
 #include "bridge.h"
 
 IUnityGraphicsD3D12v2* g_d3d12;
-wchar_t g_ngxPath[MAX_PATH];
+static wchar_t g_ngxPath[MAX_PATH];
 Frame g_frames[16];
 unsigned g_frameIndex;
 NgxState g_ngx;
@@ -808,14 +808,21 @@ static bool LeadsTo(const void* object, const void* value, int hops) {
     return false;
 }
 
-// Unity's TextureFromRenderBuffer does not check that the surface has a texture yet: D3D12 dereferences its texture
-// holder unchecked (a URP target not yet created on the GPU crashed Touhou at a camera change). The fault comes before
-// Unity takes any lock (PEAK disassembly), so it is caught and the texture treated as absent: that copy or frame is
-// skipped instead.
+// Unity's D3D12 TextureFromRenderBuffer faults when called outside its frame (Touhou, Unity 2022.3: the device's
+// current-frame context is null between EndFrame and BeginFrame, read after Unity raised its device-ownership count).
+// So on D3D12 it is only called to calibrate (see D3D12Texture); a fault there is caught and turns the route off.
+static struct { void* code; ULONG_PTR data; } g_rbFault;  // render thread: where the last guarded fault was
+
+static int FaultFilter(EXCEPTION_POINTERS* e) {
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    g_rbFault = {e->ExceptionRecord->ExceptionAddress, e->ExceptionRecord->ExceptionInformation[1]};
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 static void* SafeFromRenderBuffer(void* surface) {
     __try {
         return g_rbApi.fromRenderBuffer(surface);
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (FaultFilter(GetExceptionInformation())) {
         return reinterpret_cast<void*>(1);  // marker: faulted (never a real resource, which is aligned)
     }
 }
@@ -823,11 +830,45 @@ static void* SafeFromRenderBuffer(void* surface) {
 static void* FromRenderBuffer(void* surface) {
     void* r = SafeFromRenderBuffer(surface);
     if (r != reinterpret_cast<void*>(1)) return r;
-    // Only one D3D12 build's fault point was checked to come before Unity's locks: after any fault, stop calling it.
-    if (!g_rbOff.exchange(true))
-        Log("textures: Unity's render-buffer lookup faulted (a surface without a GPU texture?): frame skipped, "
-            "back to GetNativeTexturePtr");
+    // A fault may leave Unity's state half-changed: never call it again.
+    if (!g_rbOff.exchange(true)) {
+        HMODULE module = nullptr;
+        wchar_t path[MAX_PATH] = L"?";
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(g_rbFault.code), &module);
+        if (module) GetModuleFileNameW(module, path, MAX_PATH);
+        Log("textures: Unity's render-buffer lookup faulted at %ls+0x%zX reading %p (surface %p): frame skipped, "
+            "back to GetNativeTexturePtr", wcsrchr(path, L'\\') ? wcsrchr(path, L'\\') + 1 : path,
+            static_cast<size_t>(static_cast<uint8_t*>(g_rbFault.code) - reinterpret_cast<uint8_t*>(module)),
+            reinterpret_cast<void*>(g_rbFault.data), surface);
+    }
     return nullptr;
+}
+
+// D3D12: the surface's texture holder, whose first field is the ID3D12Resource* (Unity 2021-6: +0x128), found on the
+// calibration texture. Read directly afterwards: no Unity call, so no frame state or lock involved. A holder or
+// resource that is missing, or whose vtable is not the calibration resource's (one per driver), reads as no texture
+// (a depth-only texture's colour surface has none). Not found: Unity's lookup stays, guarded.
+static ptrdiff_t g_rbHolder = -1;  // render thread
+static void* g_rbResourceVtable;
+
+static void LearnHolder(void* surface, void* resource) {
+    if (g_rbApi.renderer != kRendererD3D12) return;
+    auto slots = static_cast<void* const*>(surface);
+    size_t n = ReadableBytes(surface, 0x200) / sizeof(void*);
+    for (size_t i = 0; i < n; i++)
+        if (ReadableBytes(slots[i], sizeof(void*)) && *static_cast<void* const*>(slots[i]) == resource) {
+            g_rbHolder = static_cast<ptrdiff_t>(i * sizeof(void*));
+            g_rbResourceVtable = *static_cast<void**>(resource);
+            return Log("textures: D3D12 texture holder at +0x%zX of each surface, read directly",
+                       static_cast<size_t>(g_rbHolder));
+        }
+}
+
+static void* D3D12Texture(void* surface) {
+    auto read = [](const void* p) { return ReadableBytes(p, sizeof(void*)) ? *static_cast<void* const*>(p) : nullptr; };
+    void* resource = read(read(static_cast<uint8_t*>(surface) + g_rbHolder));
+    return resource && read(resource) == g_rbResourceVtable ? resource : nullptr;
 }
 
 // Render thread, on a texture with GetNativeTexturePtr's answer: where the render-thread surface is.
@@ -835,6 +876,7 @@ static void FindSurface(const RenderBuffers& rb) {
     for (void* proxy : {rb.color, rb.depth})  // single-threaded rendering: the buffer is the surface itself
         if (proxy && LeadsTo(proxy, rb.check, 2) && FromRenderBuffer(proxy) == rb.check) {
             g_rbSurface = kSurfaceDirect;
+            LearnHolder(proxy, rb.check);
             return Log("textures: render buffers are the render thread's surfaces (single-threaded rendering)");
         }
     for (ptrdiff_t k = 0; k < 0x100; k += sizeof(void*))
@@ -842,6 +884,7 @@ static void FindSurface(const RenderBuffers& rb) {
             void* surface = proxy && ReadableBytes(static_cast<uint8_t*>(proxy) + k, 8) ? *reinterpret_cast<void**>(static_cast<uint8_t*>(proxy) + k) : nullptr;
             if (surface && LeadsTo(surface, rb.check, 2) && FromRenderBuffer(surface) == rb.check) {
                 g_rbSurface = k;
+                LearnHolder(surface, rb.check);
                 return Log("textures: threaded rendering, render-thread surface at +0x%zX of each render buffer", static_cast<size_t>(k));
             }
         }
@@ -855,7 +898,8 @@ static void* SurfaceTexture(void* proxy) {
         auto link = static_cast<uint8_t*>(proxy) + g_rbSurface;
         surface = ReadableBytes(link, sizeof(void*)) ? *reinterpret_cast<void**>(link) : nullptr;
     }
-    return surface && !g_rbOff ? FromRenderBuffer(surface) : nullptr;
+    if (!surface || g_rbOff) return nullptr;
+    return g_rbHolder >= 0 ? D3D12Texture(surface) : FromRenderBuffer(surface);
 }
 
 void* ResolveTexture(void* ref) {

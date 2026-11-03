@@ -250,7 +250,6 @@ extern bool g_mono;  // Mono runtime (else IL2CPP)
 extern std::atomic<bool> g_disabled;
 extern const char* g_disabledWhy;  // string literal
 extern int g_disabledResult;
-extern wchar_t g_ngxPath[MAX_PATH];
 extern wchar_t g_logPath[MAX_PATH];
 extern const OptiPluginApi* g_opti;  // set when OptiScaler has the plugin API
 extern OptiPlugin* g_optiPlugin;

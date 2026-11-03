@@ -26,9 +26,10 @@ inline int NgxFeatureFlags(uint32_t unityFlags) {
     return flags;
 }
 
-// UrpRenderScale as read from an ini or the menu: 0.33 - 1.00; anything not a positive number (a typo reads as 0) is
+// UrpRenderScale as read from an ini or the menu: 1/3 - 1.00 (1/3, not 0.33: 1920 x 0.33 is 633, a 3.03 ratio); anything not a positive number (a typo reads as 0) is
 // 1.00, i.e. off, never the strongest upscale.
-inline float ClampRenderScale(float scale) { return scale > 0.0f ? std::clamp(scale, 0.33f, 1.0f) : 1.0f; }
+constexpr float kMinRenderScale = 1.0f / 3;
+inline float ClampRenderScale(float scale) { return scale > 0.0f ? std::clamp(scale, kMinRenderScale, 1.0f) : 1.0f; }
 
 // FidelityFX's camera planes for OptiScaler: with inverted depth, "near" is the far plane.
 struct FsrPlanes {
