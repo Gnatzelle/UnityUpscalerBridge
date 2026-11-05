@@ -912,6 +912,18 @@ static void* SurfaceTexture(void* proxy) {
     return g_rbHolder >= 0 ? D3D12Texture(surface) : FromRenderBuffer(surface);
 }
 
+// Render thread: the GPU resource behind one of Unity's own render buffers (the screen's), through the calibrated
+// render-thread surface and Unity's lookup, never the holder read (a swap-chain surface may change its resource).
+void* ResolveRenderBuffer(void* proxy) {
+    if (!proxy || g_rbSurface == kSurfaceUnknown || g_rbOff || !g_rbApi.fromRenderBuffer) return nullptr;
+    void* surface = proxy;
+    if (g_rbSurface != kSurfaceDirect) {
+        auto link = static_cast<uint8_t*>(proxy) + g_rbSurface;
+        surface = ReadableBytes(link, sizeof(void*)) ? *reinterpret_cast<void**>(link) : nullptr;
+    }
+    return surface ? FromRenderBuffer(surface) : nullptr;
+}
+
 void* ResolveTexture(void* ref) {
     const RenderBuffers* rb = RenderBuffersOf(ref);
     if (!rb) return ref;

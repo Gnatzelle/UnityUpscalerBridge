@@ -46,7 +46,7 @@ using RenderImageFn = void (*)(void* self, void* source, void* destination, cons
 RenderImageFn g_origRenderImage;
 Managed g_uiBySrp;  // SupportedRenderingFeatures.IsUIOverlayRenderedBySRP(ref bool)
 // shortcut: diagnostic lines for the first frames with the option on (PEAK: HUD still in the capture), drop once settled
-std::atomic<int> g_diag{24};
+std::atomic<int> g_diag{40};
 Managed g_objectName;  // Object.GetName(Object)
 void Diag(const char* format, ...) {
     if (g_diag.fetch_sub(1) <= 0) return;
@@ -88,6 +88,32 @@ void Retire(IUnknown* texture, UINT64 after) {
     for (Retired& r : g_retired)
         if (!r.texture) return void(r = {texture, after});
     texture->Release();  // shortcut: 8 resizes inside the GPU's latency is not expected; released unsafely
+}
+
+// The screen as Unity renders it: Display.main's colour buffer (main thread), resolved on the render thread. With
+// OptiScaler's frame generation the swap chain's own buffers can be others than the ones Unity draws into (PEAK:
+// the copy of the swap chain's buffer held the UI); the swap chain is the fallback.
+struct {
+    Managed main, buffers;  // Display.get_main, Display.GetRenderingBuffersImpl(IntPtr, out RenderBuffer, out RenderBuffer)
+    size_t nativeDisplay;
+    std::atomic<void*> proxy;  // RenderBuffer.m_BufferPtr of the screen's colour
+} g_screen;
+
+void UpdateScreenBuffer() {
+    if (!g_screen.main.found() || !g_screen.buffers.found()) return;
+    auto* display = CallManaged<uint8_t*>(g_screen.main);
+    if (!display) return;
+    struct { int32_t id; void* ptr; } color{}, depth{};
+    CallManaged<void>(g_screen.buffers, *reinterpret_cast<void**>(display + g_screen.nativeDisplay), &color, &depth);
+    g_screen.proxy = color.ptr;
+}
+
+template <typename T>
+T* UnityScreen() {
+    auto* resource = static_cast<IUnknown*>(ResolveRenderBuffer(g_screen.proxy));
+    T* texture = nullptr;
+    if (resource) resource->QueryInterface(IID_PPV_ARGS(&texture));
+    return texture;
 }
 
 // D3D12: the swap chain's current buffer through Unity's IUnityGraphicsD3D12v7/v6::GetSwapChain.
@@ -138,8 +164,12 @@ ID3D11Texture2D* D3D11Backbuffer(ID3D11DeviceContext* context) {
 
 void CaptureD3D12(Slot& slot) {
     if (!g_d3d12) return Skip("waiting for the first D3D12 upscaler frame");
-    ID3D12Resource* back = D3D12Backbuffer();
-    if (!back) return Skip("no D3D12 swap chain buffer");
+    ID3D12Resource* chain = D3D12Backbuffer();
+    ID3D12Resource* back = UnityScreen<ID3D12Resource>();
+    Diag("render frame %u: Unity's screen %p, swap chain buffer %p", g_renderFrame.load(), back, chain);
+    if (!back) back = chain;
+    else if (chain) chain->Release();
+    if (!back) return Skip("no D3D12 screen buffer");
     D3D12_RESOURCE_DESC want = back->GetDesc();
     want.Flags = D3D12_RESOURCE_FLAG_NONE;
     auto own = static_cast<ID3D12Resource*>(slot.texture);
@@ -174,7 +204,11 @@ void CaptureD3D11(Slot& slot) {
     if (!device) return Skip("no D3D11 device");
     ID3D11DeviceContext* context = nullptr;
     device->GetImmediateContext(&context);
-    ID3D11Texture2D* back = D3D11SwapChainBuffer(reinterpret_cast<void* const*>(api));
+    ID3D11Texture2D* chain = D3D11SwapChainBuffer(reinterpret_cast<void* const*>(api));
+    ID3D11Texture2D* back = UnityScreen<ID3D11Texture2D>();
+    Diag("render frame %u: Unity's screen %p, swap chain buffer %p", g_renderFrame.load(), back, chain);
+    if (!back) back = chain;
+    else if (chain) chain->Release();
     if (!back) back = D3D11Backbuffer(context);
     if (!back) return context->Release(), Skip("no D3D11 swap chain, and the backbuffer is not bound after the pipeline");
     D3D11_TEXTURE2D_DESC want;
@@ -262,6 +296,7 @@ void HookedSubmit(void* self, const MethodInfo* method) {
     bool uiBySrp = false;  // the pipeline draws the UI (HDR output): no UI-free backbuffer
     if (g_opt.hudless && g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
     if (g_opt.hudless && !uiBySrp && FrameLoopReady() && EnsureCaptureBuffer()) {
+        UpdateScreenBuffer();
         unsigned frame = g_mainFrame;
         g_submit.count = g_submit.frame == frame ? g_submit.count + 1 : 1, g_submit.frame = frame;
         Diag("frame %u submit #%u: capture queued", frame, g_submit.count);
@@ -277,7 +312,7 @@ void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     if (g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
     Diag("frame %u render loop done: pipeline draws overlay UI %d", g_mainFrame.load(), uiBySrp);
     if (uiBySrp) return Skip("the render pipeline draws the overlay UI itself (HDR output, or the UI could not be moved)");
-    if (!g_submit.hooked) QueueCapture();
+    if (!g_submit.hooked) UpdateScreenBuffer(), QueueCapture();
 }
 
 void HookedRenderImage(void* self, void* source, void* destination, const MethodInfo* method) {
@@ -300,6 +335,11 @@ void InstallHudless() {
     // shortcut: IL2CPP may inline Submit (a two-line wrapper) into URP; then only the after-loop capture runs
     g_submit.hooked = submit && g_submit.ctor && g_submit.execute && il2cpp.objectNew && (g_game.issueEvent || g_game.issueIcall) &&
                       !IsStub(submit) && Hook(submit, reinterpret_cast<void*>(&HookedSubmit), &g_submit.orig);
+    g_screen.main = FindManaged("UnityEngine", "Display", "get_main", 0, nullptr);
+    g_screen.buffers = FindManaged("UnityEngine", "Display", "GetRenderingBuffersImpl", 3, "UnityEngine.Display::GetRenderingBuffersImpl");
+    bool displayOk = true;
+    g_screen.nativeDisplay = FieldOffset(FindClass("UnityEngine", "Display"), "nativeDisplay", false, displayOk);
+    if (!displayOk) g_screen.main = {};
     g_objectName = FindManaged("UnityEngine", "Object", "GetName", 1, "UnityEngine.Object::GetName");
     g_ui.active = FindManaged("UnityEngine.Rendering", "SupportedRenderingFeatures", "get_active", 0, nullptr);
     g_ui.hdr = FindManaged("UnityEngine", "HDROutputSettings", "GetActive", 1, "UnityEngine.HDROutputSettings::GetActive");
