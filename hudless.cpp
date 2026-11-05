@@ -5,7 +5,9 @@
 // ours. Capture points:
 //   HDRP / URP: after RenderPipelineManager.DoRenderLoop_Internal returns (every camera submitted). A pipeline
 //               that draws the overlay UI itself (SupportedRenderingFeatures.rendersUIOverlay, URP 14+) is told it
-//               doesn't while the option is on, so Unity draws it after the loop as before. Not with HDR output:
+//               doesn't while the option is on, so Unity draws it after the loop as before. Set after
+//               RenderPipelineManager.BeginContextRendering: URP claims the UI at the start of each frame and leaves
+//               the flag to beginContextRendering callbacks after that (its AdjustUIOverlayOwnership). Not with HDR output:
 //               there the pipeline composites the UI in its final blit, and Unity's own drawing would be wrong.
 //               (Capturing inside URP's UI pass instead removed the D3D12 device: a flush inside a render pass.)
 //   PPv1:       after PostProcessingBehaviour.OnRenderImage when it wrote the backbuffer.
@@ -36,7 +38,7 @@ std::atomic<const char*> g_problem;   // last reason a capture was skipped (stri
 char g_lastDesc[64];                  // status: what the last capture copied
 
 using ForwardFn = void (*)(void*, void*, void*, void*, void*, void*);  // any static call of up to 6 arguments
-ForwardFn g_origRenderLoop;
+ForwardFn g_origRenderLoop, g_origBeginContext;
 using RenderImageFn = void (*)(void* self, void* source, void* destination, const MethodInfo*);
 RenderImageFn g_origRenderImage;
 Managed g_uiBySrp;  // SupportedRenderingFeatures.IsUIOverlayRenderedBySRP(ref bool)
@@ -173,7 +175,8 @@ void QueueCapture() {
     QueueRenderEvent(&OnCapture, kHudlessEvent);
 }
 
-// Main thread, before the loop: the pipeline reads the flag per camera, Unity's own UI drawing after the loop.
+// Main thread, once the pipeline has claimed the UI for this frame: it reads the flag per camera, Unity's own UI
+// drawing after the loop.
 void TakeOverlayUi() {
     if (!g_ui.field || !g_ui.active.found()) return;
     auto* features = CallManaged<uint8_t*>(g_ui.active);
@@ -184,13 +187,17 @@ void TakeOverlayUi() {
     else if (!take && g_ui.taken == features) renders = true, g_ui.taken = nullptr;
 }
 
-void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
+void HookedBeginContext(void* a, void* b, void* c, void* d, void* e, void* f) {
+    g_origBeginContext(a, b, c, d, e, f);
     TakeOverlayUi();
+}
+
+void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     g_origRenderLoop(a, b, c, d, e, f);
     if (!g_opt.hudless) return;
     bool uiBySrp = false;
     if (g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
-    if (uiBySrp) return Skip(g_ui.field ? "HDR output: the render pipeline draws the overlay UI itself" : "the render pipeline draws the overlay UI itself");
+    if (uiBySrp) return Skip("the render pipeline draws the overlay UI itself (HDR output, or the UI could not be moved)");
     QueueCapture();
 }
 
@@ -212,12 +219,14 @@ void InstallHudless() {
     size_t field = FieldOffset(FindClass("UnityEngine.Rendering", "SupportedRenderingFeatures"), "<rendersUIOverlay>k__BackingField", false, fieldOk);
     g_ui.field = fieldOk ? field : 0;  // 0: an object header, never the field
     bool srp = loop && !IsStub(loop) && Hook(loop, reinterpret_cast<void*>(&HookedRenderLoop), &g_origRenderLoop);
+    const MethodInfo* begin = manager ? il2cpp.methodFromName(manager, "BeginContextRendering", 2) : nullptr;
+    bool takeUi = srp && begin && !IsStub(begin) && Hook(begin, reinterpret_cast<void*>(&HookedBeginContext), &g_origBeginContext);
     void* behaviour = FindClass("UnityEngine.PostProcessing", "PostProcessingBehaviour");
     const MethodInfo* image = behaviour ? il2cpp.methodFromName(behaviour, "OnRenderImage", 2) : nullptr;
     bool pp1 = image && !IsStub(image) && Hook(image, reinterpret_cast<void*>(&HookedRenderImage), &g_origRenderImage);
     Log("UI-free frame (option Hudless): capture %s%s%s", srp ? "after the render pipeline" : "",
         srp && pp1 ? ", " : "", pp1 ? "after PPv1" : srp ? "" : "unavailable (no SRP, no PPv1)");
-    if (srp) Log("UI-free frame: a pipeline's own overlay UI %s", g_ui.field && g_ui.active.found() ? "is moved after the render loop while the option is on" : "cannot be moved (SupportedRenderingFeatures field missing)");
+    if (srp) Log("UI-free frame: a pipeline's own overlay UI %s", takeUi && g_ui.field && g_ui.active.found() ? "is moved after the render loop while the option is on" : "cannot be moved (BeginContextRendering or SupportedRenderingFeatures missing)");
 }
 
 void HudlessFrameStart() {
