@@ -494,6 +494,266 @@ void InstallPpv1Hooks() {
         g_pp1.width ? "RenderTexture getters" : "native textures");
 }
 
+// --- Built-in pipeline without a TAA pass: TAA of our own (ForceTaa) ---
+// Games on the built-in pipeline with no post-processing stack (MSAA / FXAA / SMAA only). For Camera.main, rendering
+// to the screen without MSAA, Unity's per-camera callbacks (static Camera.FireOnPreCull / FireOnPostRender, called
+// for every camera) carry it:
+//   before culling: request depth + motion vectors, jitter the projection (Halton, as PPv1/PPv2; the unjittered one
+//                   goes to nonJitteredProjectionMatrix, which Unity's motion vectors use), transparents jittered too
+//   after rendering (before the game's image effects): a command buffer copies the camera's image into a texture
+//                   of ours, NGX writes a random-write texture of ours, which is copied back; projection reset.
+// Textures go as render-buffer references like PPv1's, depth and motion vectors are Unity's camera globals, so
+// D3D11, D3D12 and Vulkan all work. Managed methods only (Mono keeps them all; an IL2CPP build that stripped one
+// gets the path off, named in the log).
+static struct {
+    void (*origPreCull)(void* camera, const MethodInfo*);
+    void (*origPostRender)(void* camera, const MethodInfo*);
+    Managed main, width, height, getDepthMode, setDepthMode, setProjection, setNonJittered, reset, targetTexture,
+        allowHdr, allowMsaa, orthographic, msaa;
+    const MethodInfo* getProjection;  // returns Matrix4x4: hidden return pointer, runtime-specific order
+    Managed active;                   // RenderTexture.active: the camera's target in OnPostRender (null: backbuffer)
+    void *rtClass, *cbClass;
+    const MethodInfo *rtCtor, *rtRandomWrite, *rtCreate, *destroy, *cbCtor, *cbClear, *blitIds, *blitTexture, *execute,
+        *rtiFromType, *rtiFromTexture;
+    int32_t rtiSize;
+    // main thread
+    void* camera;  // jittered by PreCull, finished by PostRender
+    float jitterX, jitterY;
+    uint32_t w, h;
+    unsigned index, misses;
+    void *in, *out, *cmd;
+    uint32_t inHandle, outHandle, cmdHandle;
+    uint32_t texW, texH;
+    bool hooked, off;
+} g_bt;
+
+static float Halton(unsigned i, unsigned base) {
+    float f = 1.0f, r = 0.0f;
+    for (; i; i /= base) f /= static_cast<float>(base), r += f * static_cast<float>(i % base);
+    return r;
+}
+
+static bool BuiltinOnly() { return !g_found.hdrp && !g_found.urp && !g_found.ppv1 && !g_found.ppv2; }
+
+static void GetProjection(void* camera, float m[16]) {
+    void* code = Code(g_bt.getProjection);
+    if (g_mono) reinterpret_cast<void (*)(void*, float*, const MethodInfo*)>(code)(camera, m, g_bt.getProjection);
+    else reinterpret_cast<void (*)(float*, void*, const MethodInfo*)>(code)(m, camera, g_bt.getProjection);
+}
+
+// A RenderTargetIdentifier (by value: callers pass a pointer to this copy) from a built-in target or a texture.
+struct Rti {
+    uint8_t bytes[64];
+};
+static Rti RtiOf(int builtin, void* texture) {
+    Rti r{};
+    const MethodInfo* ctor = texture ? g_bt.rtiFromTexture : g_bt.rtiFromType;
+    if (texture) reinterpret_cast<void (*)(Rti*, void*, const MethodInfo*)>(Code(ctor))(&r, texture, ctor);
+    else reinterpret_cast<void (*)(Rti*, int, const MethodInfo*)>(Code(ctor))(&r, builtin, ctor);
+    return r;
+}
+constexpr int kCameraTarget = 2;  // BuiltinRenderTextureType.CameraTarget
+
+// Our two textures at the camera's size: ARGBHalf, which has no sRGB variant, so the output can take random writes.
+static void* NewTexture(uint32_t w, uint32_t h, bool randomWrite, uint32_t& handle) {
+    void* rt = il2cpp.objectNew(g_bt.rtClass);
+    if (!rt) return nullptr;
+    reinterpret_cast<void (*)(void*, int, int, int, int, const MethodInfo*)>(Code(g_bt.rtCtor))(
+        rt, static_cast<int>(w), static_cast<int>(h), 0, 2 /* ARGBHalf */, g_bt.rtCtor);
+    if (randomWrite) reinterpret_cast<void (*)(void*, bool, const MethodInfo*)>(Code(g_bt.rtRandomWrite))(rt, true, g_bt.rtRandomWrite);
+    if (!reinterpret_cast<bool (*)(void*, const MethodInfo*)>(Code(g_bt.rtCreate))(rt, g_bt.rtCreate)) return nullptr;
+    handle = il2cpp.gchandleNew(rt, false);
+    return rt;
+}
+static void FreeTexture(void*& rt, uint32_t& handle) {
+    if (rt) reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.destroy))(rt, g_bt.destroy);
+    if (handle && il2cpp.gchandleFree) il2cpp.gchandleFree(handle);
+    rt = nullptr, handle = 0;
+}
+static bool EnsureTextures(uint32_t w, uint32_t h) {
+    if (g_bt.in && g_bt.out && g_bt.texW == w && g_bt.texH == h) return true;
+    FreeTexture(g_bt.in, g_bt.inHandle), FreeTexture(g_bt.out, g_bt.outHandle);
+    g_bt.in = NewTexture(w, h, false, g_bt.inHandle);
+    g_bt.out = NewTexture(w, h, true, g_bt.outHandle);
+    g_bt.texW = w, g_bt.texH = h;
+    Log("built-in TAA: %ux%u textures %s", w, h, g_bt.in && g_bt.out ? "created" : "FAILED");
+    return g_bt.in && g_bt.out;
+}
+
+// The command buffer is made on the main thread, the first time a frame needs it (constructors run game code).
+static bool EnsureCommandBuffer() {
+    if (g_bt.cmd) return true;
+    void* cmd = il2cpp.objectNew(g_bt.cbClass);
+    if (!cmd) return false;
+    reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.cbCtor))(cmd, g_bt.cbCtor);
+    g_bt.cmdHandle = il2cpp.gchandleNew(cmd, false);
+    g_bt.cmd = cmd;
+    return true;
+}
+
+static bool BuiltinTaaOn() { return g_bt.hooked && !g_bt.off && g_opt.forceTaa && g_opt.taa && !g_disabled; }
+
+static void HookedFireOnPreCull(void* camera, const MethodInfo* method) {
+    if (BuiltinTaaOn() && camera && camera == CallManaged<void*>(g_bt.main) &&
+        !CallManaged<void*>(g_bt.targetTexture, camera) &&
+        !(CallManaged<bool>(g_bt.allowMsaa, camera) && CallManaged<int>(g_bt.msaa) > 1)) {
+        uint32_t w = static_cast<uint32_t>(CallManaged<int>(g_bt.width, camera));
+        uint32_t h = static_cast<uint32_t>(CallManaged<int>(g_bt.height, camera));
+        if (w && h) {
+            // A frame whose PostRender never came left our jittered matrix in place: jittering it again would drift.
+            if (g_bt.camera) CallManaged<void>(g_bt.reset, g_bt.camera), g_bt.camera = nullptr;
+            CallManaged<void>(g_bt.setDepthMode, camera, CallManaged<int>(g_bt.getDepthMode, camera) | 1 | 4);  // Depth | MotionVectors
+            float p[16];
+            GetProjection(camera, p);
+            CallManaged<void>(g_bt.setNonJittered, camera, p);
+            unsigned i = ++g_bt.index % 16 + 1;
+            float jx = Halton(i, 2) - 0.5f, jy = Halton(i, 3) - 0.5f;  // pixels
+            if (CallManaged<bool>(g_bt.orthographic, camera))
+                p[12] -= 2.0f * jx / static_cast<float>(w), p[13] -= 2.0f * jy / static_cast<float>(h);  // m03, m13
+            else
+                p[8] += 2.0f * jx / static_cast<float>(w), p[9] += 2.0f * jy / static_cast<float>(h);  // m02, m12
+            CallManaged<void>(g_bt.setProjection, camera, p);
+            if (g_opt.jitterTransparents) JitterTransparents(camera);
+            g_bt.camera = camera, g_bt.jitterX = jx, g_bt.jitterY = jy, g_bt.w = w, g_bt.h = h;
+        }
+    }
+    g_bt.origPreCull(camera, method);
+}
+
+static void HookedFireOnPostRender(void* camera, const MethodInfo* method) {
+    g_bt.origPostRender(camera, method);
+    if (!camera || camera != g_bt.camera) return;
+    g_bt.camera = nullptr;
+    CallManaged<void>(g_bt.reset, camera);  // its own projection again (PPv2 does the same)
+    if (!BuiltinTaaOn() || !EnsureCommandBuffer() || !EnsureTextures(g_bt.w, g_bt.h)) return;
+    EnsureGlobalIds();
+    uint32_t w = 0, h = 0, ow = 0, oh = 0, mw = 0, mh = 0, dw = 0, dh = 0;
+    bool unused = false;
+    void* color = Pp1Input(g_bt.in, w, h, unused);
+    void* output = Pp1Input(g_bt.out, ow, oh, unused);
+    void* mv = Pp1Input(GlobalTexture(g_pp.mvId), mw, mh, unused);
+    void* depth = Pp1Input(GlobalTexture(g_pp.depthId), dw, dh, unused, true);
+    bool ok = color && output && mv && depth && mw >= w && mh >= h && dw >= w && dh >= h;
+    static bool logged;  // main thread
+    if (!logged && (logged = true))
+        Log("built-in TAA %ux%u: motion vectors %s (%ux%u), depth %s (%ux%u)", w, h, mv ? "found" : "MISSING", mw, mh,
+            depth ? "found" : "MISSING", dw, dh);
+    if (!ok) {
+        // The first frame after requesting them has none yet; a camera that never gets them stops being jittered.
+        if (++g_bt.misses == 60) g_bt.off = true, Log("built-in TAA off: no motion vectors / depth for 60 frames");
+        return;
+    }
+    g_bt.misses = 0;
+    bool hdr = CallManaged<bool>(g_bt.allowHdr, camera);
+    unsigned slot = g_frameIndex++ % 16;
+    Frame& f = g_frames[slot];
+    f = {color, depth, mv, nullptr, output};
+    f.key = camera;
+    SetCamera(f, camera);
+    f.source = "Built-in TAA (Force TAA)";
+    f.init = {w, h, w, h, QualityFor(w, w), {}, 0x2 | 0x8 | (hdr ? 0x1u | kAutoExposure : 0u), 0};
+    // As PPv1: the image is shifted by -offset (pixels), NGX gets -offset.
+    f.exec = {0, 0.0f, -static_cast<float>(w), -static_cast<float>(h), -g_bt.jitterX, -g_bt.jitterY, 1.0f, 0, 0, w, h,
+              0, 0, 0};
+    void* cmd = g_bt.cmd;
+    // The camera's target as it is now: an intermediate texture (HDR, image effects) or the backbuffer.
+    void* active = CallManaged<void*>(g_bt.active);
+    Rti target = RtiOf(kCameraTarget, active), in = RtiOf(0, g_bt.in);
+    reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.cbClear))(cmd, g_bt.cbClear);
+    reinterpret_cast<void (*)(void*, Rti*, Rti*, const MethodInfo*)>(Code(g_bt.blitIds))(cmd, &target, &in, g_bt.blitIds);
+    IssueNgxEvent(cmd, &f);
+    target = RtiOf(kCameraTarget, active);
+    reinterpret_cast<void (*)(void*, void*, Rti*, const MethodInfo*)>(Code(g_bt.blitTexture))(cmd, g_bt.out, &target, g_bt.blitTexture);
+    reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.execute))(cmd, g_bt.execute);
+}
+
+// A method by name whose parameters are exactly these classes (overloads).
+static const MethodInfo* MethodWithParams(void* klass, const char* name, std::initializer_list<void*> params) {
+    void* iter = nullptr;
+    while (const MethodInfo* m = klass ? il2cpp.classGetMethods(klass, &iter) : nullptr) {
+        if (strcmp(il2cpp.methodGetName(m), name) != 0 || il2cpp.methodGetParamCount(m) != params.size()) continue;
+        uint32_t i = 0;
+        bool all = true;
+        for (void* p : params) all = all && il2cpp.classFromType(il2cpp.methodGetParam(m, i++)) == p;
+        if (all && !IsStub(m)) return m;
+    }
+    return nullptr;
+}
+
+void InstallBuiltinTaa() {
+    if (!BuiltinOnly()) return;  // HDRP / URP / PPv1 / PPv2 have their own TAA paths
+    void* camera = FindClass("UnityEngine", "Camera");
+    auto cam = [&](const char* name, int params) {
+        const MethodInfo* m = camera ? il2cpp.methodFromName(camera, name, params) : nullptr;
+        return Managed{m && !IsStub(m) ? m : nullptr, nullptr};
+    };
+    g_bt.main = cam("get_main", 0), g_bt.width = cam("get_pixelWidth", 0), g_bt.height = cam("get_pixelHeight", 0);
+    g_bt.getDepthMode = cam("get_depthTextureMode", 0), g_bt.setDepthMode = cam("set_depthTextureMode", 1);
+    g_bt.setProjection = cam("set_projectionMatrix", 1), g_bt.setNonJittered = cam("set_nonJitteredProjectionMatrix", 1);
+    g_bt.reset = cam("ResetProjectionMatrix", 0), g_bt.targetTexture = cam("get_targetTexture", 0);
+    g_bt.allowHdr = cam("get_allowHDR", 0), g_bt.allowMsaa = cam("get_allowMSAA", 0);
+    g_bt.orthographic = cam("get_orthographic", 0);
+    g_bt.getProjection = cam("get_projectionMatrix", 0).method;
+    void* quality = FindClass("UnityEngine", "QualitySettings");
+    const MethodInfo* aa = quality ? il2cpp.methodFromName(quality, "get_antiAliasing", 0) : nullptr;
+    g_bt.msaa = {aa && !IsStub(aa) ? aa : nullptr, nullptr};
+    const MethodInfo* preCull = camera ? il2cpp.methodFromName(camera, "FireOnPreCull", 1) : nullptr;
+    const MethodInfo* postRender = camera ? il2cpp.methodFromName(camera, "FireOnPostRender", 1) : nullptr;
+
+    void* intClass = FindClass("System", "Int32");
+    void* texture = FindClass("UnityEngine", "Texture");
+    void* rti = FindClass("UnityEngine.Rendering", "RenderTargetIdentifier");
+    g_bt.rtClass = FindClass("UnityEngine", "RenderTexture");
+    g_bt.cbClass = FindClass("UnityEngine.Rendering", "CommandBuffer");
+    const MethodInfo* active = g_bt.rtClass ? il2cpp.methodFromName(g_bt.rtClass, "get_active", 0) : nullptr;
+    g_bt.active = {active && !IsStub(active) ? active : nullptr, nullptr};
+    g_bt.rtCtor = MethodWithParams(g_bt.rtClass, ".ctor", {intClass, intClass, intClass, FindClass("UnityEngine", "RenderTextureFormat")});
+    g_bt.rtRandomWrite = MethodWithParams(g_bt.rtClass, "set_enableRandomWrite", {FindClass("System", "Boolean")});
+    g_bt.rtCreate = MethodWithParams(g_bt.rtClass, "Create", {});
+    g_bt.destroy = MethodWithParams(FindClass("UnityEngine", "Object"), "Destroy", {FindClass("UnityEngine", "Object")});
+    g_bt.cbCtor = MethodWithParams(g_bt.cbClass, ".ctor", {});
+    g_bt.cbClear = MethodWithParams(g_bt.cbClass, "Clear", {});
+    g_bt.blitIds = MethodWithParams(g_bt.cbClass, "Blit", {rti, rti});
+    g_bt.blitTexture = MethodWithParams(g_bt.cbClass, "Blit", {texture, rti});
+    g_bt.execute = MethodWithParams(FindClass("UnityEngine", "Graphics"), "ExecuteCommandBuffer", {g_bt.cbClass});
+    g_bt.rtiFromType = MethodWithParams(rti, ".ctor", {FindClass("UnityEngine.Rendering", "BuiltinRenderTextureType")});
+    g_bt.rtiFromTexture = MethodWithParams(rti, ".ctor", {texture});
+    uint32_t align = 0;
+    g_bt.rtiSize = rti && il2cpp.classValueSize ? il2cpp.classValueSize(rti, &align) : 0;
+
+    struct Need { const char* name; bool found; } needs[] = {
+        {"Camera.main", g_bt.main.found()}, {"Camera.pixelWidth/Height", g_bt.width.found() && g_bt.height.found()},
+        {"Camera.depthTextureMode", g_bt.getDepthMode.found() && g_bt.setDepthMode.found()},
+        {"Camera.projectionMatrix", g_bt.getProjection && g_bt.setProjection.found() && g_bt.setNonJittered.found() && g_bt.reset.found()},
+        {"Camera.targetTexture/allowHDR/allowMSAA/orthographic", g_bt.targetTexture.found() && g_bt.allowHdr.found() &&
+                                                                 g_bt.allowMsaa.found() && g_bt.orthographic.found()},
+        {"QualitySettings.antiAliasing", g_bt.msaa.found()},
+        {"Camera.FireOnPreCull/FireOnPostRender", preCull && postRender && !IsStub(preCull) && !IsStub(postRender)},
+        {"RenderTexture(w, h, depth, format) / enableRandomWrite / Create", g_bt.rtCtor && g_bt.rtRandomWrite && g_bt.rtCreate},
+        {"Object.Destroy", g_bt.destroy != nullptr},
+        {"RenderTexture.active", g_bt.active.found()},
+        {"CommandBuffer() / Clear / Blit", g_bt.cbCtor && g_bt.cbClear && g_bt.blitIds && g_bt.blitTexture},
+        {"Graphics.ExecuteCommandBuffer", g_bt.execute != nullptr},
+        {"RenderTargetIdentifier constructors", g_bt.rtiFromType && g_bt.rtiFromTexture && g_bt.rtiSize > 0 && g_bt.rtiSize <= 64},
+        {"object creation", il2cpp.objectNew && il2cpp.gchandleNew},
+        {"global textures", ResolveGlobalTextureApi() && g_pp.getGlobal},
+        {"RenderTexture getters", FindClass("UnityEngine", "RenderTexture") && il2cpp.methodFromName(g_bt.rtClass, "get_width", 0)},
+    };
+    for (const Need& n : needs)
+        if (!n.found) return Log("built-in TAA unavailable: %s missing (stripped?)", n.name);
+    // PPv1's RenderTexture size getters, which Pp1Input reads
+    if (!g_pp1.width) {
+        auto getter = [&](const char* name) { return il2cpp.methodFromName(g_bt.rtClass, name, 0); };
+        g_pp1.width = getter("get_width"), g_pp1.height = getter("get_height"), g_pp1.format = getter("get_format");
+        if (!g_pp1.width || !g_pp1.height || !g_pp1.format) return Log("built-in TAA unavailable: RenderTexture getters missing");
+    }
+    g_bt.hooked = Hook(preCull, reinterpret_cast<void*>(&HookedFireOnPreCull), &g_bt.origPreCull) &&
+                  Hook(postRender, reinterpret_cast<void*>(&HookedFireOnPostRender), &g_bt.origPostRender);
+    Log("built-in TAA (no post-processing stack): %s", g_bt.hooked ? "available (ForceTaa)" : "hooks failed");
+}
+
+bool BuiltinTaaHooked() { return g_bt.hooked; }
+
 bool Ppv2Hooked() { return g_pp.orig != nullptr; }
 bool Ppv1Hooked() { return g_pp1.orig != nullptr; }
 bool ForceTaaAvailable() { return g_ppForce.orig != nullptr; }

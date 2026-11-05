@@ -18,8 +18,11 @@ cannot handle is left to the game.
 | URP 17 | TAA upscaling (`UrpRenderScale`) | yes | no | no |
 | Built-in + Post Processing v1 | TAA | yes | yes | yes |
 | Built-in + Post Processing v2 | TAA | yes | no | no |
+| Built-in, no post-processing stack | TAA of the bridge's own (`ForceTaa`, main camera) | yes | yes | yes |
 
-`ForceTaa` turns TAA on in URP 14-17 and PPv2 games that don't offer it, so the bridge has a pass to take over.
+`ForceTaa` turns TAA on in URP 14-17 and PPv2 games that don't offer it, so the bridge has a pass to take over. In
+built-in pipeline games with no post-processing stack it adds TAA of its own to the main camera (jitter, motion vectors,
+the upscaler in place of a TAA shader; untested).
 
 ## Install
 
@@ -42,7 +45,7 @@ their own defaults.
 | `BridgeTaa` | true | Route TAA (HDRP, URP 14-17, PPv1, PPv2) |
 | `BridgeFsr2` | true | Route HDRP's FSR 2 pass |
 | `BridgeStp` | true | Route STP (HDRP, URP 17) |
-| `ForceTaa` | false | Turn TAA on in URP 14-17 / PPv2 games without it (not with MSAA) |
+| `ForceTaa` | false | Turn TAA on in URP 14-17 / PPv2 games without it, or add TAA to the main camera of built-in games (not with MSAA) |
 | `UrpRenderScale` | 1.0 | URP TAA upscaling: render scale, 0.33 (1/3) - 1.0; 1.0 is off. Values like 0.67 snap to the exact ratio (1/1.5) |
 | `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
 | `Fsr1ToTaau` | false | HDRP: replace FSR 1 with a temporal upscale (experimental) |
@@ -74,6 +77,8 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 - Menu: the URP render scale slider applies on release, not on every step of a drag.
 - Compatibility summary: one line in the log and the menu tab saying whether the game works and why.
 - Reflex (option `Reflex`, experimental): latency markers and sleep from Unity's player loop, D3D11 / D3D12.
+- Force TAA for built-in pipeline games without a post-processing stack: TAA of the bridge's own on the main camera
+  (D3D11 / D3D12 / Vulkan, untested).
 - UI-free frame (option `Hudless`, experimental): the frame before Unity's overlay UI, copied each frame and handed to
   OptiScaler's frame generation as `Opti.Hudless` (HDRP / URP / PPv1, D3D11 / D3D12).
 - HDRP: a failed upscaler start turns the bridge off for good (pausing left HDRP's DLSS state broken).

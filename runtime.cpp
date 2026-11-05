@@ -48,6 +48,9 @@ bool LoadIl2cppExports(HMODULE ga) {
     IL2CPP(stringNew, "il2cpp_string_new");
     IL2CPP(classIsValueType, "il2cpp_class_is_valuetype");
     IL2CPP(arrayNew, "il2cpp_array_new");
+    IL2CPP(objectNew, "il2cpp_object_new");
+    IL2CPP(gchandleNew, "il2cpp_gchandle_new");
+    IL2CPP(gchandleFree, "il2cpp_gchandle_free");
 #undef IL2CPP
     return il2cpp.threadAttach && il2cpp.threadDetach && il2cpp.domainGet &&
            il2cpp.domainGetAssemblies && il2cpp.assemblyGetImage && il2cpp.classFromName && il2cpp.methodFromName &&
@@ -83,6 +86,8 @@ static struct {
     void* (*compileMethod)(void*);
     void* (*stringNew)(void* domain, const char*);
     void* (*arrayNew)(void* domain, void* elementClass, uintptr_t length);
+    void* (*objectNew)(void* domain, void* klass);
+    uint32_t (*gchandleNew)(void* object, int32_t pinned);
     void* (*jitCodeStart)(void*);
 } mono;
 
@@ -210,6 +215,9 @@ bool LoadMonoExports(HMODULE m) {
     MONO(il2cpp, classIsValueType, "mono_class_is_valuetype");  // returns mono_bool: 0/1 in eax
     MONO(mono, stringNew, "mono_string_new");
     MONO(mono, arrayNew, "mono_array_new");
+    MONO(mono, objectNew, "mono_object_new");
+    MONO(mono, gchandleNew, "mono_gchandle_new");
+    MONO(il2cpp, gchandleFree, "mono_gchandle_free");
     MONO(mono, assemblyForeach, "mono_assembly_foreach");
     MONO(mono, methodFromName, "mono_class_get_method_from_name");
     MONO(mono, classGetMethods, "mono_class_get_methods");
@@ -238,6 +246,9 @@ bool LoadMonoExports(HMODULE m) {
     if (mono.stringNew) il2cpp.stringNew = [](const char* text) { return mono.stringNew(il2cpp.domainGet(), text); };
     if (mono.arrayNew)
         il2cpp.arrayNew = [](void* klass, size_t n) { return mono.arrayNew(il2cpp.domainGet(), klass, n); };
+    if (mono.objectNew) il2cpp.objectNew = [](void* klass) { return mono.objectNew(il2cpp.domainGet(), klass); };
+    if (mono.gchandleNew)
+        il2cpp.gchandleNew = [](void* object, bool pinned) { return mono.gchandleNew(object, pinned ? 1 : 0); };
     return g_mono = il2cpp.threadAttach && il2cpp.threadDetach && il2cpp.domainGet && il2cpp.assemblyGetImage &&
                     il2cpp.classFromName && il2cpp.fieldFromName && il2cpp.fieldOffset && il2cpp.fieldGetType &&
                     il2cpp.classFromType && il2cpp.classGetName && il2cpp.classGetNestedTypes && mono.assemblyForeach &&

@@ -171,6 +171,7 @@ static DWORD Install() {
         if (!hdrpTried && (!g_mono || i >= 300 || FindClass("UnityEngine.Rendering.HighDefinition", "HDRenderPipeline") ||
                            FindClass("UnityEngine.Rendering.Universal", "UniversalRenderPipeline"))) {
             InstallHdrpHooks(), InstallUrpHooks(), InstallPpv2Hooks(), InstallPpv1Hooks(), hdrpTried = true;
+            InstallBuiltinTaa();  // after the others: only when none of their pipelines is there
             g_found.done = true;
             if (HdrpDlssHooked()) tndOff = true, Log("TND path not needed: HDRP's DLSS pass is bridged directly");
             if (g_mono) MonoHooksQueued();

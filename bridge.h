@@ -246,6 +246,9 @@ struct RuntimeApi {
     void* (*stringNew)(const char*);                                  // optional: managed string (Shader.PropertyToID)
     bool (*classIsValueType)(void*);                                  // optional
     void* (*arrayNew)(void* elementClass, size_t length);              // optional: managed array (Reflex player loop)
+    void* (*objectNew)(void* klass);                                   // optional: managed object, constructor not run
+    uint32_t (*gchandleNew)(void* object, bool pinned);                // optional: keeps an object of ours alive
+    void (*gchandleFree)(uint32_t handle);                             // optional
 };
 constexpr size_t kArrayLength = 0x18, kArrayData = 0x20;  // Il2CppArray / MonoArray (64-bit): max_length, elements
 extern RuntimeApi il2cpp;
@@ -382,6 +385,8 @@ void InstallPpv2Hooks();
 void InstallPpv1Hooks();
 bool Ppv2Hooked();
 bool Ppv1Hooked();
+void InstallBuiltinTaa();  // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)
+bool BuiltinTaaHooked();
 bool ForceTaaAvailable();
 // urp.cpp
 void InstallUrpHooks();

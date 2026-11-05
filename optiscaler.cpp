@@ -220,7 +220,10 @@ const char* CompatSummary(char* buf, size_t size) {
     if (found && g_mono)  // Mono hooks go in when the game first runs the method
         return snprintf(buf, size, "Checking: render pipeline found, waiting for the game to use it"), buf;
     if (found) return snprintf(buf, size, "Not compatible: render pipeline found but its passes could not be hooked (see log)"), buf;
-    return snprintf(buf, size, "Not compatible: built-in pipeline without Post Processing Stack TAA (nothing to take over)"), buf;
+    if (BuiltinTaaHooked())
+        return snprintf(buf, size, g_opt.forceTaa ? "Compatible (built-in pipeline), idle: Force TAA is on, waiting for Camera.main"
+                                                  : "Compatible (built-in pipeline): tick Force TAA to add TAA"), buf;
+    return snprintf(buf, size, "Not compatible: built-in pipeline, and the bridge's own TAA cannot run here (see log)"), buf;
 }
 
 void LogCompatSummary() {
@@ -277,9 +280,11 @@ static void DrawStatusTab(void*) {
            "Unticked: the engine's STP.");
     toggle("Write log", g_opt.log, "Logging", true,
            "UnityUpscalerBridge.log in the plugins folder,\nalso copied into OptiScaler's log.");
-    toggle("Force TAA (games without TAA)", g_opt.forceTaa, "ForceTaa", ForceTaaAvailable() || UrpForceTaaAvailable(),
-           "Ticked: PPv2 and URP (D3D11) games get TAA, which the bridge\n"
-           "hands to OptiScaler. Not with MSAA. Changes the game's look.");
+    toggle("Force TAA (games without TAA)", g_opt.forceTaa, "ForceTaa",
+           ForceTaaAvailable() || UrpForceTaaAvailable() || BuiltinTaaHooked(),
+           "Ticked: PPv2, URP and built-in pipeline games without a TAA option\n"
+           "get TAA, which the bridge hands to OptiScaler (built-in: the main\n"
+           "camera, TAA of the bridge's own). Not with MSAA. Changes the game's look.");
     toggle("Jitter transparents (PPv1 / PPv2)", g_opt.jitterTransparents, "JitterTransparents", Ppv2Hooked() || Ppv1Hooked(),
            "Ticked: particles, water and glass are drawn with TAA jitter too,\n"
            "so the upscaler resolves their edges.\n"
