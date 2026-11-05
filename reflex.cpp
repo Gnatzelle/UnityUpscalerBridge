@@ -101,7 +101,7 @@ void ApplySleepMode(bool on) {
     Log("Reflex: low latency mode %s (NvAPI_D3D_SetSleepMode 0x%X)", on ? "on" : "off", r);
 }
 
-bool Active() { return g_opt.reflex && g_device; }
+bool Active() { return g_opt.reflex && g_device && !g_unavailable; }
 
 // Render thread: a frame id from the event's low bits, next to the main thread's current one.
 void __stdcall OnMarkerEvent(int id) {
@@ -119,7 +119,8 @@ void QueueMarker(int type) {
 
 // The steps (main thread, called by Unity's player loop). Nothing runs until the option is on and a D3D device is known.
 void StepFrameStart() {
-    bool on = g_opt.reflex && Device();
+    HudlessFrameStart();
+    bool on = g_opt.reflex && !g_unavailable && Device();
     ApplySleepMode(on);
     if (!on) return;
     uint64_t frame = ++g_frame;
@@ -289,7 +290,7 @@ DWORD FirstThread() {
 
 }  // namespace
 
-void InstallReflex() {
+static void LoadNvapi() {
     HMODULE nvapi = LoadLibraryW(L"nvapi64.dll");
     auto query = nvapi ? reinterpret_cast<void* (__cdecl*)(unsigned)>(GetProcAddress(nvapi, "nvapi_QueryInterface")) : nullptr;
     auto init = query ? reinterpret_cast<int(__cdecl*)()>(query(0x0150E828)) : nullptr;  // NvAPI_Initialize
@@ -299,7 +300,9 @@ void InstallReflex() {
     *reinterpret_cast<void**>(&g_nv.marker) = query(0xD9984C05);
     if (!g_nv.setSleepMode || !g_nv.sleep || !g_nv.marker)
         return g_unavailable = "nvapi64.dll has no Reflex functions", Log("Reflex: %s", g_unavailable);
+}
 
+void InstallReflex() {
     const char* ns = FindClass("UnityEngine.LowLevel", "PlayerLoop") ? "UnityEngine.LowLevel" : "UnityEngine.Experimental.LowLevel";
     char getName[96], setName[96];
     sprintf_s(getName, "%s.PlayerLoop::GetCurrentPlayerLoopInternal", ns);
@@ -316,14 +319,21 @@ void InstallReflex() {
     g_loop.updateFunction = FieldOffset(g_loop.element, "updateFunction", true, ok);
     g_loop.loopCondition = FieldOffset(g_loop.element, "loopConditionFunction", true, ok);
     g_loop.numSubSystems = FieldOffset(g_loop.element, "numSubSystems", true, ok);
-    if (!ok) return g_unavailable = "Unity's player loop API is missing", Log("Reflex: %s", g_unavailable);
+    if (!ok) return g_unavailable = "Unity's player loop API is missing", Log("frame loop: %s (no Reflex, no UI-free frame)", g_unavailable);
     void* playerLoop = FindClass(ns, "PlayerLoop");
     const MethodInfo* setLoop = il2cpp.methodFromName(playerLoop, "SetPlayerLoop", 1);
     bool watched = setLoop && !IsStub(setLoop) && Hook(setLoop, reinterpret_cast<void*>(&HookedSetPlayerLoop), &g_origSetLoop);
     g_mainThread = FirstThread();
+    LoadNvapi();
     g_ready = true;
-    Log("Reflex: available (option Reflex), player loop %s, main thread %lu%s", ns, g_mainThread.load(),
-        watched ? ", game's SetPlayerLoop watched" : "");
+    Log("frame loop: player loop %s, main thread %lu%s; Reflex %s", ns, g_mainThread.load(),
+        watched ? ", game's SetPlayerLoop watched" : "", g_unavailable ? "unavailable" : "available (option Reflex)");
+}
+
+bool FrameLoopReady() { return g_steps != 0; }
+
+void QueueRenderEvent(void(__stdcall* callback)(int), int id) {
+    if (g_loop.issue.found()) CallManaged<void>(g_loop.issue, reinterpret_cast<void*>(callback), id);
 }
 
 void ReflexOnMainThread() {

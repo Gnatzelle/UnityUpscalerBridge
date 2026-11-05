@@ -201,6 +201,7 @@ struct Options {
     std::atomic<float> urpRenderScale{1.0f};      // URP TAA games: below 1, render smaller and NGX upscales (TAAU)
     std::atomic<bool> log{true};        // UnityUpscalerBridge.log and its copy in OptiScaler's log
     std::atomic<bool> reflex{false};    // Reflex markers + sleep from Unity's player loop (D3D11 / D3D12)
+    std::atomic<bool> hudless{false};   // frame without UI for OptiScaler's frame generation ("Opti.Hudless")
     // PPv1/PPv2: global names of the camera motion vectors and depth (PpMotionVectors, PpDepth)
     char ppMotionVectors[64] = "_CameraMotionVectorsTexture", ppDepth[64] = "_CameraDepthTexture";
 };
@@ -277,6 +278,15 @@ const char* CompatSummary(char* buf, size_t size);  // one line: compatible or n
 void InstallReflex();            // install thread, attached: resolves the player loop API and nvapi
 void ReflexOnMainThread();       // from runtime_invoke: puts the steps into the player loop once
 const char* ReflexStatus(char* buf, size_t size);
+bool FrameLoopReady();                                       // our steps run in the player loop
+void QueueRenderEvent(void(__stdcall* callback)(int), int id);  // main thread: GL.IssuePluginEvent
+
+// hudless.cpp: the frame without UI (after the render pipeline / PPv1's final blit, before Unity draws the overlay UI),
+// copied each frame into a texture of ours, handed to OptiScaler's frame generation as NGX parameter "Opti.Hudless".
+void InstallHudless();           // install thread, attached
+void HudlessFrameStart();        // main thread, first step of the frame
+void* HudlessForEvaluate();      // render thread: this frame's texture (D3D11/D3D12 resource), or null
+const char* HudlessStatus(char* buf, size_t size);
 void LogCompatSummary();                            // logs it when it changed
 extern const char* g_disabledWhy;  // string literal
 extern int g_disabledResult;
@@ -291,6 +301,7 @@ extern unsigned g_frameIndex;
 
 constexpr int kRendererD3D11 = 2, kRendererD3D12 = 18, kRendererVulkan = 21;  // UnityGfxRenderer
 constexpr int kNgxEvent = 0x48463244;  // plugin event id of the NGX evaluation ("HF2D")
+constexpr int kHudlessEvent = kNgxEvent + 2;  // capture: configured like NGX (flush recorded work, sync workers)
 constexpr int kGlEvent = 0x48463260;   // PPv1: + g_frames slot (GL.IssuePluginEvent carries no data pointer)
 constexpr size_t kNoField = ~size_t{0};  // optional field absent in this HDRP version
 // Unity DLSSFeatureFlags as HDRP's DLSS pass sets them (IsHDR | MVLowRes | DepthInverted), plus AutoExposure
@@ -304,7 +315,10 @@ void Pause(const char* why, int result, unsigned ms);  // off for `ms`, unless a
 // ngx.cpp
 void SetCamera(Frame& f, void* camera);  // main thread: near/far/FOV from a UnityEngine.Camera
 void JitterTransparents(void* camera);   // main thread: Camera.useJitteredProjectionMatrixForTransparentRendering
-void IssueCopyEvent(void* cmd, void* dst, void* src);  // D3D11 / D3D12 CopyResource on the render thread, in cmd's order
+void IssueCopyEvent(void* cmd, void* dst, void* src);
+bool D3D12CopyToOwn(ID3D12Resource* own, ID3D12Resource* src);  // render thread; own stays in COPY_SOURCE
+UINT64 D3D12Submitted();  // our last ExecuteCommandList's frame fence value
+UINT64 D3D12Completed();  // D3D11 / D3D12 CopyResource on the render thread, in cmd's order
 int UnityRenderer();       // UnityGfxRenderer, -1 without Unity's plugin interfaces
 int MainThreadRenderer();  // main thread: UnityRenderer(), else SystemInfo.graphicsDeviceType
 float RenderFraction(uint32_t outW, uint32_t outH, uint32_t quality);

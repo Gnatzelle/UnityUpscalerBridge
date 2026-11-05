@@ -296,6 +296,8 @@ static bool Evaluate(const Frame& f, Feature& feature, void* target, void* outpu
     SetResource(p, "Depth", f.depth);
     SetResource(p, "MotionVectors", f.mv);
     SetResource(p, "ExposureTexture", f.exposure);
+    // OptiScaler's frame generation reads it at the next present, after our copy later in this frame (hudless.cpp).
+    if (!g_vulkan) SetResource(p, "Opti.Hudless", g_opt.hudless ? HudlessForEvaluate() : nullptr);
     p->Set("Jitter.Offset.X", jitterX);
     p->Set("Jitter.Offset.Y", jitterY);
     if (gapMs > 0.0f) p->Set("FrameTimeDeltaInMsec", std::clamp(gapMs, 1.0f, 100.0f));  // FSR 3 / frame generation
@@ -412,6 +414,7 @@ static void ConfigureNgxEvent(IUnityInterfaces* interfaces) {
     const UnityD3D12EventConfig config{1, 2 | 4 | 8, false};
     configure(kNgxEvent, &config);
     configure(kNgxEvent + 1, &config);                                           // copy events
+    configure(kHudlessEvent, &config);                                           // UI-free frame capture
     for (int slot = 0; slot < 16; slot++) configure(kGlEvent + slot, &config);  // PPv1's GL.IssuePluginEvent ids
     Log("D3D12: NGX event configured (IUnityGraphicsD3D12v%d: flush recorded work, sync worker threads)", v7 ? 7 : 6);
 }
@@ -995,6 +998,30 @@ static void __stdcall OnCopyEvent(int, void* data) {
     context->Release();
     device->Release();
 }
+
+// Render thread: src (Unity's, put into COPY_SOURCE by Unity) copied into a texture of ours kept in COPY_SOURCE.
+bool D3D12CopyToOwn(ID3D12Resource* own, ID3D12Resource* src) {
+    if (!g_d3d12) return false;
+    ReleaseRetired(false);
+    int slot = AcquireList();
+    if (slot < 0) return false;
+    ID3D12GraphicsCommandList* list = g_d12.list[slot];
+    g_d12.alloc[slot]->Reset();
+    list->Reset(g_d12.alloc[slot], nullptr);
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition = {own, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST};
+    list->ResourceBarrier(1, &b);
+    list->CopyResource(own, src);
+    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    list->ResourceBarrier(1, &b);
+    list->Close();
+    UnityD3D12ResourceState state{src, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE};
+    g_d12.done[slot] = g_d12.lastSubmit = g_d3d12->executeCommandList(list, 1, &state);
+    return true;
+}
+UINT64 D3D12Submitted() { return g_d12.lastSubmit; }
+UINT64 D3D12Completed() { return g_d3d12 ? g_d3d12->getFrameFence()->GetCompletedValue() : 0; }
 
 void IssueCopyEvent(void* cmd, void* dst, void* src) {
     CopyJob& job = g_copies[g_copyIndex++ % 16];

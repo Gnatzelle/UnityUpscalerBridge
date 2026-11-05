@@ -165,6 +165,7 @@ static DWORD Install() {
                Stop("Unity's plugin-event / native-texture API is missing");
     }
     InstallReflex();
+    InstallHudless();
     for (int i = 0; i < 6000 && !(hdrpTried && (slot || tndOff)); i++, Sleep(100)) {
         // Mono loads assemblies as they are first used: wait (up to ~30 s) for a render pipeline to show up.
         if (!hdrpTried && (!g_mono || i >= 300 || FindClass("UnityEngine.Rendering.HighDefinition", "HDRenderPipeline") ||
