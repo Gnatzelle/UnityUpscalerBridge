@@ -525,6 +525,7 @@ static void InstallUrp14Taa(void* cameraData) {
     const char* ns = "UnityEngine.Rendering.Universal";
     void* taa = FindClass(ns, "TemporalAA");
     const MethodInfo* execute = taa ? il2cpp.methodFromName(taa, "ExecutePass", 6) : nullptr;
+    g_found.urp = execute ? 14 : 13;
     if (!execute) return Log("URP before 14 (no TAA, jitter or motion vectors): nothing to bridge, URP paths off");
     bool ok = !IsStub(execute) && ResolveCameraData(cameraData, true);
     g_urp14.rt = FieldOffset(FindClass("UnityEngine.Rendering", "RTHandle"), "m_RT", false, ok);
@@ -634,11 +635,13 @@ void InstallUrpHooks() {
     void* textureHandle = FindClass("UnityEngine.Rendering.RenderGraphModule", "TextureHandle");
     if (!cameraData || !textureHandle || !il2cpp.classValueSize) {  // no URP render graph (Unity 6)
         if (!FindClass(ns, "UniversalRenderPipeline")) return Log("URP not present, URP paths off");
+        g_found.urp = 1;
         void* oldCameraData = FindClass(ns, "CameraData");
         if (!oldCameraData) return Log("URP found but without CameraData, URP paths off");
         ResolveAsset();
         return InstallUrp14Taa(oldCameraData);
     }
+    g_found.urp = 17;
     bool ok = ResolveCameraData(cameraData, false);
     g_urp.toRt = FindHandleToRenderTexture(textureHandle);
     uint32_t align = 0;

@@ -101,7 +101,12 @@ static FARPROC WINAPI HookedGetProcAddress(HMODULE module, LPCSTR name, void* ca
     return reinterpret_cast<FARPROC>(kCaptures[n]);
 }
 
-static DWORD WINAPI InstallThread(void*) {
+Found g_found;
+
+// Each early return names why for the compatibility summary.
+static DWORD Stop(const char* why) { return g_found.stop = why, 0; }
+
+static DWORD Install() {
     // First, before Unity loads its native plugins.
     MH_STATUS s = MH_Initialize();
     void* gpa = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "GetProcAddressForCaller"));
@@ -121,9 +126,11 @@ static DWORD WINAPI InstallThread(void*) {
             break;
         }
     }
-    if (!runtime) return Log("neither GameAssembly.dll (IL2CPP) nor mono-2.0-bdwgc.dll (Mono) loaded"), 0;
+    if (!runtime)
+        return Log("neither GameAssembly.dll (IL2CPP) nor mono-2.0-bdwgc.dll (Mono) loaded"),
+               Stop("not a Unity IL2CPP or Mono game");
     if (!(g_mono ? LoadMonoExports(runtime) : LoadIl2cppExports(runtime)))
-        return Log("%s exports missing", g_mono ? "Mono" : "il2cpp"), 0;
+        return Log("%s exports missing", g_mono ? "Mono" : "il2cpp"), Stop("the scripting runtime's exports are missing");
     Log("scripting backend: %s", g_mono ? "Mono" : "IL2CPP");
 
     // Touch nothing until Unity starts invoking managed code (runtime init done), then register this thread
@@ -133,10 +140,12 @@ static DWORD WINAPI InstallThread(void*) {
                                                reinterpret_cast<void**>(&g_origRuntimeInvoke))
                                : MH_ERROR_FUNCTION_NOT_FOUND;
     if (s == MH_OK) s = MH_EnableHook(invoke);
-    if (s != MH_OK) return Log("cannot watch runtime_invoke (%s), not hooking", MH_StatusToString(s)), 0;
+    if (s != MH_OK)
+        return Log("cannot watch runtime_invoke (%s), not hooking", MH_StatusToString(s)), Stop("hooking failed (see log)");
     for (int i = 0; i < 2400 && !g_runtimeReady; i++) Sleep(50);
     MH_DisableHook(invoke);  // only needed once
-    if (!g_runtimeReady) return Log("runtime never started invoking managed code, not hooking"), 0;
+    if (!g_runtimeReady)
+        return Log("runtime never started invoking managed code, not hooking"), Stop("the game's scripts never started");
     LoadOptions();  // OptiScaler builds that never call PatchResult
     void* thread = il2cpp.threadAttach(il2cpp.domainGet());
 
@@ -150,13 +159,15 @@ static DWORD WINAPI InstallThread(void*) {
     void** slot = nullptr;
     if (!ResolveCommon()) {  // metadata is complete once il2cpp runs, so a miss here is final
         il2cpp.threadDetach(thread);
-        return Log("Unity plugin-event / native-texture API unavailable, not hooking"), 0;
+        return Log("Unity plugin-event / native-texture API unavailable, not hooking"),
+               Stop("Unity's plugin-event / native-texture API is missing");
     }
     for (int i = 0; i < 6000 && !(hdrpTried && (slot || tndOff)); i++, Sleep(100)) {
         // Mono loads assemblies as they are first used: wait (up to ~30 s) for a render pipeline to show up.
         if (!hdrpTried && (!g_mono || i >= 300 || FindClass("UnityEngine.Rendering.HighDefinition", "HDRenderPipeline") ||
                            FindClass("UnityEngine.Rendering.Universal", "UniversalRenderPipeline"))) {
             InstallHdrpHooks(), InstallUrpHooks(), InstallPpv2Hooks(), InstallPpv1Hooks(), hdrpTried = true;
+            g_found.done = true;
             if (HdrpDlssHooked()) tndOff = true, Log("TND path not needed: HDRP's DLSS pass is bridged directly");
             if (g_mono) MonoHooksQueued();
         }
@@ -178,6 +189,13 @@ static DWORD WINAPI InstallThread(void*) {
     return 0;
 }
 
+static DWORD WINAPI InstallThread(void*) { return Install(); }
+
+// Its own thread: Install keeps polling for TND's vtable long after the pipelines are found.
+static DWORD WINAPI SummaryThread(void*) {
+    for (;;) LogCompatSummary(), Sleep(2000);  // reads atomics only: no runtime calls from here
+}
+
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -187,6 +205,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         wcscpy_s(wcsrchr(g_logPath, L'.'), 8, L".log");
         // First log line comes once the options (Logging) are known: OptiPluginInit or PatchResult.
         if (HANDLE t = CreateThread(nullptr, 0, InstallThread, nullptr, 0, nullptr)) CloseHandle(t);
+        if (HANDLE t = CreateThread(nullptr, 0, SummaryThread, nullptr, 0, nullptr)) CloseHandle(t);
     }
     return TRUE;
 }

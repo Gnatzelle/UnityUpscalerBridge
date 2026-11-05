@@ -259,6 +259,17 @@ struct DisabledFlag {
     }
 };
 extern DisabledFlag g_disabled;
+
+// What the install thread found, for the one-line compatibility summary (log and menu tab).
+struct Found {
+    std::atomic<const char*> stop{nullptr};  // install ended early: why (string literal)
+    std::atomic<bool> done{false};           // every pipeline looked up
+    std::atomic<bool> hdrp{false}, ppv1{false}, ppv2{false};
+    std::atomic<int> urp{0};  // 0 none, 1 found (layout not known), 13 before 14, 14 (14-16), 17
+};
+extern Found g_found;
+const char* CompatSummary(char* buf, size_t size);  // one line: compatible or not, and why
+void LogCompatSummary();                            // logs it when it changed
 extern const char* g_disabledWhy;  // string literal
 extern int g_disabledResult;
 extern wchar_t g_logPath[MAX_PATH];

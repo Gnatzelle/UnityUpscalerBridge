@@ -336,6 +336,7 @@ void InstallPpv2Hooks() {
     void* taa = FindClass(ns, "TemporalAntialiasing");
     void* ctx = FindClass(ns, "PostProcessRenderContext");
     if (!taa || !ctx) return;  // no Post Processing Stack v2
+    g_found.ppv2 = true;
     void* commandBuffer = FindClass("UnityEngine.Rendering", "CommandBuffer");
     void* rti = FindClass("UnityEngine.Rendering", "RenderTargetIdentifier");
     void* texture2d = FindClass("UnityEngine", "Texture2D");
@@ -465,6 +466,7 @@ static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, c
 void InstallPpv1Hooks() {
     void* taa = FindClass("UnityEngine.PostProcessing", "TaaComponent");
     if (!taa) return;  // no Post Processing Stack v1
+    g_found.ppv1 = true;
     const MethodInfo* render = il2cpp.methodFromName(taa, "Render", 2);
     void* gl = FindClass("UnityEngine", "GL");
     g_pp1.issue = gl ? il2cpp.methodFromName(gl, "IssuePluginEvent", 2) : nullptr;

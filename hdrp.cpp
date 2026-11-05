@@ -599,6 +599,7 @@ void InstallHdrpHooks() {
     const char* ns = "UnityEngine.Rendering.HighDefinition";
     void* hdrp = FindClass(ns, "HDRenderPipeline");
     if (!hdrp) return Log("HDRP not present, HDRP paths off");
+    g_found.hdrp = true;
     if (!ResolveCamera(FindClass(ns, "HDCamera"))) return Log("HDCamera changed (field missing), HDRP paths off");
     InstallUpscalerHooks(hdrp, ns);  // first: DLSSPass.SetupFeature runs when HDRP builds its pipeline
     if (InstallTaaHooks(hdrp)) Log("FSR 1 -> TAAU swap: %s", InstallFsr1Swap() ? "available (Fsr1ToTaau)" : "unavailable");

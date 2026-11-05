@@ -164,6 +164,70 @@ extern "C" __declspec(dllexport) bool PatchResult() {
     return handled;
 }
 
+static const char* RendererName(int r) {
+    return r == kRendererD3D11 ? "D3D11" : r == kRendererD3D12 ? "D3D12" : r == kRendererVulkan ? "Vulkan"
+         : r < 0 ? "not known yet" : "other (not supported)";
+}
+// Before the first frame, Unity's own answer (IUnityGraphics::GetRenderer, thread safe).
+static int CurrentRenderer() {
+    return g_ngx.params ? (g_vulkan ? kRendererVulkan : g_d3d12 ? kRendererD3D12 : kRendererD3D11) : UnityRenderer();
+}
+
+// Reads atomics and the feature table only (any thread, no runtime calls); a value may be a frame old.
+const char* CompatSummary(char* buf, size_t size) {
+    if (g_disabled) {
+        snprintf(buf, size, "Off: %s, the game runs its own passes", g_disabledWhy ? g_disabledWhy : "?");
+        return buf;
+    }
+    ULONGLONG now = GetTickCount64();
+    int renderer = CurrentRenderer();
+    for (const Feature& ft : g_ngx.features)
+        if (ft.handle && now - ft.lastTick < 1000) {
+            snprintf(buf, size, "Compatible, working: %s %ux%u -> %ux%u on %s", ft.source ? ft.source : "?", ft.init.inW,
+                     ft.init.inH, ft.init.outW, ft.init.outH, RendererName(renderer));
+            return buf;
+        }
+    if (const char* stop = g_found.stop) return snprintf(buf, size, "Not compatible: %s", stop), buf;
+    if (!g_found.done) return snprintf(buf, size, "Checking: waiting for the game's render pipeline"), buf;
+    if (renderer >= 0 && renderer != kRendererD3D11 && renderer != kRendererD3D12 && renderer != kRendererVulkan)
+        return snprintf(buf, size, "Not compatible: graphics API not supported (D3D11, D3D12 or Vulkan)"), buf;
+
+    bool hdrp = HdrpDlssHooked() || HdrpFsr2Hooked() || HdrpStpHooked() || HdrpTaaHooked() || g_game.origExecute;
+    bool urpStp = UrpStpHooked(), urpTaa = UrpTaaHooked(), pp1 = Ppv1Hooked(), pp2 = Ppv2Hooked();
+    int urp = g_found.urp;
+    if (hdrp || urpStp || urpTaa || pp1 || pp2) {
+        // Paths that are hooked but cannot run on this API.
+        if (pp2 && !hdrp && !urpStp && !urpTaa && !pp1 && renderer >= 0 && renderer != kRendererD3D11)
+            return snprintf(buf, size, "Not compatible on %s: Post Processing v2 TAA needs D3D11 (-force-d3d11)",
+                            RendererName(renderer)), buf;
+        if (urpTaa && !hdrp && !urpStp && !pp1 && !pp2 && renderer == kRendererVulkan)
+            return snprintf(buf, size, "Not compatible on Vulkan: URP TAA needs D3D11 or D3D12"), buf;
+        const char* what = hdrp ? (HdrpDlssHooked() ? "DLSS, FSR 2, STP or TAA" : "TAA")
+                         : urpStp && urpTaa ? "STP or TAA" : urpStp ? "STP upscaling" : "TAA";
+        bool taaOnly = !hdrp && !urpStp;
+        bool force = (ForceTaaAvailable() || UrpForceTaaAvailable()) && !g_opt.forceTaa;
+        snprintf(buf, size, "Compatible (%s), idle: %s%s%s", hdrp ? "HDRP" : urpStp || urpTaa ? (urp == 17 ? "URP 17" : "URP 14-16")
+                                                              : pp1 ? "Post Processing v1" : "Post Processing v2",
+                 taaOnly && !g_opt.taa ? "Bridge TAA is unticked" : "turn on ", taaOnly && !g_opt.taa ? "" : what,
+                 taaOnly && !g_opt.taa ? "" : force ? " in the game, or tick Force TAA" : " in the game's settings");
+        return buf;
+    }
+    if (urp == 13) return snprintf(buf, size, "Not compatible: URP before 14 has no TAA, jitter or motion vectors"), buf;
+    bool found = g_found.hdrp || urp || g_found.ppv1 || g_found.ppv2;
+    if (found && g_mono)  // Mono hooks go in when the game first runs the method
+        return snprintf(buf, size, "Checking: render pipeline found, waiting for the game to use it"), buf;
+    if (found) return snprintf(buf, size, "Not compatible: render pipeline found but its passes could not be hooked (see log)"), buf;
+    return snprintf(buf, size, "Not compatible: built-in pipeline without Post Processing Stack TAA (nothing to take over)"), buf;
+}
+
+void LogCompatSummary() {
+    if (!g_optionsLoaded) return;  // the first log line waits for the Logging option
+    static char last[256];  // summary thread only
+    char now[256];
+    CompatSummary(now, sizeof now);
+    if (strcmp(now, last) != 0) strcpy_s(last, now), Log("summary: %s", now);
+}
+
 // OptiScaler menu tab (plugin API, OptiScaler's plugin-api branch): what the bridge feeds NGX. Runs on the present
 // thread while the menu is open; it only reads render-thread state, so a value may be a frame old.
 static void DrawStatusTab(void*) {
@@ -171,17 +235,12 @@ static void DrawStatusTab(void*) {
     char line[512];
     a.Section("Bridge");
     a.TextDisabled("UnityUpscalerBridge " UUB_VERSION_STR);
-    if (g_disabled) {
-        sprintf_s(line, "Disabled: %s (0x%08X). The game runs its own passes.", g_disabledWhy ? g_disabledWhy : "?",
-                  g_disabledResult);
-        a.TextColored(1.0f, 0.4f, 0.4f, 1.0f, line);
-    } else {
-        a.Text(g_ngx.params ? "Active" : "Waiting for the first upscaler/TAA frame");
-    }
-    // Before the first frame, Unity's own answer (IUnityGraphics::GetRenderer, thread safe).
-    int renderer = g_ngx.params ? (g_vulkan ? kRendererVulkan : g_d3d12 ? kRendererD3D12 : kRendererD3D11) : UnityRenderer();
-    sprintf_s(line, "Graphics API: %s", renderer == kRendererD3D11 ? "D3D11" : renderer == kRendererD3D12 ? "D3D12"
-                                        : renderer == kRendererVulkan ? "Vulkan" : renderer < 0 ? "not known yet" : "other (not supported)");
+    CompatSummary(line, sizeof line);
+    if (!strncmp(line, "Off", 3) || !strncmp(line, "Not", 3)) a.TextColored(1.0f, 0.4f, 0.4f, 1.0f, line);
+    else if (!strncmp(line, "Compatible, working", 19)) a.TextColored(0.4f, 1.0f, 0.4f, 1.0f, line);
+    else a.Text(line);
+    if (g_disabled) sprintf_s(line, "Result 0x%08X", g_disabledResult), a.TextDisabled(line);
+    sprintf_s(line, "Graphics API: %s", RendererName(CurrentRenderer()));
     a.Text(line);
 
     a.Section("Passes");
