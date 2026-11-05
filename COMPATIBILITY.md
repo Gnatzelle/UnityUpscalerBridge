@@ -16,7 +16,7 @@ in the game's build: Vulkan works only when it is listed, D3D12 also works when 
 | PEAK | 6000.3 | URP 17 | Mono | STP upscaling | D3D11, D3D12, Vulkan | D3D12, D3D11, Vulkan | |
 | Timberborn | 6000.5 | URP 17 | Mono | TAA, TAA upscaling | D3D11 | D3D11 | Needs `ForceTaa` (MSAA / FXAA / SMAA only); URP 17 upscaling is D3D11 only |
 | Touhou Dystopian (demo) | 2022.3 | URP 14 | Mono | TAA, TAA upscaling | D3D11, D3D12 | D3D11 | `ForceTaa` on by default for it |
-| Valheim | 6000.0 | Built-in + PPv1 | Mono | TAA | D3D11, D3D12, Vulkan | D3D11, Vulkan | Game's own render scale is not bridged |
+| Valheim | 6000.0 | Built-in + PPv1 | Mono | TAA | D3D11, D3D12, Vulkan | D3D11, Vulkan | Game's own render scale is not bridged. `Hudless` needs that render scale off and the game at the window's resolution |
 | R.E.P.O. | 6000.3 | Built-in + PPv2 | Mono | TAA (via `ForceTaa`) | D3D11 | D3D11, D3D12 | `ForceTaa` on by default for it; the 128-bit screen camera keeps its own pass |
 | The Long Dark | 6000.0 | Built-in + PPv2 (vendored) | IL2CPP | TAA | D3D11 | D3D11, OpenGL Core | Depth is poor (the TAA camera is a full-screen composite); motion vectors set by default |
 
