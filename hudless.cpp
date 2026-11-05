@@ -42,6 +42,27 @@ ForwardFn g_origRenderLoop, g_origBeginCamera;
 using RenderImageFn = void (*)(void* self, void* source, void* destination, const MethodInfo*);
 RenderImageFn g_origRenderImage;
 Managed g_uiBySrp;  // SupportedRenderingFeatures.IsUIOverlayRenderedBySRP(ref bool)
+// shortcut: diagnostic lines for the first frames with the option on (PEAK: HUD still in the capture), drop once settled
+std::atomic<int> g_diag{24};
+Managed g_objectName;  // Object.GetName(Object)
+void Diag(const char* format, ...) {
+    if (g_diag.fetch_sub(1) <= 0) return;
+    char line[256];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof line, format, args);
+    va_end(args);
+    Log("UI-free diag: %s", line);
+}
+const char* ObjectName(void* object, char* buf, size_t size) {
+    auto* str = object && g_objectName.found() ? CallManaged<uint8_t*>(g_objectName, object) : nullptr;
+    int length = str ? *reinterpret_cast<int*>(str + 0x10) : 0;
+    size_t n = 0;
+    for (int i = 0; i < length && n + 1 < size; i++) buf[n++] = static_cast<char>(reinterpret_cast<wchar_t*>(str + 0x14)[i]);
+    buf[n] = 0;
+    return buf;
+}
+
 struct {
     Managed active, hdr;  // SupportedRenderingFeatures.get_active, HDROutputSettings.GetActive(int display)
     size_t field;         // its <rendersUIOverlay>k__BackingField
@@ -82,7 +103,20 @@ ID3D12Resource* D3D12Backbuffer() {
     return buffer;
 }
 
-// D3D11: the backbuffer while it is still bound (the pipeline's final blit), recognised by its DXGI usage.
+// D3D11: buffer 0 of the swap chain (always the current one in D3D11) through IUnityGraphicsD3D11::GetSwapChain,
+// slot 5 since Unity 2020; trusted only when it lives in the same module as GetDevice (a shorter table otherwise).
+ID3D11Texture2D* D3D11SwapChainBuffer(void* const* api) {
+    HMODULE a = nullptr, b = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(api[0]), &a);
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(api[5]), &b);
+    if (!a || a != b) return nullptr;
+    IDXGISwapChain* chain = reinterpret_cast<IDXGISwapChain*(__stdcall*)()>(api[5])();
+    ID3D11Texture2D* buffer = nullptr;
+    if (chain) chain->GetBuffer(0, IID_PPV_ARGS(&buffer));
+    return buffer;
+}
+
+// D3D11 fallback: the backbuffer while it is still bound (the pipeline's final blit), recognised by its DXGI usage.
 ID3D11Texture2D* D3D11Backbuffer(ID3D11DeviceContext* context) {
     ID3D11RenderTargetView* rtv = nullptr;
     context->OMGetRenderTargets(1, &rtv, nullptr);
@@ -137,8 +171,9 @@ void CaptureD3D11(Slot& slot) {
     if (!device) return Skip("no D3D11 device");
     ID3D11DeviceContext* context = nullptr;
     device->GetImmediateContext(&context);
-    ID3D11Texture2D* back = D3D11Backbuffer(context);
-    if (!back) return context->Release(), Skip("D3D11 backbuffer not bound after the pipeline");
+    ID3D11Texture2D* back = D3D11SwapChainBuffer(reinterpret_cast<void* const*>(api));
+    if (!back) back = D3D11Backbuffer(context);
+    if (!back) return context->Release(), Skip("no D3D11 swap chain, and the backbuffer is not bound after the pipeline");
     D3D11_TEXTURE2D_DESC want;
     back->GetDesc(&want);
     want.BindFlags = D3D11_BIND_SHADER_RESOURCE, want.MiscFlags = 0, want.Usage = D3D11_USAGE_DEFAULT, want.CPUAccessFlags = 0;
@@ -162,6 +197,7 @@ void CaptureD3D11(Slot& slot) {
 void __stdcall OnCapture(int) {
     if (!g_opt.hudless || g_disabled) return;
     int renderer = UnityRenderer();
+    Diag("render frame %u: capturing", g_renderFrame.load());
     Slot& slot = g_slots[g_renderFrame % kSlots];
     if (renderer == kRendererD3D12) CaptureD3D12(slot);
     else if (renderer == kRendererD3D11) CaptureD3D11(slot);
@@ -177,19 +213,22 @@ void QueueCapture() {
 
 // Main thread, once the pipeline has claimed the UI for this frame: it reads the flag per camera, Unity's own UI
 // drawing after the loop.
-void TakeOverlayUi() {
+void TakeOverlayUi(void* camera) {
     if (!g_ui.field || !g_ui.active.found()) return;
     auto* features = CallManaged<uint8_t*>(g_ui.active);
     if (!features) return;
     bool& renders = *reinterpret_cast<bool*>(features + g_ui.field);
+    bool before = renders;
     bool take = g_opt.hudless && !(g_ui.hdr.found() && CallManaged<bool>(g_ui.hdr, 0));
     if (take && renders) renders = false, g_ui.taken = features;
     else if (!take && g_ui.taken == features) renders = true, g_ui.taken = nullptr;
+    char name[64];
+    if (g_opt.hudless) Diag("frame %u camera '%s': pipeline draws overlay UI %d -> %d", g_mainFrame.load(), ObjectName(camera, name, sizeof name), before, renders);
 }
 
 void HookedBeginCamera(void* a, void* b, void* c, void* d, void* e, void* f) {
     g_origBeginCamera(a, b, c, d, e, f);
-    TakeOverlayUi();
+    TakeOverlayUi(b);  // (context, camera)
 }
 
 void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
@@ -197,6 +236,7 @@ void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     if (!g_opt.hudless) return;
     bool uiBySrp = false;
     if (g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
+    Diag("frame %u render loop done: pipeline draws overlay UI %d, %s", g_mainFrame.load(), uiBySrp, uiBySrp ? "no capture" : "capture queued");
     if (uiBySrp) return Skip("the render pipeline draws the overlay UI itself (HDR output, or the UI could not be moved)");
     QueueCapture();
 }
@@ -213,6 +253,7 @@ void InstallHudless() {
     void* manager = FindClass("UnityEngine.Rendering", "RenderPipelineManager");
     const MethodInfo* loop = manager ? il2cpp.methodFromName(manager, "DoRenderLoop_Internal", -1) : nullptr;
     g_uiBySrp = FindManaged("UnityEngine.Rendering", "SupportedRenderingFeatures", "IsUIOverlayRenderedBySRP", 1, nullptr);
+    g_objectName = FindManaged("UnityEngine", "Object", "GetName", 1, "UnityEngine.Object::GetName");
     g_ui.active = FindManaged("UnityEngine.Rendering", "SupportedRenderingFeatures", "get_active", 0, nullptr);
     g_ui.hdr = FindManaged("UnityEngine", "HDROutputSettings", "GetActive", 1, "UnityEngine.HDROutputSettings::GetActive");
     bool fieldOk = true;
