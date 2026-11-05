@@ -297,7 +297,11 @@ static bool Evaluate(const Frame& f, Feature& feature, void* target, void* outpu
     SetResource(p, "MotionVectors", f.mv);
     SetResource(p, "ExposureTexture", f.exposure);
     // OptiScaler's frame generation reads it at the next present, after our copy later in this frame (hudless.cpp).
-    if (!g_vulkan) SetResource(p, "Opti.Hudless", g_opt.hudless ? HudlessForEvaluate() : nullptr);
+    if (!g_vulkan) {
+        SetResource(p, "Opti.Hudless", g_opt.hudless ? HudlessForEvaluate() : nullptr);
+        // D3D12_RESOURCE_STATES the texture is left in (hudless.cpp keeps it in COPY_SOURCE); D3D11 has none
+        p->Set("Opti.Hudless.State", g_d3d12 ? static_cast<unsigned>(D3D12_RESOURCE_STATE_COPY_SOURCE) : 0u);
+    }
     p->Set("Jitter.Offset.X", jitterX);
     p->Set("Jitter.Offset.Y", jitterY);
     if (gapMs > 0.0f) p->Set("FrameTimeDeltaInMsec", std::clamp(gapMs, 1.0f, 100.0f));  // FSR 3 / frame generation
