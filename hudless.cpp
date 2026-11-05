@@ -10,6 +10,9 @@
 //               the flag to beginCameraRendering callbacks (its AdjustUIOverlayOwnership). Not with HDR output:
 //               there the pipeline composites the UI in its final blit, and Unity's own drawing would be wrong.
 //               (Capturing inside URP's UI pass instead removed the D3D12 device: a flush inside a render pass.)
+//               Unity adds its overlay UI to the screen camera's ScriptableRenderContext.Submit, inside the loop
+//               (PEAK: HUD in a copy queued after the loop), so the capture is a command buffer of ours executed
+//               into the context before each Submit; the last one of the frame wins. After the loop otherwise.
 //   PPv1:       after PostProcessingBehaviour.OnRenderImage when it wrote the backbuffer.
 // A capture later in the frame overwrites an earlier one (a camera rendered by script runs before the main
 // rendering). Three textures rotate per frame (player loop); the upscaler call, earlier in the same frame, hands
@@ -204,6 +207,8 @@ void __stdcall OnCapture(int) {
     else Skip("needs D3D11 or D3D12");
 }
 
+void __stdcall OnCaptureInList(int id, void*) { OnCapture(id); }
+
 void __stdcall OnFrameStart(int frame) { g_renderFrame = static_cast<unsigned>(frame); }
 
 void QueueCapture() {
@@ -231,14 +236,48 @@ void HookedBeginCamera(void* a, void* b, void* c, void* d, void* e, void* f) {
     TakeOverlayUi(b);  // (context, camera)
 }
 
+struct {
+    void* cbClass;
+    const MethodInfo *ctor, *execute;  // CommandBuffer(), ScriptableRenderContext.ExecuteCommandBuffer(CommandBuffer)
+    void* cmd;                         // ours: one capture event, recorded once, executed before each Submit
+    void (*orig)(void* self, const MethodInfo* method);
+    unsigned frame, count;             // main thread: Submits in the current frame (diagnostics)
+    bool hooked;
+} g_submit;
+
+// Main thread, the first time a Submit needs it (the constructor runs game code).
+bool EnsureCaptureBuffer() {
+    if (g_submit.cmd) return true;
+    void* cmd = il2cpp.objectNew ? il2cpp.objectNew(g_submit.cbClass) : nullptr;
+    if (!cmd) return false;
+    reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_submit.ctor))(cmd, g_submit.ctor);
+    if (il2cpp.gchandleNew) il2cpp.gchandleNew(cmd, false);  // kept for the process lifetime
+    IssueEvent(cmd, &OnCaptureInList, kHudlessEvent, nullptr);
+    g_submit.cmd = cmd;
+    return true;
+}
+
+// ScriptableRenderContext.Submit: self is the context struct (by reference, as for any struct method).
+void HookedSubmit(void* self, const MethodInfo* method) {
+    bool uiBySrp = false;  // the pipeline draws the UI (HDR output): no UI-free backbuffer
+    if (g_opt.hudless && g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
+    if (g_opt.hudless && !uiBySrp && FrameLoopReady() && EnsureCaptureBuffer()) {
+        unsigned frame = g_mainFrame;
+        g_submit.count = g_submit.frame == frame ? g_submit.count + 1 : 1, g_submit.frame = frame;
+        Diag("frame %u submit #%u: capture queued", frame, g_submit.count);
+        reinterpret_cast<void (*)(void*, void*, const MethodInfo*)>(Code(g_submit.execute))(self, g_submit.cmd, g_submit.execute);
+    }
+    g_submit.orig(self, method);
+}
+
 void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     g_origRenderLoop(a, b, c, d, e, f);
     if (!g_opt.hudless) return;
     bool uiBySrp = false;
     if (g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
-    Diag("frame %u render loop done: pipeline draws overlay UI %d, %s", g_mainFrame.load(), uiBySrp, uiBySrp ? "no capture" : "capture queued");
+    Diag("frame %u render loop done: pipeline draws overlay UI %d", g_mainFrame.load(), uiBySrp);
     if (uiBySrp) return Skip("the render pipeline draws the overlay UI itself (HDR output, or the UI could not be moved)");
-    QueueCapture();
+    if (!g_submit.hooked) QueueCapture();
 }
 
 void HookedRenderImage(void* self, void* source, void* destination, const MethodInfo* method) {
@@ -253,6 +292,14 @@ void InstallHudless() {
     void* manager = FindClass("UnityEngine.Rendering", "RenderPipelineManager");
     const MethodInfo* loop = manager ? il2cpp.methodFromName(manager, "DoRenderLoop_Internal", -1) : nullptr;
     g_uiBySrp = FindManaged("UnityEngine.Rendering", "SupportedRenderingFeatures", "IsUIOverlayRenderedBySRP", 1, nullptr);
+    void* context = FindClass("UnityEngine.Rendering", "ScriptableRenderContext");
+    const MethodInfo* submit = context ? il2cpp.methodFromName(context, "Submit", 0) : nullptr;
+    g_submit.cbClass = FindClass("UnityEngine.Rendering", "CommandBuffer");
+    g_submit.ctor = g_submit.cbClass ? il2cpp.methodFromName(g_submit.cbClass, ".ctor", 0) : nullptr;
+    g_submit.execute = context ? il2cpp.methodFromName(context, "ExecuteCommandBuffer", 1) : nullptr;
+    // shortcut: IL2CPP may inline Submit (a two-line wrapper) into URP; then only the after-loop capture runs
+    g_submit.hooked = submit && g_submit.ctor && g_submit.execute && il2cpp.objectNew && (g_game.issueEvent || g_game.issueIcall) &&
+                      !IsStub(submit) && Hook(submit, reinterpret_cast<void*>(&HookedSubmit), &g_submit.orig);
     g_objectName = FindManaged("UnityEngine", "Object", "GetName", 1, "UnityEngine.Object::GetName");
     g_ui.active = FindManaged("UnityEngine.Rendering", "SupportedRenderingFeatures", "get_active", 0, nullptr);
     g_ui.hdr = FindManaged("UnityEngine", "HDROutputSettings", "GetActive", 1, "UnityEngine.HDROutputSettings::GetActive");
@@ -265,7 +312,7 @@ void InstallHudless() {
     void* behaviour = FindClass("UnityEngine.PostProcessing", "PostProcessingBehaviour");
     const MethodInfo* image = behaviour ? il2cpp.methodFromName(behaviour, "OnRenderImage", 2) : nullptr;
     bool pp1 = image && !IsStub(image) && Hook(image, reinterpret_cast<void*>(&HookedRenderImage), &g_origRenderImage);
-    Log("UI-free frame (option Hudless): capture %s%s%s", srp ? "after the render pipeline" : "",
+    Log("UI-free frame (option Hudless): capture %s%s%s", srp ? (g_submit.hooked ? "before each ScriptableRenderContext.Submit" : "after the render pipeline") : "",
         srp && pp1 ? ", " : "", pp1 ? "after PPv1" : srp ? "" : "unavailable (no SRP, no PPv1)");
     if (srp) Log("UI-free frame: a pipeline's own overlay UI %s", takeUi && g_ui.field && g_ui.active.found() ? "is moved after the render loop while the option is on" : "cannot be moved (BeginCameraRendering or SupportedRenderingFeatures missing)");
 }
