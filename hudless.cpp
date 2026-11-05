@@ -90,9 +90,9 @@ void Retire(IUnknown* texture, UINT64 after) {
     texture->Release();  // shortcut: 8 resizes inside the GPU's latency is not expected; released unsafely
 }
 
-// The screen as Unity renders it: Display.main's colour buffer (main thread), resolved on the render thread. With
-// OptiScaler's frame generation the swap chain's own buffers can be others than the ones Unity draws into (PEAK:
-// the copy of the swap chain's buffer held the UI); the swap chain is the fallback.
+// The screen as Unity sees it: Display.main's colour buffer (main thread), resolved on the render thread. Only a
+// fallback for a missing swap chain: it can lag a frame behind the swap chain's current buffer (HF2: the previous
+// frame's buffer, UI included), while the swap chain rotated as presented in every frame checked.
 struct {
     Managed main, buffers;  // Display.get_main, Display.GetRenderingBuffersImpl(IntPtr, out RenderBuffer, out RenderBuffer)
     size_t nativeDisplay;
@@ -167,8 +167,12 @@ void CaptureD3D12(Slot& slot) {
     ID3D12Resource* chain = D3D12Backbuffer();
     ID3D12Resource* back = UnityScreen<ID3D12Resource>();
     Diag("render frame %u: Unity's screen %p, swap chain buffer %p", g_renderFrame.load(), back, chain);
-    if (!back) back = chain;
-    else if (chain) chain->Release();
+    static int mismatches;  // render thread
+    if (back && chain && back != static_cast<decltype(back)>(chain) && mismatches++ < 20)
+        Log("UI-free frame: render frame %u: Unity's screen %p is not the swap chain's current buffer %p (copying the latter)",
+            g_renderFrame.load(), static_cast<void*>(back), static_cast<void*>(chain));
+    if (chain) std::swap(back, chain);  // the swap chain first
+    if (chain) chain->Release();
     if (!back) return Skip("no D3D12 screen buffer");
     D3D12_RESOURCE_DESC want = back->GetDesc();
     want.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -207,8 +211,12 @@ void CaptureD3D11(Slot& slot) {
     ID3D11Texture2D* chain = D3D11SwapChainBuffer(reinterpret_cast<void* const*>(api));
     ID3D11Texture2D* back = UnityScreen<ID3D11Texture2D>();
     Diag("render frame %u: Unity's screen %p, swap chain buffer %p", g_renderFrame.load(), back, chain);
-    if (!back) back = chain;
-    else if (chain) chain->Release();
+    static int mismatches;  // render thread
+    if (back && chain && back != static_cast<decltype(back)>(chain) && mismatches++ < 20)
+        Log("UI-free frame: render frame %u: Unity's screen %p is not the swap chain's current buffer %p (copying the latter)",
+            g_renderFrame.load(), static_cast<void*>(back), static_cast<void*>(chain));
+    if (chain) std::swap(back, chain);  // the swap chain first
+    if (chain) chain->Release();
     if (!back) back = D3D11Backbuffer(context);
     if (!back) return context->Release(), Skip("no D3D11 swap chain, and the backbuffer is not bound after the pipeline");
     D3D11_TEXTURE2D_DESC want;
