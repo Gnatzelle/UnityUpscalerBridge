@@ -224,11 +224,17 @@ static void DrawStatusTab(void*) {
            "Unticked: PPv1/PPv2 draw them unjittered (the engine default);\n"
            "try this if transparents shimmer.");
     a.Disabled(!UrpUpscaleAvailable());
-    float renderScale = g_opt.urpRenderScale;
-    // Ctrl+click typing commits every keystroke ("0." is 0): keep the range here too.
-    if (a.SliderFloat("URP render scale (TAA upscaling)", &renderScale, kMinRenderScale, 1.0f, "%.2f")) {
-        renderScale = ClampRenderScale(renderScale);
+    // Applied on release (or when Ctrl+click typing ends): every new render size recreates the upscaler, so not on
+    // each frame of a drag.
+    static float pending = -1.0f;  // render thread (draw callback); < 0 = not being edited
+    float renderScale = pending >= 0.0f ? pending : g_opt.urpRenderScale.load();
+    if (a.SliderFloat("URP render scale (TAA upscaling)", &renderScale, kMinRenderScale, 1.0f, "%.2f"))
+        pending = renderScale;
+    bool released = OPTI_API_HAS(g_opti, ItemDeactivatedAfterEdit) ? a.ItemDeactivatedAfterEdit() : pending >= 0.0f;
+    if (pending >= 0.0f && released) {
+        renderScale = ClampRenderScale(pending);  // typed values can be anything ("0." is 0)
         g_opt.urpRenderScale = renderScale, a.SetFloat(g_optiPlugin, "UrpRenderScale", renderScale);
+        pending = -1.0f;
     }
     a.ItemTooltip(UrpUpscaleAvailable() ? "Below 1.00: URP renders at this scale and the TAA frame is\n"
                                           "upscaled to the output by OptiScaler\n"

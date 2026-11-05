@@ -1,0 +1,46 @@
+# Compatibility
+
+Games the bridge has been run in. "Tested on" is what has been confirmed in game. "Built with" lists the graphics APIs
+in the game's build: Vulkan works only when it is listed, D3D12 also works when only D3D11 is (`-force-d3d12`).
+
+## Works
+
+| Game | Unity | Pipeline | Runtime | What the bridge takes over | Tested on | Built with | Notes |
+|---|---|---|---|---|---|---|---|
+| House Flipper 2 | 6000.3 | HDRP 17 | IL2CPP | DLSS, TAA | D3D11 | D3D11, D3D12 | Game's DLSS option runs TND FSR3; the bridge routes it to NGX and keeps jitter on |
+| Pools | 6000.0 | HDRP 17 | IL2CPP | DLSS, TND FSR, TAA | D3D11 | | |
+| LEGO Builder's Journey | 2021.2 | HDRP 12 | IL2CPP | DLSS (presets listed), TAA | D3D12 | D3D12, D3D11 | The game's "FSR" is FSR 1 after TAA |
+| Sons of the Forest | 2022.2 | HDRP 14 | IL2CPP | DLSS, TAA | D3D11 | | Two HDRP cameras; FSR 3 option is the game's own and is not bridged |
+| Cities: Skylines II | 2022.3 | HDRP 14 (forked) | Mono | DLSS | D3D11 | | No TAA option; DLSS at ratio 1.0 in OptiScaler gives DLAA |
+| V Rising | 2022.3 | HDRP 14 | IL2CPP | TAA (as DLAA) | D3D11 | | DLSS compiled out of the game. `Fsr1ToTaau` upscales but blurs the game's edge effects |
+| PEAK | 6000.3 | URP 17 | Mono | STP upscaling | D3D11, D3D12, Vulkan | D3D12, D3D11, Vulkan | |
+| Timberborn | 6000.5 | URP 17 | Mono | TAA, TAA upscaling | D3D11 | D3D11 | Needs `ForceTaa` (MSAA / FXAA / SMAA only); URP 17 upscaling is D3D11 only |
+| Touhou Dystopian (demo) | 2022.3 | URP 14 | Mono | TAA, TAA upscaling | D3D11, D3D12 | D3D11 | `ForceTaa` on by default for it |
+| Valheim | 6000.0 | Built-in + PPv1 | Mono | TAA | D3D11, D3D12, Vulkan | D3D11, Vulkan | Game's own render scale is not bridged |
+| R.E.P.O. | 6000.3 | Built-in + PPv2 | Mono | TAA (via `ForceTaa`) | D3D11 | D3D11, D3D12 | `ForceTaa` on by default for it; the 128-bit screen camera keeps its own pass |
+| The Long Dark | 6000.0 | Built-in + PPv2 (vendored) | IL2CPP | TAA | D3D11 | D3D11, OpenGL Core | Depth is poor (the TAA camera is a full-screen composite); motion vectors set by default |
+
+## Doesn't work
+
+| Game | Unity | Pipeline | Why |
+|---|---|---|---|
+| Viewfinder | 2022.3 | URP 14 (modified) | No TAA option and post-processing is off on every camera |
+| Neon White | 2020.3 | URP 10 | URP before 14 has no TAA, jitter or motion vectors |
+| Planet Crafter | 6000.3 | URP 17 | MSAA only, no TAA or upscaling to take over |
+
+## Gaps
+
+- Not tested: HDRP on Vulkan (no HDRP game here has Vulkan in its build).
+- Not supported yet: Post Processing v2 on D3D12 and Vulkan, URP 17 TAA upscaling on D3D12.
+
+## Checking a game
+
+Before downloading a game for a test, the Unity version and pipeline are often on its PCGamingWiki or SteamDB page.
+Once installed, this prints the graphics APIs it was built with:
+
+```
+python tools/graphics_apis.py "<game folder>"
+```
+
+The bridge's log (`UnityUpscalerBridge.log` in the plugins folder) names the pipeline, runtime, graphics API and every
+pass it hooked or skipped.

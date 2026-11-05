@@ -407,7 +407,12 @@ static void* Pp1Input(void* texture, uint32_t& w, uint32_t& h, bool& hdr, bool d
     int format = get(g_pp1.format);
     w = static_cast<uint32_t>(get(g_pp1.width)), h = static_cast<uint32_t>(get(g_pp1.height));
     hdr = HdrRenderTextureFormat(format);
-    return TextureRef(texture, depthGlobal && g_pp.depthBufferPtr && !DepthLikeRenderTextureFormat(format));
+    if (depthGlobal && g_pp.depthBufferPtr && !DepthLikeRenderTextureFormat(format)) {
+        // Vulkan: a depth buffer pointer is not a texture IUnityGraphicsVulkan::AccessTexture takes; v1 keeps its TAA.
+        if (Renderer() == kRendererVulkan) return nullptr;
+        if (void* depth = TextureRef(texture, true)) return depth;  // none: the texture itself, as GlobalDepthNative
+    }
+    return TextureRef(texture);
 }
 
 void __stdcall OnGlEvent(int eventId) { OnRenderEvent(0, &g_frames[(eventId - kGlEvent) & 15]); }
@@ -424,7 +429,7 @@ static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, c
         void* output = Pp1Input(destination, ow, oh, unused);
         void* mv = Pp1Input(GlobalTexture(g_pp.mvId), mw, mh, unused);
         void* depth = Pp1Input(GlobalTexture(g_pp.depthId), dw, dh, unused, true);
-        bool sized = color && output && w && h;
+        bool sized = color && output && w && h && ow == w && oh == h;  // NGX writes a w x h output
         bool mvOk = sized && mv && mw >= w && mh >= h;
         bool depthOk = sized && depth && dw >= w && dh >= h;
         static bool logged;  // main thread

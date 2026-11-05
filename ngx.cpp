@@ -551,22 +551,15 @@ static Twin12* Dx12Twin(ID3D12Resource* out) {
             if (!t.tex) break;
         }
     if (!slot) return nullptr;  // all eight still in flight
-    // A description that cannot be a UAV (MSAA, some formats) fails every time: tried once, not every frame.
-    static D3D12_RESOURCE_DESC failed[4];  // render thread
-    static int failedCount;
-    for (int i = 0; i < failedCount; i++)
-        if (SameDesc(failed[i], want)) return nullptr;
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     ID3D12Resource* tex = nullptr;
     HRESULT hr = g_d3d12->getDevice()->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &want,
                                                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
                                                                IID_PPV_ARGS(&tex));
-    if (FAILED(hr)) {  // the slot's own twin, if any, stays
-        failed[failedCount++ % 4] = want;
-        Log("cannot create a D3D12 UAV twin of the output (format %d, samples %u, 0x%08X)", want.Format,
-            want.SampleDesc.Count, hr);
-        return nullptr;
+    if (FAILED(hr)) {  // a description that cannot be a UAV (MSAA, sRGB) fails every time: the game's own passes
+        Log("cannot create a D3D12 UAV twin of the output (format %d, samples %u)", want.Format, want.SampleDesc.Count);
+        return Disable("D3D12 output cannot have a UAV twin", hr), nullptr;
     }
     if (slot->tex) slot->tex->Release();
     slot->tex = tex, slot->desc = want, slot->lastUse = ++g_twinClock, slot->lastSubmit = 0;
@@ -642,8 +635,8 @@ void __stdcall OnRenderEvent(int, void* data) {
     auto output = static_cast<ID3D12Resource*>(f.output);
     Twin12* twin = nullptr;
     if (!(output->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && !(twin = Dx12Twin(output))) {
-        static bool logged;  // render thread
-        if (!logged && (logged = true)) Log("%s: no D3D12 output twin available, frame skipped", f.source);
+        static bool logged;  // render thread; all eight twins still in flight (creation failures disable)
+        if (!g_disabled && !logged && (logged = true)) Log("%s: no D3D12 output twin free, frame skipped", f.source);
         return;
     }
     ID3D12Resource* target = twin ? twin->tex : output;

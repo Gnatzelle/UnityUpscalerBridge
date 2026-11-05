@@ -9,6 +9,8 @@
  *
  * Usage:
  *   Export OptiPluginInit from the plugin. OptiScaler calls it once, right after InitializeASI (if present).
+ *   Custom upscaler and FG dlls (custom/<name>/<kind>) can export it too, it's called when OptiScaler loads them,
+ *   which can be long after the game started.
  *   Keep the api pointer, it stays valid for the lifetime of the process.
  *
  * Compatibility rules:
@@ -26,8 +28,8 @@
  *
  * Settings:
  *   Stored in OptiScaler.ini, in the [Plugin.<name>] section. <name> is the plugin file name without the
- *   extension and without a "-loadlate" suffix. A missing key or the value "auto" returns the default.
- *   Set* only changes the value in memory, SaveSettings (or Save INI in the menu) writes the file.
+ *   extension and without a "-loadlate" suffix, or the folder name for a custom dll. A missing key or the value "auto"
+ * returns the default. Set* only changes the value in memory, SaveSettings (or Save INI in the menu) writes the file.
  */
 
 #ifndef OPTISCALER_PLUGIN_H
@@ -82,6 +84,9 @@ extern "C"
         void (*Disabled)(bool disabled);
         // Shows a tooltip when the previous widget is hovered
         void (*ItemTooltip)(const char* text);
+        // True on the frame the previous widget stopped being edited, a slider was released for example.
+        // Lets a plugin apply a value once instead of on every frame of a drag.
+        bool (*ItemDeactivatedAfterEdit)(void);
 
         // Text, only inside a draw callback -----------------------------------------------------------------
 
@@ -98,8 +103,11 @@ extern "C"
         bool (*Checkbox)(const char* label, bool* value); // true when changed
         bool (*SliderFloat)(const char* label, float* value, float min, float max, const char* format);
         bool (*SliderInt)(const char* label, int32_t* value, int32_t min, int32_t max, const char* format);
-        // items is an array of itemCount strings, current is the selected index
-        bool (*Combo)(const char* label, int32_t* current, const char* const* items, int32_t itemCount);
+        // items is an array of itemCount strings, current is the selected index.
+        // itemDisabled is NULL or an array of itemCount bools, true greys out the item. The selected item is
+        // shown even when it's disabled.
+        bool (*Combo)(const char* label, int32_t* current, const char* const* items, int32_t itemCount,
+                      const bool* itemDisabled);
         // buffer is a zero terminated UTF-8 string that is edited in place
         bool (*InputText)(const char* label, char* buffer, size_t bufferSize);
         // rgba is float[4] in 0.0 - 1.0
@@ -107,8 +115,6 @@ extern "C"
 
         // Menu state ----------------------------------------------------------------------------------------
 
-        // UI scale of the menu, multiply custom sizes by it
-        float (*GetMenuScale)(void);
         bool (*IsMenuOpen)(void);
 
         // Settings in [Plugin.<name>] of OptiScaler.ini ---------------------------------------------------

@@ -117,7 +117,8 @@ struct UnityVulkanRecordingState {
 struct UnityVulkanPluginEventConfig {
     int renderPassPrecondition;  // kUnityVulkanRenderPass_EnsureOutside = 2
     int graphicsQueueAccess;     // kUnityVulkanGraphicsQueueAccess_DontCare = 0
-    uint32_t flags;              // SyncWorkerThreads 4 | ModifiesCommandBuffersState 8
+    uint32_t flags;              // EnsurePreviousFrameSubmission 1 (Unity's default) | SyncWorkerThreads 4 |
+                                 // ModifiesCommandBuffersState 8
 };
 struct IUnityGraphicsVulkan {
     void *interceptInitialization, *interceptVulkanAPI;
@@ -177,6 +178,7 @@ static struct {
         VkHandle image, memory;
         uint32_t format, width, height;
         bool general;  // past its first use (layout GENERAL from then on)
+        bool copied;   // its last access was the copy out (else NGX's compute write)
         unsigned long long lastUse;
     } twins[4];  // render thread
     struct {
@@ -206,7 +208,7 @@ bool VulkanAttach(IUnityInterfaces* interfaces) {
     instance(g_vk.fn.formatProperties, "vkGetPhysicalDeviceFormatProperties");
     // NGX binds its own pipelines and descriptors: Unity must know, and sync its graphics-job workers first (as D3D12).
     if (g_vk.unity->configureEvent) {
-        const UnityVulkanPluginEventConfig config{2, 0, 4 | 8};
+        const UnityVulkanPluginEventConfig config{2, 0, 1 | 4 | 8};
         g_vk.unity->configureEvent(kNgxEvent, &config);
         for (int slot = 0; slot < 16; slot++) g_vk.unity->configureEvent(kGlEvent + slot, &config);  // PPv1
     }
@@ -320,7 +322,7 @@ static VkTwin* TwinFor(const UnityVulkanImage& like) {
             if (v.view && v.image == slot->image) g_vk.destroyView(dev, v.view, nullptr), v = {};
         g_vk.fn.destroyImage(dev, slot->image, nullptr), g_vk.fn.free(dev, slot->memory, nullptr);
     }
-    *slot = {image, memory, like.format, w, h, false, g_vk.current};
+    *slot = {image, memory, like.format, w, h, false, false, g_vk.current};
     Log("Vulkan output has no storage usage: evaluating into a %ux%u twin (format %u), copied back", w, h, like.format);
     return slot;
 }
@@ -340,11 +342,13 @@ static NgxResourceVk* Output(VkHandle cmd, void* native, NgxResourceVk& out) {
     auto* twin = TwinFor(image);
     VkHandle view = twin ? ViewFor(twin->image, twin->format, kAspectColor) : nullptr;
     if (!view) return nullptr;
-    // Our image stays in GENERAL; wait for the last copy out of it (or nothing, on first use) before NGX writes.
-    Barrier(cmd, twin->image, twin->general ? kStageTransfer : kStageCompute, twin->general ? kAccessTransferRead : 0,
-            kStageCompute, kAccessShaderRead | kAccessShaderWrite, twin->general ? kLayoutGeneral : kLayoutUndefined,
-            kLayoutGeneral);
-    twin->general = true;
+    // Our image stays in GENERAL; NGX waits for its last access: the copy out, NGX's own write (a frame whose copy
+    // was not recorded), or nothing on first use.
+    uint32_t srcStage = twin->copied ? kStageTransfer : kStageCompute;
+    uint32_t srcAccess = !twin->general ? 0 : twin->copied ? kAccessTransferRead : kAccessShaderWrite;
+    Barrier(cmd, twin->image, srcStage, srcAccess, kStageCompute, kAccessShaderRead | kAccessShaderWrite,
+            twin->general ? kLayoutGeneral : kLayoutUndefined, kLayoutGeneral);
+    twin->general = true, twin->copied = false;
     g_vk.pending = {twin, native};
     out = {};
     out.resource.image = {view, twin->image, {kAspectColor, 0, 1, 0, 1}, twin->format, twin->width, twin->height};
@@ -376,4 +380,5 @@ void VulkanFinish(void* cmd, bool evaluated) {
             kLayoutGeneral, kLayoutGeneral);
     VkImageCopy region{{kAspectColor, 0, 0, 1}, {}, {kAspectColor, 0, 0, 1}, {}, {pending.twin->width, pending.twin->height, 1}};
     g_vk.fn.copy(cmd, pending.twin->image, kLayoutGeneral, dst.image, kLayoutTransferDst, 1, &region);
+    pending.twin->copied = true;
 }

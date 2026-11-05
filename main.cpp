@@ -41,6 +41,9 @@ void Disable(const char* why, int result) {
 
 void Pause(const char* why, int result, unsigned ms) {
     if (g_disabled.off && g_disabled.until == 0) return;  // already off for good
+    // HDRP's DLSSPass.BeginFrame runs again while off and creates per-camera state the bridged Render never fills
+    // (hdrp.cpp): switching back on afterwards is not safe there.
+    if (HdrpDlssHooked()) return Disable(why, result);
     Log("paused for %u ms (%s, result 0x%08X), game runs its own passes meanwhile", ms, why, result);
     g_disabledWhy = why;
     g_disabledResult = result;

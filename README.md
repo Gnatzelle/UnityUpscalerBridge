@@ -1,0 +1,101 @@
+# UnityUpscalerBridge
+
+An [OptiScaler](https://github.com/optiscaler/OptiScaler) plugin (`.asi`) that hands a Unity game's own temporal
+anti-aliasing / upscaling pass to NGX, so OptiScaler can replace it with DLSS, FSR, XeSS or any upscaler it offers.
+
+It hooks the render pipeline's generic passes by name (IL2CPP and Mono, no per-build offsets), feeds NGX the pass's
+colour, depth, motion vectors, jitter and exposure, and writes the result back where the game expects it. Anything it
+cannot handle is left to the game.
+
+## What it bridges
+
+| Pipeline | Pass | D3D11 | D3D12 | Vulkan |
+|---|---|---|---|---|
+| HDRP 12-17 | DLSS, FSR 2, STP, TAA (as DLAA) | yes | yes | untested |
+| URP 17 (Unity 6) | STP upscaling | yes | yes | yes |
+| URP 14-17 | TAA (as DLAA) | yes | yes | no |
+| URP 14-16 | TAA upscaling (`UrpRenderScale`) | yes | yes | no |
+| URP 17 | TAA upscaling (`UrpRenderScale`) | yes | no | no |
+| Built-in + Post Processing v1 | TAA | yes | yes | yes |
+| Built-in + Post Processing v2 | TAA | yes | no | no |
+
+`ForceTaa` turns TAA on in URP 14-17 and PPv2 games that don't offer it, so the bridge has a pass to take over.
+
+## Install
+
+1. Install OptiScaler in the game folder with `LoadAsiPlugins=true`.
+2. Copy `UnityUpscalerBridge.asi` and `UnityUpscalerBridge.ini` to OptiScaler's `plugins` folder.
+3. Start the game and pick the game's TAA / DLSS / FSR / STP option. Choose the upscaler in OptiScaler's menu.
+
+With an OptiScaler build that has the plugin API (master from 2026-11-03 on), the bridge adds its own tab to
+OptiScaler's menu (status, inputs, options). Without it, the bridge still runs and reads its options from the ini.
+Earlier plugin-API test builds lay the API out differently: use bridge 0.3.8 with those.
+
+## Settings
+
+All keys live in `UnityUpscalerBridge.ini` (section `[Plugin.UnityUpscalerBridge]`); the same keys in OptiScaler.ini's
+section of that name are used when the plugin's own ini doesn't set them. `auto` means the default; a few games have
+their own defaults.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `BridgeTaa` | true | Route TAA (HDRP, URP 14-17, PPv1, PPv2) |
+| `BridgeFsr2` | true | Route HDRP's FSR 2 pass |
+| `BridgeStp` | true | Route STP (HDRP, URP 17) |
+| `ForceTaa` | false | Turn TAA on in URP 14-17 / PPv2 games without it (not with MSAA) |
+| `UrpRenderScale` | 1.0 | URP TAA upscaling: render scale, 0.33 (1/3) - 1.0; 1.0 is off. Values like 0.67 snap to the exact ratio (1/1.5) |
+| `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
+| `Fsr1ToTaau` | false | HDRP: replace FSR 1 with a temporal upscale (experimental) |
+| `PpMotionVectors`, `PpDepth` | `_CameraMotionVectorsTexture`, `_CameraDepthTexture` | PPv1/PPv2 global texture names |
+| `Logging` | true | Write `UnityUpscalerBridge.log` in the plugins folder |
+
+## Safety
+
+If the upscaler can't be created, the bridge steps aside for 2 seconds and tries again; three failures in a row (or
+any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps its own pass. The reason is in the log and the menu tab.
+
+## Tested games
+
+HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising.
+URP: PEAK, Timberborn, Touhou Dystopian. Post Processing v1/v2: Valheim, R.E.P.O., The Long Dark.
+Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
+
+## Build
+
+Visual Studio 2022 (x64 tools): run `build.bat`. It builds and runs `selftest.exe` first (the pure rules in `pure.h`),
+then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
+
+## Changelog
+
+**Unreleased**
+- OptiScaler plugin API: current master's layout (the menu tab needs an OptiScaler master build from 2026-11-03 on).
+- Menu: the URP render scale slider applies on release, not on every step of a drag.
+- HDRP: a failed upscaler start turns the bridge off for good (pausing left HDRP's DLSS state broken).
+- D3D12: an output that can't get a writable copy turns the bridge off instead of skipping every frame.
+- Vulkan: keeps Unity's previous-frame submission guarantee; correct sync on the output copy when a copy was skipped.
+- PPv1: output must match the input size; depth falls back to the texture when there is no depth buffer.
+
+**0.3.8**
+- Failed upscaler creation pauses 2 s and retries; three in a row turn the bridge off.
+- `UrpRenderScale` snaps to exact ratios (0.33 = 1/3, 0.67 = 1/1.5).
+- D3D12 texture lookup reads Unity's texture holder directly (fixes a crash in Unity's lookup between frames).
+- PPv1: render-buffer inputs and sizes from RenderTexture; Post Processing v1 on Vulkan.
+- Menu: fixed-width jitter row, no NGX provider line.
+
+**0.3.7**
+- D3D12: writable output copies for URP TAA, Force TAA and PPv1; URP 14-16 TAA upscaling on D3D12.
+- Guard against Unity's render-buffer lookup on surfaces without a GPU texture; Wine renderer detection.
+
+**0.3.6**
+- Textures via render buffers instead of `GetNativeTexturePtr` (no main-thread stalls); PPv2 inputs from bound
+  resources; stale NGX features recreated after a long gap (device-removed fix).
+
+**0.3.0 - 0.3.5**
+- URP 14-17 TAA, TAA upscaling and Force TAA; FSR camera planes; per-game defaults; `JitterTransparents`;
+  Wine/Proton support; self-tested pure rules.
+
+**0.2.0**
+- URP 17 STP; Vulkan backend; D3D12 ordering with Unity's graphics jobs; Post Processing v1/v2; Mono runtime.
+
+**0.1.0**
+- HDRP DLSS / FSR 2 / STP / TAA to NGX on D3D11 and D3D12; IL2CPP.
