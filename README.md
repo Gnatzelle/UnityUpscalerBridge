@@ -81,7 +81,7 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 - Force TAA for built-in pipeline games without a post-processing stack: TAA of the bridge's own on the main camera
   (D3D11 / D3D12 / Vulkan, untested).
 - UI-free frame (option `Hudless`, experimental): the frame before Unity's overlay UI, copied each frame and handed to
-  OptiScaler's frame generation as `Opti.Hudless`, with its resource state in `Opti.Hudless.State` (HDRP / URP / PPv1,
+  OptiScaler's frame generation as `Opti.Hudless`, with its resource state in `Opti.Hudless.State` (HDRP / URP / built-in pipeline,
   D3D11 / D3D12; HF2 and PEAK tested on both; needs an OptiScaler build that reads `Opti.Hudless`). While it is on, a pipeline that draws the overlay UI itself (HDRP, URP 14+)
   leaves it to Unity, so the frame can be copied before it. Not with HDR output. Only Screen Space - Overlay canvases
   are left out; UI drawn by a camera (Screen Space - Camera, world space) is part of the frame. D3D12 records the copy

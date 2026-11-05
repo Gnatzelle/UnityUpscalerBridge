@@ -13,7 +13,8 @@
 //               Unity adds its overlay UI to the screen camera's ScriptableRenderContext.Submit, inside the loop
 //               (PEAK: HUD in a copy queued after the loop), so the capture is a command buffer of ours executed
 //               into the context before each Submit; the last one of the frame wins. After the loop otherwise.
-//   PPv1:       after PostProcessingBehaviour.OnRenderImage when it wrote the backbuffer.
+//   Built-in:   the same command buffer attached to Camera.main at CameraEvent.AfterEverything: after its whole
+//               image-effect chain (PPv1 is not always the last one: Valheim adds its own), before Unity's overlay UI.
 // A capture later in the frame overwrites an earlier one (a camera rendered by script runs before the main
 // rendering). Three textures rotate per frame (player loop); the upscaler call, earlier in the same frame, hands
 // OptiScaler the one this frame fills, and OptiScaler reads it at the next present. D3D12 leaves it in
@@ -42,8 +43,6 @@ char g_lastDesc[64];                  // status: what the last capture copied
 
 using ForwardFn = void (*)(void*, void*, void*, void*, void*, void*);  // any static call of up to 6 arguments
 ForwardFn g_origRenderLoop, g_origBeginCamera;
-using RenderImageFn = void (*)(void* self, void* source, void* destination, const MethodInfo*);
-RenderImageFn g_origRenderImage;
 Managed g_uiBySrp;  // SupportedRenderingFeatures.IsUIOverlayRenderedBySRP(ref bool)
 
 struct {
@@ -287,8 +286,11 @@ void HookedSubmit(void* self, const MethodInfo* method) {
     g_submit.orig(self, method);
 }
 
+std::atomic<bool> g_srpSeen;  // a render pipeline ran a loop: no built-in camera capture
+
 void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     g_origRenderLoop(a, b, c, d, e, f);
+    g_srpSeen = true;
     if (!g_opt.hudless) return;
     bool uiBySrp = false;
     if (g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
@@ -296,10 +298,25 @@ void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     if (!g_submit.hooked) UpdateScreenBuffer(), QueueCapture();
 }
 
-void HookedRenderImage(void* self, void* source, void* destination, const MethodInfo* method) {
-    g_origRenderImage(self, source, destination, method);
-    if (!destination) QueueCapture();  // wrote the backbuffer: the main camera's final image
-    else if (g_opt.hudless) Skip("PPv1 renders into a texture, not the backbuffer");
+// Built-in pipeline: Camera.main gets the capture buffer at AfterEverything once (Unity keeps it with the camera).
+// shortcut: a camera that stops being Camera.main keeps its buffer; its captures come earlier in the frame and the
+// main camera's later one wins, unless it renders after the main camera.
+struct {
+    Managed main, target;      // Camera.get_main, Camera.get_targetTexture
+    const MethodInfo* add;     // Camera.AddCommandBuffer(CameraEvent, CommandBuffer)
+    void* camera;              // main thread: the camera that has it (identity only; IL2CPP and Unity's Mono don't move objects)
+    bool usable;
+} g_builtin;
+constexpr int kAfterEverything = 20;  // CameraEvent.AfterEverything
+
+void AttachToMainCamera() {
+    void* camera = CallManaged<void*>(g_builtin.main);
+    if (!camera || camera == g_builtin.camera) return;
+    if (CallManaged<void*>(g_builtin.target, camera)) return Skip("the main camera renders into a texture, not the screen");
+    if (!EnsureCaptureBuffer()) return Skip("cannot make the capture command buffer");
+    reinterpret_cast<void (*)(void*, int, void*, const MethodInfo*)>(Code(g_builtin.add))(camera, kAfterEverything, g_submit.cmd, g_builtin.add);
+    g_builtin.camera = camera;
+    Log("UI-free frame: capture attached to the main camera (after its image effects)");
 }
 
 }  // namespace
@@ -329,17 +346,23 @@ void InstallHudless() {
     bool srp = loop && !IsStub(loop) && Hook(loop, reinterpret_cast<void*>(&HookedRenderLoop), &g_origRenderLoop);
     const MethodInfo* begin = manager ? il2cpp.methodFromName(manager, "BeginCameraRendering", 2) : nullptr;
     bool takeUi = srp && begin && !IsStub(begin) && Hook(begin, reinterpret_cast<void*>(&HookedBeginCamera), &g_origBeginCamera);
-    void* behaviour = FindClass("UnityEngine.PostProcessing", "PostProcessingBehaviour");
-    const MethodInfo* image = behaviour ? il2cpp.methodFromName(behaviour, "OnRenderImage", 2) : nullptr;
-    bool pp1 = image && !IsStub(image) && Hook(image, reinterpret_cast<void*>(&HookedRenderImage), &g_origRenderImage);
-    Log("UI-free frame (option Hudless): capture %s%s%s", srp ? (g_submit.hooked ? "before each ScriptableRenderContext.Submit" : "after the render pipeline") : "",
-        srp && pp1 ? ", " : "", pp1 ? "after PPv1" : srp ? "" : "unavailable (no SRP, no PPv1)");
+    void* cameraClass = FindClass("UnityEngine", "Camera");
+    g_builtin.main = FindManaged("UnityEngine", "Camera", "get_main", 0, "UnityEngine.Camera::get_main");
+    g_builtin.target = FindManaged("UnityEngine", "Camera", "get_targetTexture", 0, nullptr);
+    g_builtin.add = cameraClass ? il2cpp.methodFromName(cameraClass, "AddCommandBuffer", 2) : nullptr;
+    g_builtin.usable = g_builtin.main.found() && g_builtin.target.found() && g_builtin.add && !IsStub(g_builtin.add) &&
+                       g_submit.ctor && il2cpp.objectNew && (g_game.issueEvent || g_game.issueIcall);
+    Log("UI-free frame (option Hudless): capture %s; built-in pipeline: %s",
+        srp ? (g_submit.hooked ? "before each ScriptableRenderContext.Submit" : "after the render pipeline") : "unavailable for render pipelines",
+        g_builtin.usable ? "after the main camera's image effects" : "unavailable");
     if (srp) Log("UI-free frame: a pipeline's own overlay UI %s", takeUi && g_ui.field && g_ui.active.found() ? "is moved after the render loop while the option is on" : "cannot be moved (BeginCameraRendering or SupportedRenderingFeatures missing)");
 }
 
 void HudlessFrameStart() {
     if (!g_opt.hudless) return;
     QueueRenderEvent(&OnFrameStart, static_cast<int>(++g_mainFrame & 0x7FFFFFFF));
+    // Built-in: once frames have run without a render pipeline loop (an SRP ignores camera command buffers anyway)
+    if (g_builtin.usable && !g_srpSeen && g_mainFrame > 2) AttachToMainCamera(), UpdateScreenBuffer();
 }
 
 // This frame's texture, only while captures keep coming (the previous frame was captured): a stale one would
