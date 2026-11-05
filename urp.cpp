@@ -140,29 +140,26 @@ static Frame* CameraFrame(const uint8_t* cd, bool upscale, const char* source) {
 }
 
 // The graph context's wrapped CommandBuffer: a class (ComputeGraphContext, Unity 6.3) or a struct passed by pointer.
-void* ContextCmd(const uint8_t* ctx, size_t cmdOffset, size_t wrapped) {
+static void* ContextCmd(const uint8_t* ctx, size_t cmdOffset, size_t wrapped) {
     void* cmd = *reinterpret_cast<void* const*>(ctx + cmdOffset);
     return cmd && wrapped != kNoField ? *reinterpret_cast<void**>(static_cast<uint8_t*>(cmd) + wrapped) : cmd;
 }
 
-bool ResolveContext(void* ctx, size_t& cmd, size_t& wrapped, bool& ok) {
+static bool ResolveContext(void* ctx, size_t& cmd, size_t& wrapped, bool& ok) {
     bool isStruct = ctx && il2cpp.classIsValueType && il2cpp.classIsValueType(ctx);
     cmd = FieldOffset(ctx, "cmd", isStruct, ok);
     wrapped = OptionalOffset(FieldClass(ctx, "cmd"), "m_WrappedCommandBuffer", false);
     return isStruct;
 }
 
-// Lambdas in a class's compiler-generated <>c, told apart by pass-data type (and the method that declares them,
-// "<Method>b__N_M"); the first match in definition order.
-const MethodInfo* FindPass(void* owner, const char* dataClass, const char* declaredIn) {
-    char prefix[96] = "";
-    if (declaredIn) sprintf_s(prefix, "<%s>b__", declaredIn);
+// Lambdas in a class's compiler-generated <>c, told apart by pass-data type; the first match in definition order.
+static const MethodInfo* FindPass(void* owner, const char* dataClass) {
     void* iter = nullptr;
     while (void* nested = il2cpp.classGetNestedTypes(owner, &iter)) {
         if (strcmp(il2cpp.classGetName(nested), "<>c") != 0) continue;
         void* methods = nullptr;
         while (const MethodInfo* m = il2cpp.classGetMethods(nested, &methods))
-            if (il2cpp.methodGetParamCount(m) == 2 && !strncmp(il2cpp.methodGetName(m), prefix, strlen(prefix)) &&
+            if (il2cpp.methodGetParamCount(m) == 2 &&
                 !strcmp(il2cpp.classGetName(il2cpp.classFromType(il2cpp.methodGetParam(m, 0))), dataClass))
                 return m;
     }

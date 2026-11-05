@@ -3,11 +3,11 @@
 // Unity draws Screen Space - Overlay UI (uGUI, UI Toolkit, OnGUI) after the render pipeline, straight onto the
 // backbuffer. Right before that, the backbuffer holds the finished frame without UI; we copy it into a texture of
 // ours. Capture points:
-//   HDRP / URP: after RenderPipelineManager.DoRenderLoop_Internal returns (every camera submitted), unless the
-//               pipeline draws the overlay UI itself (SupportedRenderingFeatures.rendersUIOverlay).
-//   URP 17:     draws the overlay UI itself, in DrawScreenSpaceUIPass.RenderOverlay's uGUI pass onto the backbuffer:
-//               captured at the start of that pass, in its command buffer. With HDR output URP draws the UI off
-//               screen (RenderOffscreen) and composites it in the final blit: no UI-free backbuffer, not captured.
+//   HDRP / URP: after RenderPipelineManager.DoRenderLoop_Internal returns (every camera submitted). A pipeline
+//               that draws the overlay UI itself (SupportedRenderingFeatures.rendersUIOverlay, URP 14+) is told it
+//               doesn't while the option is on, so Unity draws it after the loop as before. Not with HDR output:
+//               there the pipeline composites the UI in its final blit, and Unity's own drawing would be wrong.
+//               (Capturing inside URP's UI pass instead removed the D3D12 device: a flush inside a render pass.)
 //   PPv1:       after PostProcessingBehaviour.OnRenderImage when it wrote the backbuffer.
 // A capture later in the frame overwrites an earlier one (a camera rendered by script runs before the main
 // rendering). Three textures rotate per frame (player loop); the upscaler call, earlier in the same frame, hands
@@ -40,13 +40,11 @@ ForwardFn g_origRenderLoop;
 using RenderImageFn = void (*)(void* self, void* source, void* destination, const MethodInfo*);
 RenderImageFn g_origRenderImage;
 Managed g_uiBySrp;  // SupportedRenderingFeatures.IsUIOverlayRenderedBySRP(ref bool)
-using PassFn = void (*)(void* self, void* data, uint8_t* ctx, const MethodInfo* method);
 struct {
-    PassFn orig;
-    size_t ctxCmd, wrapped;
-    unsigned frame;  // main thread: g_mainFrame of the last uGUI overlay pass
-    bool hooked;
-} g_urpUi;
+    Managed active, hdr;  // SupportedRenderingFeatures.get_active, HDROutputSettings.GetActive(int display)
+    size_t field;         // its <rendersUIOverlay>k__BackingField
+    void* taken;          // main thread: the features object we switched off (restored with the option)
+} g_ui;
 
 // Logged when the reason changes, not each time it recurs after a good capture (a script-rendered camera can skip
 // every frame next to the main one that succeeds).
@@ -168,8 +166,6 @@ void __stdcall OnCapture(int) {
     else Skip("needs D3D11 or D3D12");
 }
 
-void __stdcall OnCaptureInList(int id, void*) { OnCapture(id); }
-
 void __stdcall OnFrameStart(int frame) { g_renderFrame = static_cast<unsigned>(frame); }
 
 void QueueCapture() {
@@ -177,23 +173,25 @@ void QueueCapture() {
     QueueRenderEvent(&OnCapture, kHudlessEvent);
 }
 
+// Main thread, before the loop: the pipeline reads the flag per camera, Unity's own UI drawing after the loop.
+void TakeOverlayUi() {
+    if (!g_ui.field || !g_ui.active.found()) return;
+    auto* features = CallManaged<uint8_t*>(g_ui.active);
+    if (!features) return;
+    bool& renders = *reinterpret_cast<bool*>(features + g_ui.field);
+    bool take = g_opt.hudless && !(g_ui.hdr.found() && CallManaged<bool>(g_ui.hdr, 0));
+    if (take && renders) renders = false, g_ui.taken = features;
+    else if (!take && g_ui.taken == features) renders = true, g_ui.taken = nullptr;
+}
+
 void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
+    TakeOverlayUi();
     g_origRenderLoop(a, b, c, d, e, f);
     if (!g_opt.hudless) return;
     bool uiBySrp = false;
     if (g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
-    if (!uiBySrp) return QueueCapture();
-    if (!g_urpUi.hooked) Skip("the render pipeline draws the overlay UI itself");
-    else if (g_urpUi.frame != g_mainFrame) Skip("URP drew no overlay UI onto the screen this frame (HDR output?)");
-}
-
-// URP 17: the uGUI / UI Toolkit overlay pass, about to draw onto the backbuffer that holds the finished frame.
-void HookedUrpUi(void* self, void* data, uint8_t* ctx, const MethodInfo* method) {
-    if (g_opt.hudless && FrameLoopReady() && ctx) {
-        g_urpUi.frame = g_mainFrame;
-        if (void* cmd = ContextCmd(ctx, g_urpUi.ctxCmd, g_urpUi.wrapped)) IssueEvent(cmd, &OnCaptureInList, kHudlessEvent, nullptr);
-    }
-    g_urpUi.orig(self, data, ctx, method);
+    if (uiBySrp) return Skip(g_ui.field ? "HDR output: the render pipeline draws the overlay UI itself" : "the render pipeline draws the overlay UI itself");
+    QueueCapture();
 }
 
 void HookedRenderImage(void* self, void* source, void* destination, const MethodInfo* method) {
@@ -208,21 +206,18 @@ void InstallHudless() {
     void* manager = FindClass("UnityEngine.Rendering", "RenderPipelineManager");
     const MethodInfo* loop = manager ? il2cpp.methodFromName(manager, "DoRenderLoop_Internal", -1) : nullptr;
     g_uiBySrp = FindManaged("UnityEngine.Rendering", "SupportedRenderingFeatures", "IsUIOverlayRenderedBySRP", 1, nullptr);
+    g_ui.active = FindManaged("UnityEngine.Rendering", "SupportedRenderingFeatures", "get_active", 0, nullptr);
+    g_ui.hdr = FindManaged("UnityEngine", "HDROutputSettings", "GetActive", 1, "UnityEngine.HDROutputSettings::GetActive");
+    bool fieldOk = true;
+    size_t field = FieldOffset(FindClass("UnityEngine.Rendering", "SupportedRenderingFeatures"), "<rendersUIOverlay>k__BackingField", false, fieldOk);
+    g_ui.field = fieldOk ? field : 0;  // 0: an object header, never the field
     bool srp = loop && !IsStub(loop) && Hook(loop, reinterpret_cast<void*>(&HookedRenderLoop), &g_origRenderLoop);
-    void* uiPass = FindClass("UnityEngine.Rendering.Universal", "DrawScreenSpaceUIPass");
-    const MethodInfo* ui = uiPass ? FindPass(uiPass, "PassData", "RenderOverlay") : nullptr;
-    bool ok = ui != nullptr;
-    void* ctx = ui ? il2cpp.classFromType(il2cpp.methodGetParam(ui, 1)) : nullptr;
-    if (ok) ResolveContext(ctx, g_urpUi.ctxCmd, g_urpUi.wrapped, ok);  // class or struct context alike
-    bool urpUi = srp && ok && !IsStub(ui) && Hook(ui, reinterpret_cast<void*>(&HookedUrpUi), &g_urpUi.orig);
-    g_urpUi.hooked = urpUi;
-    if (uiPass && !urpUi) Log("UI-free frame: URP's overlay UI pass found but not hooked (%s)", !ui ? "no <RenderOverlay> lambda" : !ok ? "unknown graph context" : "hook failed");
     void* behaviour = FindClass("UnityEngine.PostProcessing", "PostProcessingBehaviour");
     const MethodInfo* image = behaviour ? il2cpp.methodFromName(behaviour, "OnRenderImage", 2) : nullptr;
     bool pp1 = image && !IsStub(image) && Hook(image, reinterpret_cast<void*>(&HookedRenderImage), &g_origRenderImage);
-    Log("UI-free frame (option Hudless): capture %s%s%s%s", srp ? "after the render pipeline" : "",
-        urpUi ? " (URP: before its overlay UI pass)" : "",
+    Log("UI-free frame (option Hudless): capture %s%s%s", srp ? "after the render pipeline" : "",
         srp && pp1 ? ", " : "", pp1 ? "after PPv1" : srp ? "" : "unavailable (no SRP, no PPv1)");
+    if (srp) Log("UI-free frame: a pipeline's own overlay UI %s", g_ui.field && g_ui.active.found() ? "is moved after the render loop while the option is on" : "cannot be moved (SupportedRenderingFeatures field missing)");
 }
 
 void HudlessFrameStart() {
