@@ -216,6 +216,7 @@ void InstallHudless() {
     if (ok) ResolveContext(ctx, g_urpUi.ctxCmd, g_urpUi.wrapped, ok);  // class or struct context alike
     bool urpUi = srp && ok && !IsStub(ui) && Hook(ui, reinterpret_cast<void*>(&HookedUrpUi), &g_urpUi.orig);
     g_urpUi.hooked = urpUi;
+    if (uiPass && !urpUi) Log("UI-free frame: URP's overlay UI pass found but not hooked (%s)", !ui ? "no <RenderOverlay> lambda" : !ok ? "unknown graph context" : "hook failed");
     void* behaviour = FindClass("UnityEngine.PostProcessing", "PostProcessingBehaviour");
     const MethodInfo* image = behaviour ? il2cpp.methodFromName(behaviour, "OnRenderImage", 2) : nullptr;
     bool pp1 = image && !IsStub(image) && Hook(image, reinterpret_cast<void*>(&HookedRenderImage), &g_origRenderImage);

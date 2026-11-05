@@ -165,12 +165,12 @@ static DWORD Install() {
                Stop("Unity's plugin-event / native-texture API is missing");
     }
     InstallReflex();
-    InstallHudless();
     for (int i = 0; i < 6000 && !(hdrpTried && (slot || tndOff)); i++, Sleep(100)) {
         // Mono loads assemblies as they are first used: wait (up to ~30 s) for a render pipeline to show up.
         if (!hdrpTried && (!g_mono || i >= 300 || FindClass("UnityEngine.Rendering.HighDefinition", "HDRenderPipeline") ||
                            FindClass("UnityEngine.Rendering.Universal", "UniversalRenderPipeline"))) {
             InstallHdrpHooks(), InstallUrpHooks(), InstallPpv2Hooks(), InstallPpv1Hooks(), hdrpTried = true;
+            InstallHudless();  // Mono: needs the pipeline assemblies loaded (URP UI pass, PPv1)
             InstallBuiltinTaa();  // after the others: only when none of their pipelines is there
             g_found.done = true;
             if (HdrpDlssHooked()) tndOff = true, Log("TND path not needed: HDRP's DLSS pass is bridged directly");
