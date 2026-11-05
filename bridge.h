@@ -342,6 +342,10 @@ void* TextureHandleRef(const uint8_t* handle, const MethodInfo* toRenderTexture,
 bool Dx11Desc(void* resource, D3D11_TEXTURE2D_DESC& desc);  // false (desc zeroed) unless a D3D11 2D texture
 void LogFrameTextures(const Frame& f);                       // the frame's four textures, one log line each
 void IssueEvent(void* cmd, void(__stdcall* callback)(int, void*), int eventId, void* data);
+// Render-graph helpers (urp.cpp): a <>c lambda by pass-data class, and the CommandBuffer in its graph context.
+const MethodInfo* FindPass(void* owner, const char* dataClass, const char* declaredIn = nullptr);
+bool ResolveContext(void* ctxClass, size_t& cmd, size_t& wrapped, bool& ok);
+void* ContextCmd(const uint8_t* ctx, size_t cmdOffset, size_t wrapped);
 void IssueNgxEvent(void* cmd, Frame* frame);
 void __stdcall OnRenderEvent(int, void* data);
 // ngx_vk.cpp

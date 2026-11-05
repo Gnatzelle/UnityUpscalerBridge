@@ -5,6 +5,9 @@
 // ours. Capture points:
 //   HDRP / URP: after RenderPipelineManager.DoRenderLoop_Internal returns (every camera submitted), unless the
 //               pipeline draws the overlay UI itself (SupportedRenderingFeatures.rendersUIOverlay).
+//   URP 17:     draws the overlay UI itself, in DrawScreenSpaceUIPass.RenderOverlay's uGUI pass onto the backbuffer:
+//               captured at the start of that pass, in its command buffer. With HDR output URP draws the UI off
+//               screen (RenderOffscreen) and composites it in the final blit: no UI-free backbuffer, not captured.
 //   PPv1:       after PostProcessingBehaviour.OnRenderImage when it wrote the backbuffer.
 // A capture later in the frame overwrites an earlier one (a camera rendered by script runs before the main
 // rendering). Three textures rotate per frame (player loop); the upscaler call, earlier in the same frame, hands
@@ -37,6 +40,13 @@ ForwardFn g_origRenderLoop;
 using RenderImageFn = void (*)(void* self, void* source, void* destination, const MethodInfo*);
 RenderImageFn g_origRenderImage;
 Managed g_uiBySrp;  // SupportedRenderingFeatures.IsUIOverlayRenderedBySRP(ref bool)
+using PassFn = void (*)(void* self, void* data, uint8_t* ctx, const MethodInfo* method);
+struct {
+    PassFn orig;
+    size_t ctxCmd, wrapped;
+    unsigned frame;  // main thread: g_mainFrame of the last uGUI overlay pass
+    bool hooked;
+} g_urpUi;
 
 // Logged when the reason changes, not each time it recurs after a good capture (a script-rendered camera can skip
 // every frame next to the main one that succeeds).
@@ -158,6 +168,8 @@ void __stdcall OnCapture(int) {
     else Skip("needs D3D11 or D3D12");
 }
 
+void __stdcall OnCaptureInList(int id, void*) { OnCapture(id); }
+
 void __stdcall OnFrameStart(int frame) { g_renderFrame = static_cast<unsigned>(frame); }
 
 void QueueCapture() {
@@ -170,8 +182,18 @@ void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     if (!g_opt.hudless) return;
     bool uiBySrp = false;
     if (g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
-    if (uiBySrp) return Skip("the render pipeline draws the overlay UI itself (HDR output?)");
-    QueueCapture();
+    if (!uiBySrp) return QueueCapture();
+    if (!g_urpUi.hooked) Skip("the render pipeline draws the overlay UI itself");
+    else if (g_urpUi.frame != g_mainFrame) Skip("URP drew no overlay UI onto the screen this frame (HDR output?)");
+}
+
+// URP 17: the uGUI / UI Toolkit overlay pass, about to draw onto the backbuffer that holds the finished frame.
+void HookedUrpUi(void* self, void* data, uint8_t* ctx, const MethodInfo* method) {
+    if (g_opt.hudless && FrameLoopReady() && ctx) {
+        g_urpUi.frame = g_mainFrame;
+        if (void* cmd = ContextCmd(ctx, g_urpUi.ctxCmd, g_urpUi.wrapped)) IssueEvent(cmd, &OnCaptureInList, kHudlessEvent, nullptr);
+    }
+    g_urpUi.orig(self, data, ctx, method);
 }
 
 void HookedRenderImage(void* self, void* source, void* destination, const MethodInfo* method) {
@@ -187,10 +209,18 @@ void InstallHudless() {
     const MethodInfo* loop = manager ? il2cpp.methodFromName(manager, "DoRenderLoop_Internal", -1) : nullptr;
     g_uiBySrp = FindManaged("UnityEngine.Rendering", "SupportedRenderingFeatures", "IsUIOverlayRenderedBySRP", 1, nullptr);
     bool srp = loop && !IsStub(loop) && Hook(loop, reinterpret_cast<void*>(&HookedRenderLoop), &g_origRenderLoop);
+    void* uiPass = FindClass("UnityEngine.Rendering.Universal", "DrawScreenSpaceUIPass");
+    const MethodInfo* ui = uiPass ? FindPass(uiPass, "PassData", "RenderOverlay") : nullptr;
+    bool ok = ui != nullptr;
+    void* ctx = ui ? il2cpp.classFromType(il2cpp.methodGetParam(ui, 1)) : nullptr;
+    if (ok) ResolveContext(ctx, g_urpUi.ctxCmd, g_urpUi.wrapped, ok);  // class or struct context alike
+    bool urpUi = srp && ok && !IsStub(ui) && Hook(ui, reinterpret_cast<void*>(&HookedUrpUi), &g_urpUi.orig);
+    g_urpUi.hooked = urpUi;
     void* behaviour = FindClass("UnityEngine.PostProcessing", "PostProcessingBehaviour");
     const MethodInfo* image = behaviour ? il2cpp.methodFromName(behaviour, "OnRenderImage", 2) : nullptr;
     bool pp1 = image && !IsStub(image) && Hook(image, reinterpret_cast<void*>(&HookedRenderImage), &g_origRenderImage);
-    Log("UI-free frame (option Hudless): capture %s%s%s", srp ? "after the render pipeline" : "",
+    Log("UI-free frame (option Hudless): capture %s%s%s%s", srp ? "after the render pipeline" : "",
+        urpUi ? " (URP: before its overlay UI pass)" : "",
         srp && pp1 ? ", " : "", pp1 ? "after PPv1" : srp ? "" : "unavailable (no SRP, no PPv1)");
 }
 
