@@ -196,6 +196,16 @@ void CaptureD3D11(Slot& slot) {
     if (back && chain && back != chain && !told)
         told = true, Log("UI-free frame: D3D11 Unity's screen %p is not the swap chain's buffer %p (copying the former)",
                          static_cast<void*>(back), static_cast<void*>(chain));
+    if (back && chain) {
+        // Unity renders at the game's resolution and scales into a larger swap chain (a windowed / borderless game
+        // below the desktop resolution): no UI-free image of the swap chain's size exists, OptiScaler rejects ours.
+        D3D11_TEXTURE2D_DESC b, c;
+        back->GetDesc(&b), chain->GetDesc(&c);
+        if (b.Width != c.Width || b.Height != c.Height) {
+            back->Release(), chain->Release(), context->Release();
+            return Skip("the game's resolution differs from the window's (Unity scales the screen): set it to the window's resolution");
+        }
+    }
     if (!back) std::swap(back, chain);  // Unity's screen first
     if (chain) chain->Release();
     if (!back) back = D3D11Backbuffer(context);
