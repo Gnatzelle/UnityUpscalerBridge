@@ -38,8 +38,12 @@ using RenderImageFn = void (*)(void* self, void* source, void* destination, cons
 RenderImageFn g_origRenderImage;
 Managed g_uiBySrp;  // SupportedRenderingFeatures.IsUIOverlayRenderedBySRP(ref bool)
 
+// Logged when the reason changes, not each time it recurs after a good capture (a script-rendered camera can skip
+// every frame next to the main one that succeeds).
 void Skip(const char* why) {
-    if (g_problem.exchange(why) != why) Log("UI-free frame: %s", why);
+    static std::atomic<const char*> logged;
+    g_problem = why;
+    if (logged.exchange(why) != why) Log("UI-free frame: %s", why);
 }
 
 void Retire(IUnknown* texture, UINT64 after) {
@@ -86,6 +90,7 @@ ID3D11Texture2D* D3D11Backbuffer(ID3D11DeviceContext* context) {
 }
 
 void CaptureD3D12(Slot& slot) {
+    if (!g_d3d12) return Skip("waiting for the first D3D12 upscaler frame");
     ID3D12Resource* back = D3D12Backbuffer();
     if (!back) return Skip("no D3D12 swap chain buffer");
     D3D12_RESOURCE_DESC want = back->GetDesc();
@@ -93,7 +98,9 @@ void CaptureD3D12(Slot& slot) {
     auto own = static_cast<ID3D12Resource*>(slot.texture);
     D3D12_RESOURCE_DESC have = own ? own->GetDesc() : D3D12_RESOURCE_DESC{};
     if (!own || have.Width != want.Width || have.Height != want.Height || have.Format != want.Format) {
-        Retire(slot.texture, D3D12Submitted()), slot.texture = own = nullptr;
+        // This frame's upscaler call already handed it to OptiScaler, which reads it at the coming present (maybe
+        // on its own queue): kept until the GPU is two frames past this one.
+        Retire(slot.texture, D3D12NextFence() + 2), slot.texture = own = nullptr;
         D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
         ID3D12Device* device = nullptr;
         back->GetDevice(IID_PPV_ARGS(&device));

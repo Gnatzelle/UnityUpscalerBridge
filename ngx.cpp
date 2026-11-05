@@ -1021,6 +1021,7 @@ bool D3D12CopyToOwn(ID3D12Resource* own, ID3D12Resource* src) {
     return true;
 }
 UINT64 D3D12Submitted() { return g_d12.lastSubmit; }
+UINT64 D3D12NextFence() { return g_d3d12 ? g_d3d12->getNextFrameFenceValue() : 0; }
 UINT64 D3D12Completed() { return g_d3d12 ? g_d3d12->getFrameFence()->GetCompletedValue() : 0; }
 
 void IssueCopyEvent(void* cmd, void* dst, void* src) {

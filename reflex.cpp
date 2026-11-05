@@ -55,6 +55,8 @@ std::atomic<DWORD> g_mainThread;
 std::atomic<uint64_t> g_frame;     // Reflex frame id, strictly increasing
 std::atomic<IUnknown*> g_device;   // ID3D11Device / ID3D12Device, Unity's
 std::atomic<unsigned> g_steps;     // steps inserted (status)
+std::atomic<ULONGLONG> g_beat;     // last frame-start step: stale while our steps are out of the loop
+bool g_gaveUp;                     // main thread: install failed 10 times
 bool g_indirect;                   // updateFunction points at a function pointer (else at the code)
 const char* g_unavailable;         // why Reflex cannot run (string literal)
 constexpr size_t kObjectHeader = 0x10;
@@ -83,7 +85,9 @@ void SetMarker(int type, uint64_t frame) {
     p.version = NvVersion<MarkerParams>();
     p.frameId = frame;
     p.markerType = type;
-    g_nv.marker(d, &p);
+    int r = g_nv.marker(d, &p);
+    static std::atomic<bool> logged;  // main and render thread
+    if (r != 0 && !logged.exchange(true)) Log("Reflex: NvAPI_D3D_SetLatencyMarker(%d) failed 0x%X", type, r);
 }
 
 // Applied when the option changes: low latency on with it, off without; boost and frame cap stay off (the game's
@@ -119,12 +123,16 @@ void QueueMarker(int type) {
 
 // The steps (main thread, called by Unity's player loop). Nothing runs until the option is on and a D3D device is known.
 void StepFrameStart() {
+    g_beat = GetTickCount64();
     HudlessFrameStart();
     bool on = g_opt.reflex && !g_unavailable && Device();
     ApplySleepMode(on);
     if (!on) return;
     uint64_t frame = ++g_frame;
-    if (g_nv.sleep) g_nv.sleep(g_device);
+    if (int r = g_nv.sleep ? g_nv.sleep(g_device) : 0; r != 0) {
+        static bool logged;  // main thread
+        if (!logged && (logged = true)) Log("Reflex: NvAPI_D3D_Sleep failed 0x%X", r);
+    }
     SetMarker(kSimStart, frame);
 }
 void StepInput() {
@@ -175,7 +183,7 @@ bool InstallSteps() {
     if (!probed) {
         for (size_t i = 1; i < n && !probed; i++) {
             auto fn = reinterpret_cast<void*>(field(i, g_loop.updateFunction));
-            if (!fn || children(i)) continue;
+            if (!fn || children(i) || field(i, g_loop.updateDelegate)) continue;  // native leaves only (not UniTask's)
             if (Executable(fn)) probed = true, g_indirect = false;
             else if (Executable(*static_cast<void**>(fn))) probed = true, g_indirect = true;
         }
@@ -200,7 +208,8 @@ bool InstallSteps() {
         for (int s = 0; s < 5; s++)
             if (field(i, g_loop.updateFunction) == StepPointer(s)) return true;  // ours are already in this loop
     size_t first = 1;  // the first phase (TimeUpdate since 2020.2, Initialization before)
-    inserts[count++] = children(first) ? Insert{first + 1, first, kStepFrameStart} : Insert{first, 0, kStepFrameStart};
+    // Always inside the phase: a top-level leaf typed like a phase breaks code that looks phases up by type.
+    inserts[count++] = {first + 1, first, kStepFrameStart};
     size_t input = find("NewInputUpdate");
     if (input == n) input = find("UpdateInputManager");
     if (input < n) inserts[count++] = {input + 1, parent(input), kStepInput};
@@ -214,7 +223,7 @@ bool InstallSteps() {
     } else {
         inserts[count++] = {post + 1 + static_cast<size_t>(children(post)), post, kStepBeforePresent};
     }
-    std::sort(inserts, inserts + count, [](const Insert& a, const Insert& b) { return a.at < b.at; });
+    std::stable_sort(inserts, inserts + count, [](const Insert& a, const Insert& b) { return a.at < b.at; });
 
     auto grown = static_cast<uint8_t*>(il2cpp.arrayNew(g_loop.element, n + count));
     if (!grown) return Log("Reflex: cannot allocate the player loop"), false;
@@ -336,20 +345,29 @@ void QueueRenderEvent(void(__stdcall* callback)(int), int id) {
     if (g_loop.issue.found()) CallManaged<void>(g_loop.issue, reinterpret_cast<void*>(callback), id);
 }
 
+// Only once an option needs it: changing the player loop is the riskiest thing the bridge does, so games where
+// neither Reflex nor the UI-free frame is on never see it.
 void ReflexOnMainThread() {
-    if (!g_ready || g_installed || GetCurrentThreadId() != g_mainThread) return;
+    if (!g_ready || g_gaveUp || !(g_opt.reflex || g_opt.hudless) || GetCurrentThreadId() != g_mainThread) return;
+    ULONGLONG now = GetTickCount64();
+    // Installed, and the frame-start step still runs: nothing to do. Stale for 3 s: the game replaced the loop
+    // in a way the SetPlayerLoop hook missed (an inlined call), so put the steps back.
+    if (g_installed && now - g_beat < 3000) return;
     static ULONGLONG next;  // main thread; a failed attempt (loop not built yet) is retried every 2 s, 10 times
     static int attempts;
-    ULONGLONG now = GetTickCount64();
     if (now < next) return;
     next = now + 2000;
-    if (InstallSteps() || ++attempts >= 10) g_installed = true;
+    if (g_installed) Log("Reflex: frame-start step stopped running, checking the player loop");
+    if (InstallSteps()) g_installed = true, g_beat = now, attempts = 0;
+    else if (++attempts >= 10) g_gaveUp = true, Log("Reflex: gave up adding steps to the player loop (see above)");
 }
 
 const char* ReflexStatus(char* buf, size_t size) {
     if (g_unavailable) snprintf(buf, size, "Reflex: unavailable (%s)", g_unavailable);
     else if (!g_ready) snprintf(buf, size, "Reflex: not set up yet");
-    else if (!g_steps) snprintf(buf, size, "Reflex: waiting for the main thread");
+    else if (g_gaveUp) snprintf(buf, size, "Reflex: could not change the player loop (see log)");
+    else if (!g_steps && !(g_opt.reflex || g_opt.hudless)) snprintf(buf, size, "Reflex: off");
+    else if (!g_steps) snprintf(buf, size, "Reflex: waiting for the main thread (%lu)", g_mainThread.load());
     else if (!g_opt.reflex) snprintf(buf, size, "Reflex: off");
     else if (!g_device) snprintf(buf, size, "Reflex: on, needs D3D11 or D3D12");
     else snprintf(buf, size, "Reflex: on, frame %llu", static_cast<unsigned long long>(g_frame.load()));

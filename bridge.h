@@ -318,6 +318,7 @@ void JitterTransparents(void* camera);   // main thread: Camera.useJitteredProje
 void IssueCopyEvent(void* cmd, void* dst, void* src);
 bool D3D12CopyToOwn(ID3D12Resource* own, ID3D12Resource* src);  // render thread; own stays in COPY_SOURCE
 UINT64 D3D12Submitted();  // our last ExecuteCommandList's frame fence value
+UINT64 D3D12NextFence();  // the value the frame being recorded signals
 UINT64 D3D12Completed();  // D3D11 / D3D12 CopyResource on the render thread, in cmd's order
 int UnityRenderer();       // UnityGfxRenderer, -1 without Unity's plugin interfaces
 int MainThreadRenderer();  // main thread: UnityRenderer(), else SystemInfo.graphicsDeviceType
