@@ -312,7 +312,10 @@ static void LoadNvapi() {
 }
 
 void InstallReflex() {
-    const char* ns = FindClass("UnityEngine.LowLevel", "PlayerLoop") ? "UnityEngine.LowLevel" : "UnityEngine.Experimental.LowLevel";
+    // Told by the element type: IL2CPP strips the PlayerLoop class of a game that never calls it (LEGO, Unity 2021),
+    // leaving the engine bindings (icalls) and the struct they fill.
+    const char* ns = FindClass("UnityEngine.LowLevel", "PlayerLoopSystemInternal") || FindClass("UnityEngine.LowLevel", "PlayerLoop")
+                         ? "UnityEngine.LowLevel" : "UnityEngine.Experimental.LowLevel";
     char getName[96], setName[96];
     sprintf_s(getName, "%s.PlayerLoop::GetCurrentPlayerLoopInternal", ns);
     sprintf_s(setName, "%s.PlayerLoop::SetPlayerLoopInternal", ns);
@@ -328,9 +331,13 @@ void InstallReflex() {
     g_loop.updateFunction = FieldOffset(g_loop.element, "updateFunction", true, ok);
     g_loop.loopCondition = FieldOffset(g_loop.element, "loopConditionFunction", true, ok);
     g_loop.numSubSystems = FieldOffset(g_loop.element, "numSubSystems", true, ok);
-    if (!ok) return g_unavailable = "Unity's player loop API is missing", Log("frame loop: %s (no Reflex, no UI-free frame)", g_unavailable);
-    void* playerLoop = FindClass(ns, "PlayerLoop");
-    const MethodInfo* setLoop = il2cpp.methodFromName(playerLoop, "SetPlayerLoop", 1);
+    if (!ok)
+        return g_unavailable = "Unity's player loop API is missing",
+               Log("frame loop: %s (no Reflex, no UI-free frame): %s%s%s%s%s", g_unavailable, g_loop.get.found() ? "" : "GetCurrentPlayerLoopInternal ",
+                   g_loop.set.found() ? "" : "SetPlayerLoopInternal ", g_loop.issue.found() ? "" : "GL.IssuePluginEvent ",
+                   g_loop.size ? "" : "PlayerLoopSystemInternal ", il2cpp.arrayNew ? "" : "array_new ");
+    void* playerLoop = FindClass(ns, "PlayerLoop");  // stripped when the game never calls it: its SetPlayerLoop is then unused
+    const MethodInfo* setLoop = playerLoop ? il2cpp.methodFromName(playerLoop, "SetPlayerLoop", 1) : nullptr;
     bool watched = setLoop && !IsStub(setLoop) && Hook(setLoop, reinterpret_cast<void*>(&HookedSetPlayerLoop), &g_origSetLoop);
     g_mainThread = FirstThread();
     LoadNvapi();
