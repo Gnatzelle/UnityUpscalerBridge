@@ -188,7 +188,7 @@ void CaptureD3D12(Slot& slot) {
         if (FAILED(hr)) return back->Release(), Skip("cannot create the D3D12 texture");
         slot.texture = own;
         sprintf_s(g_lastDesc, "D3D12 %llux%u format %d", want.Width, want.Height, want.Format);
-        Log("UI-free frame: %s texture created", g_lastDesc);
+        Log("UI-free frame: %s texture %p created", g_lastDesc, static_cast<void*>(own));
     }
     bool copied = D3D12CopyToOwn(own, back);
     back->Release();
@@ -223,7 +223,7 @@ void CaptureD3D11(Slot& slot) {
             return back->Release(), context->Release(), Skip("cannot create the D3D11 texture");
         slot.texture = own;
         sprintf_s(g_lastDesc, "D3D11 %ux%u format %d", want.Width, want.Height, want.Format);
-        Log("UI-free frame: %s texture created", g_lastDesc);
+        Log("UI-free frame: %s texture %p created", g_lastDesc, static_cast<void*>(own));
     }
     context->CopyResource(own, back);
     back->Release();
