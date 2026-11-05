@@ -337,7 +337,8 @@ struct RenderBuffers {
 };
 const RenderBuffers* RenderBuffersOf(const void* ref);  // null unless `ref` is a render-buffer reference
 void* ResolveTexture(void* ref);
-void* ResolveRenderBuffer(void* proxy);  // render thread: Unity's resource behind its own render buffer (null if unknown)  // render thread: the GPU resource (null if a render buffer has none)
+void* ResolveRenderBuffer(void* proxy);
+bool D3D12CopyInUnityList(ID3D12Resource* own, ID3D12Resource* src);  // render thread, configured event only  // render thread: Unity's resource behind its own render buffer (null if unknown)  // render thread: the GPU resource (null if a render buffer has none)
 // A render-graph TextureHandle (by value in pass data) -> TextureRef, through TextureHandle -> RenderTexture.
 void* TextureHandleRef(const uint8_t* handle, const MethodInfo* toRenderTexture, int32_t handleSize);
 bool Dx11Desc(void* resource, D3D11_TEXTURE2D_DESC& desc);  // false (desc zeroed) unless a D3D11 2D texture

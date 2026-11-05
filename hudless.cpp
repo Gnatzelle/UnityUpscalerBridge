@@ -186,7 +186,10 @@ void CaptureD3D12(Slot& slot) {
         sprintf_s(g_lastDesc, "D3D12 %llux%u format %d", want.Width, want.Height, want.Format);
         Log("UI-free frame: %s texture %p created", g_lastDesc, static_cast<void*>(own));
     }
-    bool copied = D3D12CopyToOwn(own, back);
+    static bool told;  // render thread
+    bool inUnity = D3D12CopyInUnityList(own, back);
+    if (!told) told = true, Log("UI-free frame: D3D12 copy recorded %s", inUnity ? "into Unity's command list" : "in a list of ours (no recording state)");
+    bool copied = inUnity || D3D12CopyToOwn(own, back);
     back->Release();
     if (!copied) return Skip("no D3D12 command list free");
     slot.frame = g_renderFrame, g_captures++, g_problem = nullptr;

@@ -409,11 +409,19 @@ struct UnityD3D12EventConfig {
     UINT32 flags;             // FlushCommandBuffers 2 | SyncWorkerThreads 4 | ModifiesCommandBuffersState 8
     bool ensureActiveRenderTextureIsBound;
 };
+// IUnityGraphicsD3D12v6/v7::CommandRecordingState: the command list Unity is recording, inside a configured event.
+struct UnityD3D12RecordingState {
+    ID3D12GraphicsCommandList* commandList;
+};
+using RecordingStateFn = bool(__stdcall*)(UnityD3D12RecordingState* state);
+static RecordingStateFn g_recordingState;
+
 static void ConfigureNgxEvent(IUnityInterfaces* interfaces) {
     using ConfigureEventFn = void(__stdcall*)(int eventId, const UnityD3D12EventConfig* config);
     auto v7 = static_cast<void* const*>(interfaces->getInterfaceSplit(0x4624B0DA41B64AACull, 0x915AABCB9BC3F0D3ull));
     auto v6 = v7 ? nullptr : static_cast<void* const*>(interfaces->getInterfaceSplit(0xA396DCE58CAC4D78ull, 0xAFDD9B281F20B840ull));
     auto configure = reinterpret_cast<ConfigureEventFn>(v7 ? v7[11] : v6 ? v6[8] : nullptr);  // ConfigureEvent
+    g_recordingState = reinterpret_cast<RecordingStateFn>(v7 ? v7[12] : v6 ? v6[9] : nullptr);
     if (!configure) return Log("D3D12: no ConfigureEvent (IUnityGraphicsD3D12v6+), NGX may be out of order with graphics jobs");
     const UnityD3D12EventConfig config{1, 2 | 4 | 8, false};
     configure(kNgxEvent, &config);
@@ -1036,6 +1044,24 @@ bool D3D12CopyToOwn(ID3D12Resource* own, ID3D12Resource* src) {
     g_d12.done[slot] = g_d12.lastSubmit = g_d3d12->executeCommandList(list, 1, &state);
     return true;
 }
+// Render thread, inside the UI-free capture event: the copy recorded into Unity's own command list, in order with
+// everything Unity recorded before the event whatever its threading (a list of ours via ExecuteCommandList left the
+// copy ahead of the frame's final image every other frame: PEAK D3D12). src is the backbuffer, a render target
+// right after the pipeline's last pass; both go back to the states they came in.
+bool D3D12CopyInUnityList(ID3D12Resource* own, ID3D12Resource* src) {
+    UnityD3D12RecordingState state{};
+    if (!g_recordingState || !g_recordingState(&state) || !state.commandList) return false;
+    D3D12_RESOURCE_BARRIER b[2]{};
+    b[0].Type = b[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b[0].Transition = {own, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST};
+    b[1].Transition = {src, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE};
+    state.commandList->ResourceBarrier(2, b);
+    state.commandList->CopyResource(own, src);
+    for (auto& barrier : b) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    state.commandList->ResourceBarrier(2, b);
+    return true;
+}
+
 UINT64 D3D12Submitted() { return g_d12.lastSubmit; }
 UINT64 D3D12NextFence() { return g_d3d12 ? g_d3d12->getNextFrameFenceValue() : 0; }
 UINT64 D3D12Completed() { return g_d3d12 ? g_d3d12->getFrameFence()->GetCompletedValue() : 0; }
