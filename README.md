@@ -72,18 +72,21 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
 
-**Unreleased**
+**0.4.0**
 - OptiScaler plugin API: current master's layout (the menu tab needs an OptiScaler master build from 2026-11-03 on).
 - Menu: the URP render scale slider applies on release, not on every step of a drag.
 - Compatibility summary: one line in the log and the menu tab saying whether the game works and why.
-- Reflex (option `Reflex`, experimental): latency markers and sleep from Unity's player loop, D3D11 / D3D12.
+- Reflex (option `Reflex`, experimental): latency markers and sleep from Unity's player loop, D3D11 / D3D12 (PEAK D3D12
+  tested).
 - Force TAA for built-in pipeline games without a post-processing stack: TAA of the bridge's own on the main camera
   (D3D11 / D3D12 / Vulkan, untested).
 - UI-free frame (option `Hudless`, experimental): the frame before Unity's overlay UI, copied each frame and handed to
   OptiScaler's frame generation as `Opti.Hudless`, with its resource state in `Opti.Hudless.State` (HDRP / URP / PPv1,
-  D3D11 / D3D12; HF2 tested on both). While it is on, a pipeline that draws the overlay UI itself (HDRP, URP 14+)
+  D3D11 / D3D12; HF2 and PEAK tested on both; needs an OptiScaler build that reads `Opti.Hudless`). While it is on, a pipeline that draws the overlay UI itself (HDRP, URP 14+)
   leaves it to Unity, so the frame can be copied before it. Not with HDR output. Only Screen Space - Overlay canvases
-  are left out; UI drawn by a camera (Screen Space - Camera, world space) is part of the frame.
+  are left out; UI drawn by a camera (Screen Space - Camera, world space) is part of the frame. D3D12 records the copy
+  into Unity's own command list; D3D11 copies Unity's screen texture (under OptiScaler the swap chain's buffer is
+  another one).
 - HDRP: a failed upscaler start turns the bridge off for good (pausing left HDRP's DLSS state broken).
 - D3D12: an output that can't get a writable copy turns the bridge off instead of skipping every frame.
 - Vulkan: keeps Unity's previous-frame submission guarantee; correct sync on the output copy when a copy was skipped.

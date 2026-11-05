@@ -45,17 +45,6 @@ ForwardFn g_origRenderLoop, g_origBeginCamera;
 using RenderImageFn = void (*)(void* self, void* source, void* destination, const MethodInfo*);
 RenderImageFn g_origRenderImage;
 Managed g_uiBySrp;  // SupportedRenderingFeatures.IsUIOverlayRenderedBySRP(ref bool)
-// shortcut: diagnostic lines for the first frames with the option on (PEAK: HUD still in the capture), drop once settled
-std::atomic<int> g_diag{40};
-void Diag(const char* format, ...) {
-    if (g_diag.fetch_sub(1) <= 0) return;
-    char line[256];
-    va_list args;
-    va_start(args, format);
-    vsnprintf(line, sizeof line, format, args);
-    va_end(args);
-    Log("UI-free diag: %s", line);
-}
 
 struct {
     Managed active, hdr;  // SupportedRenderingFeatures.get_active, HDROutputSettings.GetActive(int display)
@@ -158,7 +147,6 @@ void CaptureD3D12(Slot& slot) {
     if (!g_d3d12) return Skip("waiting for the first D3D12 upscaler frame");
     ID3D12Resource* chain = D3D12Backbuffer();
     ID3D12Resource* back = UnityScreen<ID3D12Resource>();
-    Diag("render frame %u: Unity's screen %p, swap chain buffer %p", g_renderFrame.load(), back, chain);
     static int mismatches;  // render thread
     if (back && chain && back != chain && mismatches++ < 20)
         Log("UI-free frame: render frame %u: Unity's screen %p is not the swap chain's current buffer %p (copying the latter)",
@@ -205,7 +193,6 @@ void CaptureD3D11(Slot& slot) {
     device->GetImmediateContext(&context);
     ID3D11Texture2D* chain = D3D11SwapChainBuffer(reinterpret_cast<void* const*>(api));
     ID3D11Texture2D* back = UnityScreen<ID3D11Texture2D>();
-    Diag("render frame %u: Unity's screen %p, swap chain buffer %p", g_renderFrame.load(), back, chain);
     static bool told;  // render thread
     if (back && chain && back != chain && !told)
         told = true, Log("UI-free frame: D3D11 Unity's screen %p is not the swap chain's buffer %p (copying the former)",
@@ -237,7 +224,6 @@ void CaptureD3D11(Slot& slot) {
 void __stdcall OnCapture(int) {
     if (!g_opt.hudless || g_disabled) return;
     int renderer = UnityRenderer();
-    Diag("render frame %u: capturing", g_renderFrame.load());
     Slot& slot = g_slots[g_renderFrame % kSlots];
     if (renderer == kRendererD3D12) CaptureD3D12(slot);
     else if (renderer == kRendererD3D11) CaptureD3D11(slot);
@@ -260,11 +246,9 @@ void TakeOverlayUi() {
     auto* features = CallManaged<uint8_t*>(g_ui.active);
     if (!features) return;
     bool& renders = *reinterpret_cast<bool*>(features + g_ui.field);
-    bool before = renders;
     bool take = g_opt.hudless && !(g_ui.hdr.found() && CallManaged<bool>(g_ui.hdr, 0));
     if (take && renders) renders = false, g_ui.taken = features;
     else if (!take && g_ui.taken == features) renders = true, g_ui.taken = nullptr;
-    if (g_opt.hudless) Diag("frame %u camera start: pipeline draws overlay UI %d -> %d", g_mainFrame.load(), before, renders);
 }
 
 void HookedBeginCamera(void* a, void* b, void* c, void* d, void* e, void* f) {
@@ -277,7 +261,6 @@ struct {
     const MethodInfo *ctor, *execute;  // CommandBuffer(), ScriptableRenderContext.ExecuteCommandBuffer(CommandBuffer)
     void* cmd;                         // ours: one capture event, recorded once, executed before each Submit
     void (*orig)(void* self, const MethodInfo* method);
-    unsigned frame, count;             // main thread: Submits in the current frame (diagnostics)
     bool hooked;
 } g_submit;
 
@@ -299,9 +282,6 @@ void HookedSubmit(void* self, const MethodInfo* method) {
     if (g_opt.hudless && g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
     if (g_opt.hudless && !uiBySrp && FrameLoopReady() && EnsureCaptureBuffer()) {
         UpdateScreenBuffer();
-        unsigned frame = g_mainFrame;
-        g_submit.count = g_submit.frame == frame ? g_submit.count + 1 : 1, g_submit.frame = frame;
-        Diag("frame %u submit #%u: capture queued", frame, g_submit.count);
         reinterpret_cast<void (*)(void*, void*, const MethodInfo*)>(Code(g_submit.execute))(self, g_submit.cmd, g_submit.execute);
     }
     g_submit.orig(self, method);
@@ -312,7 +292,6 @@ void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     if (!g_opt.hudless) return;
     bool uiBySrp = false;
     if (g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
-    Diag("frame %u render loop done: pipeline draws overlay UI %d", g_mainFrame.load(), uiBySrp);
     if (uiBySrp) return Skip("the render pipeline draws the overlay UI itself (HDR output, or the UI could not be moved)");
     if (!g_submit.hooked) UpdateScreenBuffer(), QueueCapture();
 }
