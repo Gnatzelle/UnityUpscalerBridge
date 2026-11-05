@@ -47,6 +47,7 @@ bool LoadIl2cppExports(HMODULE ga) {
     IL2CPP(wbarrierSetField, "il2cpp_gc_wbarrier_set_field");
     IL2CPP(stringNew, "il2cpp_string_new");
     IL2CPP(classIsValueType, "il2cpp_class_is_valuetype");
+    IL2CPP(arrayNew, "il2cpp_array_new");
 #undef IL2CPP
     return il2cpp.threadAttach && il2cpp.threadDetach && il2cpp.domainGet &&
            il2cpp.domainGetAssemblies && il2cpp.assemblyGetImage && il2cpp.classFromName && il2cpp.methodFromName &&
@@ -81,6 +82,7 @@ static struct {
     const void* (*sigReturnType)(void*);
     void* (*compileMethod)(void*);
     void* (*stringNew)(void* domain, const char*);
+    void* (*arrayNew)(void* domain, void* elementClass, uintptr_t length);
     void* (*jitCodeStart)(void*);
 } mono;
 
@@ -207,6 +209,7 @@ bool LoadMonoExports(HMODULE m) {
     MONO(il2cpp, wbarrierSetField, "mono_gc_wbarrier_set_field");
     MONO(il2cpp, classIsValueType, "mono_class_is_valuetype");  // returns mono_bool: 0/1 in eax
     MONO(mono, stringNew, "mono_string_new");
+    MONO(mono, arrayNew, "mono_array_new");
     MONO(mono, assemblyForeach, "mono_assembly_foreach");
     MONO(mono, methodFromName, "mono_class_get_method_from_name");
     MONO(mono, classGetMethods, "mono_class_get_methods");
@@ -233,6 +236,8 @@ bool LoadMonoExports(HMODULE m) {
     il2cpp.methodGetReturnType = &MonoMethodGetReturnType;
     il2cpp.resolveIcall = nullptr;  // Mono keeps the C# wrappers, nothing is stripped
     if (mono.stringNew) il2cpp.stringNew = [](const char* text) { return mono.stringNew(il2cpp.domainGet(), text); };
+    if (mono.arrayNew)
+        il2cpp.arrayNew = [](void* klass, size_t n) { return mono.arrayNew(il2cpp.domainGet(), klass, n); };
     return g_mono = il2cpp.threadAttach && il2cpp.threadDetach && il2cpp.domainGet && il2cpp.assemblyGetImage &&
                     il2cpp.classFromName && il2cpp.fieldFromName && il2cpp.fieldOffset && il2cpp.fieldGetType &&
                     il2cpp.classFromType && il2cpp.classGetName && il2cpp.classGetNestedTypes && mono.assemblyForeach &&

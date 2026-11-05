@@ -58,8 +58,9 @@ static void LoadOwnIni() {
     PluginSection(section);
     ReadOptions(ini, section);
     Log("options from %ls (over OptiScaler's): BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, "
-        "JitterTransparents %d, UrpRenderScale %.2f", ini, g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(),
-        g_opt.fsr1Taau.load(), g_opt.forceTaa.load(), g_opt.jitterTransparents.load(), g_opt.urpRenderScale.load());
+        "JitterTransparents %d, UrpRenderScale %.2f, Reflex %d", ini, g_opt.taa.load(), g_opt.fsr2.load(),
+        g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load(), g_opt.jitterTransparents.load(),
+        g_opt.urpRenderScale.load(), g_opt.reflex.load());
 }
 
 void LoadOptions() {
@@ -89,6 +90,7 @@ static void ReadOptions(const wchar_t* ini, const wchar_t* section) {
     get(L"Fsr1ToTaau", g_opt.fsr1Taau);
     get(L"ForceTaa", g_opt.forceTaa);
     get(L"JitterTransparents", g_opt.jitterTransparents);
+    get(L"Reflex", g_opt.reflex);
     wchar_t scale[32];
     GetPrivateProfileStringW(section, L"UrpRenderScale", L"auto", scale, 32, ini);
     if (_wcsicmp(scale, L"auto") != 0 && scale[0]) g_opt.urpRenderScale = ClampRenderScale(static_cast<float>(_wtof(scale)));
@@ -304,6 +306,13 @@ static void DrawStatusTab(void*) {
            "Ticked: when the game uses HDRP's FSR 1 with TAA, TAA upscales to\n"
            "output size through OptiScaler and FSR 1 is skipped.\n"
            "Unticked: TAA at render size, then FSR 1.");
+    toggle("Reflex (D3D11 / D3D12, experimental)", g_opt.reflex, "Reflex", true,
+           "Ticked: Reflex latency markers and sleep from Unity's frame loop,\n"
+           "for the driver's Reflex or OptiScaler's low-latency options\n"
+           "(Anti-Lag 2, XeLL, LatencyFleX through fakenvapi).\n"
+           "Unticked: no markers, low latency mode off.");
+    ReflexStatus(line, sizeof line);
+    a.TextDisabled(line);
     a.TextDisabled("Use Save INI to keep these settings.");
 
     a.Section("Cameras");
@@ -340,6 +349,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
     g_opt.fsr1Taau = api->GetBool(plugin, "Fsr1ToTaau", false);
     g_opt.forceTaa = api->GetBool(plugin, "ForceTaa", g_opt.forceTaa);  // a per-game default may have set it
     g_opt.jitterTransparents = api->GetBool(plugin, "JitterTransparents", true);
+    g_opt.reflex = api->GetBool(plugin, "Reflex", false);
     g_opt.urpRenderScale = ClampRenderScale(api->GetFloat(plugin, "UrpRenderScale", 1.0f));
     for (auto [key, out] : {std::pair<const char*, char*>{"PpMotionVectors", g_opt.ppMotionVectors}, {"PpDepth", g_opt.ppDepth}}) {
         char v[64];

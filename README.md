@@ -47,6 +47,7 @@ their own defaults.
 | `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
 | `Fsr1ToTaau` | false | HDRP: replace FSR 1 with a temporal upscale (experimental) |
 | `PpMotionVectors`, `PpDepth` | `_CameraMotionVectorsTexture`, `_CameraDepthTexture` | PPv1/PPv2 global texture names |
+| `Reflex` | false | Reflex latency markers and sleep from Unity's frame loop (D3D11 / D3D12, experimental) |
 | `Logging` | true | Write `UnityUpscalerBridge.log` in the plugins folder |
 
 ## Safety
@@ -70,6 +71,8 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 **Unreleased**
 - OptiScaler plugin API: current master's layout (the menu tab needs an OptiScaler master build from 2026-11-03 on).
 - Menu: the URP render scale slider applies on release, not on every step of a drag.
+- Compatibility summary: one line in the log and the menu tab saying whether the game works and why.
+- Reflex (option `Reflex`, experimental): latency markers and sleep from Unity's player loop, D3D11 / D3D12.
 - HDRP: a failed upscaler start turns the bridge off for good (pausing left HDRP's DLSS state broken).
 - D3D12: an output that can't get a writable copy turns the bridge off instead of skipping every frame.
 - Vulkan: keeps Unity's previous-frame submission guarantee; correct sync on the output copy when a copy was skipped.

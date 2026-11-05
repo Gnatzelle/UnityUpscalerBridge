@@ -57,8 +57,11 @@ void Pause(const char* why, int result, unsigned ms) {
 using RuntimeInvokeFn = void* (*)(const MethodInfo*, void*, void**, void**);
 static RuntimeInvokeFn g_origRuntimeInvoke;
 static std::atomic<bool> g_runtimeReady{false};
+// It stays hooked: Unity calls it on the main thread every frame (MonoBehaviour messages), the one place a plugin
+// reaches the main thread without game-specific hooks (Reflex sets the player loop from there).
 static void* HookedRuntimeInvoke(const MethodInfo* method, void* obj, void** params, void** exc) {
-    g_runtimeReady = true;
+    if (!g_runtimeReady.load(std::memory_order_relaxed)) g_runtimeReady = true;
+    else ReflexOnMainThread();
     return g_origRuntimeInvoke(method, obj, params, exc);
 }
 
@@ -143,7 +146,6 @@ static DWORD Install() {
     if (s != MH_OK)
         return Log("cannot watch runtime_invoke (%s), not hooking", MH_StatusToString(s)), Stop("hooking failed (see log)");
     for (int i = 0; i < 2400 && !g_runtimeReady; i++) Sleep(50);
-    MH_DisableHook(invoke);  // only needed once
     if (!g_runtimeReady)
         return Log("runtime never started invoking managed code, not hooking"), Stop("the game's scripts never started");
     LoadOptions();  // OptiScaler builds that never call PatchResult
@@ -162,6 +164,7 @@ static DWORD Install() {
         return Log("Unity plugin-event / native-texture API unavailable, not hooking"),
                Stop("Unity's plugin-event / native-texture API is missing");
     }
+    InstallReflex();
     for (int i = 0; i < 6000 && !(hdrpTried && (slot || tndOff)); i++, Sleep(100)) {
         // Mono loads assemblies as they are first used: wait (up to ~30 s) for a render pipeline to show up.
         if (!hdrpTried && (!g_mono || i >= 300 || FindClass("UnityEngine.Rendering.HighDefinition", "HDRenderPipeline") ||

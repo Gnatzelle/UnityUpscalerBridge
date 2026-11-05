@@ -200,6 +200,7 @@ struct Options {
     std::atomic<bool> jitterTransparents{true};  // PPv1/PPv2: transparents drawn jittered too, so NGX resolves them
     std::atomic<float> urpRenderScale{1.0f};      // URP TAA games: below 1, render smaller and NGX upscales (TAAU)
     std::atomic<bool> log{true};        // UnityUpscalerBridge.log and its copy in OptiScaler's log
+    std::atomic<bool> reflex{false};    // Reflex markers + sleep from Unity's player loop (D3D11 / D3D12)
     // PPv1/PPv2: global names of the camera motion vectors and depth (PpMotionVectors, PpDepth)
     char ppMotionVectors[64] = "_CameraMotionVectorsTexture", ppDepth[64] = "_CameraDepthTexture";
 };
@@ -243,7 +244,9 @@ struct RuntimeApi {
     void (*wbarrierSetField)(void* obj, void** field, void* value);  // optional: store a reference into a managed object
     void* (*stringNew)(const char*);                                  // optional: managed string (Shader.PropertyToID)
     bool (*classIsValueType)(void*);                                  // optional
+    void* (*arrayNew)(void* elementClass, size_t length);              // optional: managed array (Reflex player loop)
 };
+constexpr size_t kArrayLength = 0x18, kArrayData = 0x20;  // Il2CppArray / MonoArray (64-bit): max_length, elements
 extern RuntimeApi il2cpp;
 extern bool g_mono;  // Mono runtime (else IL2CPP)
 
@@ -269,6 +272,11 @@ struct Found {
 };
 extern Found g_found;
 const char* CompatSummary(char* buf, size_t size);  // one line: compatible or not, and why
+
+// reflex.cpp: NVIDIA Reflex markers and sleep (nvapi64.dll: the driver, or OptiScaler's low-latency layer).
+void InstallReflex();            // install thread, attached: resolves the player loop API and nvapi
+void ReflexOnMainThread();       // from runtime_invoke: puts the steps into the player loop once
+const char* ReflexStatus(char* buf, size_t size);
 void LogCompatSummary();                            // logs it when it changed
 extern const char* g_disabledWhy;  // string literal
 extern int g_disabledResult;
