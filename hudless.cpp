@@ -47,7 +47,6 @@ RenderImageFn g_origRenderImage;
 Managed g_uiBySrp;  // SupportedRenderingFeatures.IsUIOverlayRenderedBySRP(ref bool)
 // shortcut: diagnostic lines for the first frames with the option on (PEAK: HUD still in the capture), drop once settled
 std::atomic<int> g_diag{40};
-Managed g_objectName;  // Object.GetName(Object)
 void Diag(const char* format, ...) {
     if (g_diag.fetch_sub(1) <= 0) return;
     char line[256];
@@ -56,14 +55,6 @@ void Diag(const char* format, ...) {
     vsnprintf(line, sizeof line, format, args);
     va_end(args);
     Log("UI-free diag: %s", line);
-}
-const char* ObjectName(void* object, char* buf, size_t size) {
-    auto* str = object && g_objectName.found() ? CallManaged<uint8_t*>(g_objectName, object) : nullptr;
-    int length = str ? *reinterpret_cast<int*>(str + 0x10) : 0;
-    size_t n = 0;
-    for (int i = 0; i < length && n + 1 < size; i++) buf[n++] = static_cast<char>(reinterpret_cast<wchar_t*>(str + 0x14)[i]);
-    buf[n] = 0;
-    return buf;
 }
 
 struct {
@@ -261,7 +252,7 @@ void QueueCapture() {
 
 // Main thread, once the pipeline has claimed the UI for this frame: it reads the flag per camera, Unity's own UI
 // drawing after the loop.
-void TakeOverlayUi(void* camera) {
+void TakeOverlayUi() {
     if (!g_ui.field || !g_ui.active.found()) return;
     auto* features = CallManaged<uint8_t*>(g_ui.active);
     if (!features) return;
@@ -270,13 +261,12 @@ void TakeOverlayUi(void* camera) {
     bool take = g_opt.hudless && !(g_ui.hdr.found() && CallManaged<bool>(g_ui.hdr, 0));
     if (take && renders) renders = false, g_ui.taken = features;
     else if (!take && g_ui.taken == features) renders = true, g_ui.taken = nullptr;
-    char name[64];
-    if (g_opt.hudless) Diag("frame %u camera '%s': pipeline draws overlay UI %d -> %d", g_mainFrame.load(), ObjectName(camera, name, sizeof name), before, renders);
+    if (g_opt.hudless) Diag("frame %u camera start: pipeline draws overlay UI %d -> %d", g_mainFrame.load(), before, renders);
 }
 
 void HookedBeginCamera(void* a, void* b, void* c, void* d, void* e, void* f) {
     g_origBeginCamera(a, b, c, d, e, f);
-    TakeOverlayUi(b);  // (context, camera)
+    TakeOverlayUi();
 }
 
 struct {
@@ -349,7 +339,6 @@ void InstallHudless() {
     bool displayOk = true;
     g_screen.nativeDisplay = FieldOffset(FindClass("UnityEngine", "Display"), "nativeDisplay", false, displayOk);
     if (!displayOk) g_screen.main = {};
-    g_objectName = FindManaged("UnityEngine", "Object", "GetName", 1, "UnityEngine.Object::GetName");
     g_ui.active = FindManaged("UnityEngine.Rendering", "SupportedRenderingFeatures", "get_active", 0, nullptr);
     g_ui.hdr = FindManaged("UnityEngine", "HDROutputSettings", "GetActive", 1, "UnityEngine.HDROutputSettings::GetActive");
     bool fieldOk = true;
