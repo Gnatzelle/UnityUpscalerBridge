@@ -363,6 +363,7 @@ void* FieldClass(void* klass, const char* name);
 void* ObjectClass(void* object);  // a managed object's class
 bool IsStub(const MethodInfo* m);
 bool Hook(const MethodInfo* m, void* detour, void* original);
+bool PreHook(const MethodInfo* m, void (*pre)(void*, void*, void*, void*), void** original);  // runs pre, then the method; no frame of ours left
 bool LoadIl2cppExports(HMODULE ga);
 bool LoadMonoExports(HMODULE m);
 void MonoHooksQueued();

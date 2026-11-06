@@ -297,6 +297,34 @@ bool IsStub(const MethodInfo* m) {
     return c[0] == 0xC3 || c[0] == 0xC2 || (c[2] == 0xC3 && (c[0] == 0xB0 || (c[0] >= 0x30 && c[0] <= 0x33)));
 }
 
+// A detour that runs `pre` with the first four arguments, then jumps into the original: no frame of ours stays on the
+// stack while the method runs. A managed exception from game code inside (Mono) then unwinds as without us; through a
+// native frame Mono lands it on the wrong handler (Touhou D3D12: an exception in URP's BeginContextRendering left
+// Unity's camera state pointing at a dead stack frame, which crashed later). x64; integer arguments only (xmm0-3 are
+// not saved), r10/r11 (Mono's hidden arguments) kept.
+bool PreHook(const MethodInfo* m, void (*pre)(void*, void*, void*, void*), void** original) {
+    static uint8_t* page;
+    static size_t used;
+    constexpr size_t kStub = 64;
+    if (!page) page = static_cast<uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!page || used + kStub > 4096) return false;
+    uint8_t* stub = page + used;
+    used += kStub;
+    uint8_t* p = stub;
+    auto put = [&](std::initializer_list<uint8_t> bytes) { for (uint8_t b : bytes) *p++ = b; };
+    auto imm = [&](const void* v) { memcpy(p, &v, 8), p += 8; };
+    put({0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53});  // push rcx, rdx, r8, r9, r10, r11
+    put({0x48, 0x83, 0xEC, 0x28});                                      // sub rsp, 28h (shadow space; rsp 16-aligned)
+    put({0x48, 0xB8}), imm(reinterpret_cast<void*>(pre));               // mov rax, pre
+    put({0xFF, 0xD0});                                                  // call rax
+    put({0x48, 0x83, 0xC4, 0x28});                                      // add rsp, 28h
+    put({0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59});  // pop r11, r10, r9, r8, rdx, rcx
+    put({0x48, 0xB8}), imm(original);                                   // mov rax, &original
+    put({0xFF, 0x20});                                                  // jmp [rax]
+    FlushInstructionCache(GetCurrentProcess(), stub, kStub);
+    return Hook(m, stub, original);
+}
+
 bool Hook(const MethodInfo* m, void* detour, void* original) {
     if (g_mono) return MonoQueueHook(m, detour, original);
     MH_STATUS s = MH_CreateHook(m->methodPointer, detour, static_cast<void**>(original));

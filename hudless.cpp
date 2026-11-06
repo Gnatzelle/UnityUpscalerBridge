@@ -311,10 +311,9 @@ void TakeOverlayUi() {
     else if (!take && g_ui.taken == features) renders = true, g_ui.taken = nullptr;
 }
 
-void HookedBeginCamera(void* a, void* b, void* c, void* d, void* e, void* f) {
-    g_origBeginCamera(a, b, c, d, e, f);
-    TakeOverlayUi();
-}
+// Before the game's beginCameraRendering callbacks, after URP's per-frame reset (AdjustUIOverlayOwnership, which runs
+// before the cameras). A pre-hook: managed exceptions from those callbacks must not cross a frame of ours (see PreHook).
+void PreBeginCamera(void*, void*, void*, void*) { TakeOverlayUi(); }
 
 struct {
     void* cbClass;
@@ -349,14 +348,27 @@ void HookedSubmit(void* self, const MethodInfo* method) {
 
 std::atomic<bool> g_srpSeen;  // a render pipeline ran a loop: no built-in camera capture
 
+bool UiBySrp() {
+    bool uiBySrp = false;
+    if (g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
+    if (uiBySrp) Skip("the render pipeline draws the overlay UI itself (HDR output, or the UI could not be moved)");
+    return uiBySrp;
+}
+
+// With the Submit hook (Mono always): only marks the frame as a render pipeline's, before the loop (a pre-hook, the
+// loop runs game callbacks). The flag it checks is the one the last frame left, as after the loop.
+void PreRenderLoop(void*, void*, void*, void*) {
+    g_srpSeen = true;
+    if (g_opt.hudless) UiBySrp();
+}
+
+// Without it (IL2CPP inlined Submit): the capture right after the loop. IL2CPP exceptions are C++ ones, which unwind
+// through this frame normally.
 void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     g_origRenderLoop(a, b, c, d, e, f);
     g_srpSeen = true;
     if (!g_opt.hudless) return;
-    bool uiBySrp = false;
-    if (g_uiBySrp.found()) CallManaged<void>(g_uiBySrp, &uiBySrp);
-    if (uiBySrp) return Skip("the render pipeline draws the overlay UI itself (HDR output, or the UI could not be moved)");
-    if (!g_submit.hooked) UpdateScreenBuffer(), QueueCapture();
+    if (!UiBySrp()) UpdateScreenBuffer(), QueueCapture();
 }
 
 // Built-in pipeline: the capture buffer goes on a camera once (Unity keeps it with the camera):
@@ -460,9 +472,11 @@ void InstallHudless() {
     bool fieldOk = true;
     size_t field = FieldOffset(FindClass("UnityEngine.Rendering", "SupportedRenderingFeatures"), "<rendersUIOverlay>k__BackingField", false, fieldOk);
     g_ui.field = fieldOk ? field : 0;  // 0: an object header, never the field
-    bool srp = loop && !IsStub(loop) && Hook(loop, reinterpret_cast<void*>(&HookedRenderLoop), &g_origRenderLoop);
+    bool srp = loop && !IsStub(loop) &&
+               (g_submit.hooked ? PreHook(loop, &PreRenderLoop, reinterpret_cast<void**>(&g_origRenderLoop))
+                                : Hook(loop, reinterpret_cast<void*>(&HookedRenderLoop), &g_origRenderLoop));
     const MethodInfo* begin = manager ? il2cpp.methodFromName(manager, "BeginCameraRendering", 2) : nullptr;
-    bool takeUi = srp && begin && !IsStub(begin) && Hook(begin, reinterpret_cast<void*>(&HookedBeginCamera), &g_origBeginCamera);
+    bool takeUi = srp && begin && !IsStub(begin) && PreHook(begin, &PreBeginCamera, reinterpret_cast<void**>(&g_origBeginCamera));
     void* cameraClass = FindClass("UnityEngine", "Camera");
     g_builtin.main = FindManaged("UnityEngine", "Camera", "get_main", 0, "UnityEngine.Camera::get_main");
     g_builtin.target = FindManaged("UnityEngine", "Camera", "get_targetTexture", 0, nullptr);
