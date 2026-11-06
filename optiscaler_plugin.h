@@ -29,7 +29,7 @@
  * Settings:
  *   Stored in OptiScaler.ini, in the [Plugin.<name>] section. <name> is the plugin file name without the
  *   extension and without a "-loadlate" suffix, or the folder name for a custom dll. A missing key or the value "auto"
- * returns the default. Set* only changes the value in memory, SaveSettings (or Save INI in the menu) writes the file.
+ * returns the default. Set* only changes the value in memory, SaveSettings (or Save Settings in the menu) writes the file.
  */
 
 #ifndef OPTISCALER_PLUGIN_H

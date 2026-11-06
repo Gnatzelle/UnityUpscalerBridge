@@ -328,7 +328,7 @@ static void DrawStatusTab(void*) {
            "Unticked: no copy.");
     HudlessStatus(line, sizeof line);
     a.TextDisabled(line);
-    a.TextDisabled("Use Save INI to keep the settings above.");
+    a.TextDisabled("Use Save Settings to keep the settings above.");
 
     a.Section("Cameras");
     static const char* kQuality[] = {"Performance", "Balanced", "Quality", "Ultra Performance", "DLAA"};
