@@ -72,6 +72,19 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
 
+**0.4.1**
+- Hudless, built-in pipeline: a camera is found without `Camera.main` (the last screen camera that is not UI-only);
+  with a UI-only camera after it, the copy is taken at that camera's start from its target (HDR cameras reach the
+  screen only after the last camera). A copy that is upside down (from a render texture) is flagged in
+  `Opti.Hudless.Flip`. The Long Dark tested; needs an OptiScaler build that reads it.
+- Hudless: the render-loop and camera hooks run before the game's callbacks and leave no frame of ours on the stack
+  (Mono: a game exception inside them crashed Unity later; Touhou Dystopian on D3D12).
+- Hudless, D3D12: the copy's event set up for Unity's command-list recording (LEGO Builder's Journey, Unity 2021,
+  removed the device). The log says why captures stop.
+- Frame loop found when IL2CPP stripped the `PlayerLoop` class (LEGO Builder's Journey: Reflex and Hudless).
+- URP Force TAA stays off when the build lacks URP's camera motion-vector shader (Viewfinder froze).
+- Menu: Reflex and Hudless in their own section; the option is called Hudless.
+
 **0.4.0**
 - OptiScaler plugin API: current master's layout (the menu tab needs an OptiScaler master build from 2026-11-03 on).
 - Menu: the URP render scale slider applies on release, not on every step of a drag.
