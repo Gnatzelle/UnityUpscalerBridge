@@ -288,7 +288,7 @@ void QueueRenderEvent(void(__stdcall* callback)(int), int id);  // main thread: 
 // copied each frame into a texture of ours, handed to OptiScaler's frame generation as NGX parameter "Opti.Hudless".
 void InstallHudless();           // install thread, attached
 void HudlessFrameStart();        // main thread, first step of the frame
-void* HudlessForEvaluate();      // render thread: this frame's texture (D3D11/D3D12 resource), or null
+void* HudlessForEvaluate(bool* flipped);  // render thread: this frame's texture (D3D11/D3D12 resource), or null; flipped: upside down
 const char* HudlessStatus(char* buf, size_t size);
 void LogCompatSummary();                            // logs it when it changed
 extern const char* g_disabledWhy;  // string literal

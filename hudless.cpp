@@ -28,6 +28,7 @@ constexpr int kSlots = 3;
 struct Slot {
     IUnknown* texture;  // ID3D11Texture2D / ID3D12Resource, ours
     unsigned frame;     // render frame of its last capture
+    bool flipped;       // upside down: copied from a render texture (D3D: Unity renders into those flipped)
 };
 Slot g_slots[kSlots];  // render thread
 struct Retired {
@@ -51,12 +52,14 @@ struct {
     void* taken;          // main thread: the features object we switched off (restored with the option)
 } g_ui;
 
-// Logged when the reason changes, not each time it recurs after a good capture (a script-rendered camera can skip
-// every frame next to the main one that succeeds).
 void Skip(const char* why) {
-    static std::atomic<const char*> logged;
+    static std::atomic<const char*> logged[16];  // each reason once: two reasons can alternate every frame
     g_problem = why;
-    if (logged.exchange(why) != why) Log("Hudless: %s", why);
+    for (auto& l : logged) {
+        const char* seen = l.load();
+        if (seen == why) return;
+        if (!seen && l.compare_exchange_strong(seen, why)) return Log("Hudless: %s", why);
+    }
 }
 
 void Retire(IUnknown* texture, UINT64 after) {
@@ -179,8 +182,10 @@ void CaptureD3D12(Slot& slot) {
     bool copied = inUnity || D3D12CopyToOwn(own, back);
     back->Release();
     if (!copied) return Skip("no D3D12 command list free");
-    slot.frame = g_renderFrame, g_captures++, g_problem = nullptr;
+    slot.frame = g_renderFrame, slot.flipped = false, g_captures++, g_problem = nullptr;
 }
+
+std::atomic<bool> g_fromBoundTarget;  // built-in: capturing at a UI camera's start
 
 void CaptureD3D11(Slot& slot) {
     IUnityInterfaces* in = g_unityInterfaces;
@@ -206,6 +211,25 @@ void CaptureD3D11(Slot& slot) {
             return Skip("the game's resolution differs from the window's (Unity scales the screen): set it to the window's resolution");
         }
     }
+    bool flipped = false;
+    if (g_fromBoundTarget && back) {
+        // Built-in HDR cameras share one intermediate texture, blitted to the screen only after the last camera: at
+        // the UI camera's start the screen still holds the previous frame (UI included), the image is in its target.
+        ID3D11RenderTargetView* rtv = nullptr;
+        context->OMGetRenderTargets(1, &rtv, nullptr);
+        ID3D11Resource* res = nullptr;
+        if (rtv) rtv->GetResource(&res), rtv->Release();
+        ID3D11Texture2D* bound = nullptr;
+        if (res) res->QueryInterface(IID_PPV_ARGS(&bound)), res->Release();
+        D3D11_TEXTURE2D_DESC d{}, s{};
+        if (bound) bound->GetDesc(&d), back->GetDesc(&s);
+        if (bound && bound != back && d.Width == s.Width && d.Height == s.Height && d.SampleDesc.Count == 1) {
+            static bool said;  // render thread
+            if (!said) said = true, Log("Hudless: copying the UI camera's target (format %d), the screen gets this frame only after it", d.Format);
+            back->Release(), back = bound, bound = nullptr, flipped = true;
+        }
+        if (bound) bound->Release();
+    }
     if (!back) std::swap(back, chain);  // Unity's screen first
     if (chain) chain->Release();
     if (!back) back = D3D11Backbuffer(context);
@@ -213,6 +237,15 @@ void CaptureD3D11(Slot& slot) {
     D3D11_TEXTURE2D_DESC want;
     back->GetDesc(&want);
     want.BindFlags = D3D11_BIND_SHADER_RESOURCE, want.MiscFlags = 0, want.Usage = D3D11_USAGE_DEFAULT, want.CPUAccessFlags = 0;
+    // A typeless source (a camera's HDR target) gets its typed twin, so OptiScaler can view ours; CopyResource allows it.
+    switch (want.Format) {
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS: want.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; break;
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS: want.Format = DXGI_FORMAT_R8G8B8A8_UNORM; break;
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS: want.Format = DXGI_FORMAT_B8G8R8A8_UNORM; break;
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS: want.Format = DXGI_FORMAT_R10G10B10A2_UNORM; break;
+        case DXGI_FORMAT_R32G32B32A32_TYPELESS: want.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; break;
+        default: break;
+    }
     auto own = static_cast<ID3D11Texture2D*>(slot.texture);
     D3D11_TEXTURE2D_DESC have{};
     if (own) own->GetDesc(&have);
@@ -227,7 +260,7 @@ void CaptureD3D11(Slot& slot) {
     context->CopyResource(own, back);
     back->Release();
     context->Release();
-    slot.frame = g_renderFrame, g_captures++, g_problem = nullptr;
+    slot.frame = g_renderFrame, slot.flipped = flipped, g_captures++, g_problem = nullptr;
 }
 
 void __stdcall OnCapture(int) {
@@ -241,7 +274,25 @@ void __stdcall OnCapture(int) {
 
 void __stdcall OnCaptureInList(int id, void*) { OnCapture(id); }
 
-void __stdcall OnFrameStart(int frame) { g_renderFrame = static_cast<unsigned>(frame); }
+// Unity's screen (a render buffer) resolves only once one RenderTexture has calibrated the lookup (ngx.cpp
+// FindSurface); built-in paths without one (The Long Dark's PPv2) never do it, so Hudless does, with its own texture.
+std::atomic<void*> g_calibrationRef;  // a TextureRef, main thread -> render thread
+
+void CalibrateScreenLookup() {  // main thread
+    static bool done;
+    if (done) return;
+    done = true;
+    void* rt = nullptr;
+    if (Managed m = FindManaged("UnityEngine", "RenderTexture", "GetTemporary", 2, nullptr); m.found()) rt = CallManaged<void*>(m, 16, 16);
+    else if (Managed m3 = FindManaged("UnityEngine", "RenderTexture", "GetTemporary", 3, nullptr); m3.found()) rt = CallManaged<void*>(m3, 16, 16, 0);
+    if (!rt) return Log("Hudless: no RenderTexture.GetTemporary to set up the screen lookup");
+    g_calibrationRef = TextureRef(rt);  // shortcut: the 16x16 temporary texture is never released (one, for the session)
+}
+
+void __stdcall OnFrameStart(int frame) {
+    g_renderFrame = static_cast<unsigned>(frame);
+    if (void* ref = g_calibrationRef.exchange(nullptr)) ResolveTexture(ref);
+}
 
 void QueueCapture() {
     if (!g_opt.hudless || !FrameLoopReady()) return;
@@ -308,26 +359,81 @@ void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     if (!g_submit.hooked) UpdateScreenBuffer(), QueueCapture();
 }
 
-// Built-in pipeline: Camera.main gets the capture buffer at AfterEverything once (Unity keeps it with the camera).
-// shortcut: a camera that stops being Camera.main keeps its buffer; its captures come earlier in the frame and the
-// main camera's later one wins, unless it renders after the main camera.
+// Built-in pipeline: the capture buffer goes on a camera once (Unity keeps it with the camera):
+//   the scene camera: Camera.main, or without it the screen camera drawn last that is not UI-only (The Long Dark
+//   in-game: CameraGlobalRT draws its padded texture to the screen, an NGUI camera on the UI layer draws on top);
+//   when a UI-only screen camera draws after the scene camera, the start of that camera (The Long Dark: the scene
+//   camera reaches the screen only after its AfterEverything, which still holds the last frame, UI included);
+//   otherwise the end of the scene camera, after its image effects.
+// shortcut: a camera that loses the role keeps its buffer; its capture comes earlier in the frame and the chosen
+// one's later capture wins, unless it renders after it.
 struct {
-    Managed main, target;      // Camera.get_main, Camera.get_targetTexture
-    const MethodInfo* add;     // Camera.AddCommandBuffer(CameraEvent, CommandBuffer)
-    void* camera;              // main thread: the camera that has it (identity only; IL2CPP and Unity's Mono don't move objects)
+    Managed main, target, all, depth, mask, name;  // Camera.get_main / targetTexture / allCameras / depth / cullingMask, Object.get_name
+    const MethodInfo* add;  // Camera.AddCommandBuffer(CameraEvent, CommandBuffer)
+    void* scene;            // main thread: the scene camera last seen (identity only; IL2CPP and Unity's Mono don't move objects)
+    struct Given { void* camera; int event; } given[16], chosen;  // main thread: buffers added, so none twice
     bool usable;
 } g_builtin;
-constexpr int kAfterEverything = 20;  // CameraEvent.AfterEverything
+constexpr int kBeforeForwardOpaque = 10, kAfterEverything = 20;  // CameraEvent
+constexpr int kUiLayer = 1 << 5;                                  // Unity's built-in "UI" layer
 
-void AttachToMainCamera() {
-    void* camera = CallManaged<void*>(g_builtin.main);
-    if (!camera) return Skip("no main camera (Camera.main is null)");
-    if (CallManaged<void*>(g_builtin.target, camera)) return Skip("the main camera renders into a texture, not the screen");
-    if (camera == g_builtin.camera) return;
+const char* CameraName(void* camera, char (&text)[64]) {
+    strcpy_s(text, "?");
+    if (auto* s = CallManaged<uint8_t*>(g_builtin.name, camera)) {  // managed string: length +0x10, UTF-16 +0x14
+        int len = (std::min)(*reinterpret_cast<int*>(s + 0x10), 63);
+        for (int k = 0; k < len; ++k) text[k] = static_cast<char>(reinterpret_cast<wchar_t*>(s + 0x14)[k]);
+        text[len] = 0;
+    }
+    return text;
+}
+
+void AttachCapture() {
+    void* main = CallManaged<void*>(g_builtin.main);
+    if (main && CallManaged<void*>(g_builtin.target, main)) return Skip("the main camera renders into a texture, not the screen");
+    static unsigned frames;
+    if (frames++ % 60 && g_builtin.chosen.camera && main == g_builtin.scene) return;  // allCameras allocates: not every frame
+    void* scene = main;
+    float sceneDepth = main && g_builtin.depth.found() ? CallManaged<float>(g_builtin.depth, main) : 0.0f;
+    struct { void* camera; float depth; } ui[16];
+    int uis = 0;
+    if (auto* array = CallManaged<uint8_t*>(g_builtin.all)) {      // enabled cameras
+        size_t count = *reinterpret_cast<size_t*>(array + 0x18);  // managed array: length +0x18, elements +0x20
+        for (size_t i = 0; i < count; ++i) {
+            void* c = reinterpret_cast<void**>(array + 0x20)[i];
+            if (!c || CallManaged<void*>(g_builtin.target, c)) continue;
+            float depth = CallManaged<float>(g_builtin.depth, c);
+            if (CallManaged<int>(g_builtin.mask, c) == kUiLayer) {
+                if (uis < 16) ui[uis++] = {c, depth};
+            } else if (!main && (!scene || depth > sceneDepth)) {
+                scene = c, sceneDepth = depth;
+            }
+        }
+    }
+    g_builtin.scene = main;
+    if (!scene) return Skip("no main camera, and no other camera draws to the screen");
+    decltype(g_builtin.chosen) pick{scene, kAfterEverything};
+    float uiDepth = 0.0f;
+    for (int i = 0; i < uis; ++i)
+        if (ui[i].depth > sceneDepth && (pick.event != kBeforeForwardOpaque || ui[i].depth < uiDepth))
+            pick = {ui[i].camera, kBeforeForwardOpaque}, uiDepth = ui[i].depth;
+    if (pick.camera == g_builtin.chosen.camera && pick.event == g_builtin.chosen.event) return;
+    g_builtin.chosen = pick;
+    g_fromBoundTarget = pick.event == kBeforeForwardOpaque;
+    static Managed space = FindManaged("UnityEngine", "QualitySettings", "get_activeColorSpace", 0, "UnityEngine.QualitySettings::get_activeColorSpace");
+    Log("Hudless: color space %s", !space.found() ? "?" : CallManaged<int>(space) == 1 ? "linear" : "gamma");
+    char name[64], sceneName[64];
+    if (pick.event == kBeforeForwardOpaque)
+        Log("Hudless: capture at the start of UI camera %s, after scene camera %s%s", CameraName(pick.camera, name),
+            CameraName(scene, sceneName), main ? "" : " (no Camera.main)");
+    else
+        Log("Hudless: capture after camera %s's image effects (%s)", CameraName(scene, name),
+            main ? "the main camera" : "no Camera.main: the last screen camera that is not UI-only");
+    for (auto& g : g_builtin.given)
+        if (g.camera == pick.camera && g.event == pick.event) return;
     if (!EnsureCaptureBuffer()) return Skip("cannot make the capture command buffer");
-    reinterpret_cast<void (*)(void*, int, void*, const MethodInfo*)>(Code(g_builtin.add))(camera, kAfterEverything, g_submit.cmd, g_builtin.add);
-    g_builtin.camera = camera;
-    Log("Hudless: capture attached to the main camera (after its image effects)");
+    reinterpret_cast<void (*)(void*, int, void*, const MethodInfo*)>(Code(g_builtin.add))(pick.camera, pick.event, g_submit.cmd, g_builtin.add);
+    for (auto& g : g_builtin.given)
+        if (!g.camera) return void(g = pick);
 }
 
 }  // namespace
@@ -360,6 +466,10 @@ void InstallHudless() {
     void* cameraClass = FindClass("UnityEngine", "Camera");
     g_builtin.main = FindManaged("UnityEngine", "Camera", "get_main", 0, "UnityEngine.Camera::get_main");
     g_builtin.target = FindManaged("UnityEngine", "Camera", "get_targetTexture", 0, nullptr);
+    g_builtin.all = FindManaged("UnityEngine", "Camera", "get_allCameras", 0, nullptr);
+    g_builtin.depth = FindManaged("UnityEngine", "Camera", "get_depth", 0, nullptr);
+    g_builtin.mask = FindManaged("UnityEngine", "Camera", "get_cullingMask", 0, nullptr);
+    g_builtin.name = FindManaged("UnityEngine", "Object", "get_name", 0, nullptr);
     g_builtin.add = cameraClass ? il2cpp.methodFromName(cameraClass, "AddCommandBuffer", 2) : nullptr;
     g_builtin.usable = g_builtin.main.found() && g_builtin.target.found() && g_builtin.add && !IsStub(g_builtin.add) &&
                        g_submit.ctor && il2cpp.objectNew && (g_game.issueEvent || g_game.issueIcall);
@@ -373,15 +483,16 @@ void HudlessFrameStart() {
     if (!g_opt.hudless) return;
     QueueRenderEvent(&OnFrameStart, static_cast<int>(++g_mainFrame & 0x7FFFFFFF));
     // Built-in: once frames have run without a render pipeline loop (an SRP ignores camera command buffers anyway)
-    if (g_builtin.usable && !g_srpSeen && g_mainFrame > 2) AttachToMainCamera(), UpdateScreenBuffer();
+    if (g_builtin.usable && !g_srpSeen && g_mainFrame > 2) CalibrateScreenLookup(), AttachCapture(), UpdateScreenBuffer();
 }
 
 // This frame's texture, only while captures keep coming (the previous frame was captured): a stale one would
 // show an old frame in the generated ones.
-void* HudlessForEvaluate() {
+void* HudlessForEvaluate(bool* flipped) {
     unsigned frame = g_renderFrame;
     const Slot& previous = g_slots[(frame + kSlots - 1) % kSlots];
     const Slot& current = g_slots[frame % kSlots];
+    *flipped = current.flipped;
     if (current.texture && previous.texture && previous.frame + 1 == frame) return current.texture;
     if (g_captures) Skip("no capture in the previous frame (the camera holding the capture did not render?)");
     return nullptr;

@@ -298,7 +298,9 @@ static bool Evaluate(const Frame& f, Feature& feature, void* target, void* outpu
     SetResource(p, "ExposureTexture", f.exposure);
     // OptiScaler's frame generation reads it at the next present, after our copy later in this frame (hudless.cpp).
     if (!g_vulkan) {
-        SetResource(p, "Opti.Hudless", g_opt.hudless ? HudlessForEvaluate() : nullptr);
+        bool flipped = false;
+        SetResource(p, "Opti.Hudless", g_opt.hudless ? HudlessForEvaluate(&flipped) : nullptr);
+        p->Set("Opti.Hudless.Flipped", flipped ? 1u : 0u);  // 1: upside down (built-in HDR camera target), flip on read
         // D3D12_RESOURCE_STATES the texture is left in (hudless.cpp keeps it in COPY_SOURCE); D3D11 has none
         p->Set("Opti.Hudless.State", g_d3d12 ? static_cast<unsigned>(D3D12_RESOURCE_STATE_COPY_SOURCE) : 0u);
     }
