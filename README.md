@@ -62,7 +62,7 @@ any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps it
 ## Tested games
 
 HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising.
-URP: PEAK, Timberborn, Touhou Dystopian. Post Processing v1/v2: Valheim, R.E.P.O., The Long Dark.
+URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse. Post Processing v1/v2: Valheim, R.E.P.O., The Long Dark.
 Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Build
