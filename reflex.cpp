@@ -333,7 +333,7 @@ void InstallReflex() {
     g_loop.numSubSystems = FieldOffset(g_loop.element, "numSubSystems", true, ok);
     if (!ok)
         return g_unavailable = "Unity's player loop API is missing",
-               Log("frame loop: %s (no Reflex, no UI-free frame): %s%s%s%s%s", g_unavailable, g_loop.get.found() ? "" : "GetCurrentPlayerLoopInternal ",
+               Log("frame loop: %s (no Reflex, no Hudless): %s%s%s%s%s", g_unavailable, g_loop.get.found() ? "" : "GetCurrentPlayerLoopInternal ",
                    g_loop.set.found() ? "" : "SetPlayerLoopInternal ", g_loop.issue.found() ? "" : "GL.IssuePluginEvent ",
                    g_loop.size ? "" : "PlayerLoopSystemInternal ", il2cpp.arrayNew ? "" : "array_new ");
     void* playerLoop = FindClass(ns, "PlayerLoop");  // stripped when the game never calls it: its SetPlayerLoop is then unused
@@ -353,7 +353,7 @@ void QueueRenderEvent(void(__stdcall* callback)(int), int id) {
 }
 
 // Only once an option needs it: changing the player loop is the riskiest thing the bridge does, so games where
-// neither Reflex nor the UI-free frame is on never see it.
+// neither Reflex nor the Hudless is on never see it.
 void ReflexOnMainThread() {
     if (!g_ready || g_gaveUp || !(g_opt.reflex || g_opt.hudless) || GetCurrentThreadId() != g_mainThread) return;
     ULONGLONG now = GetTickCount64();

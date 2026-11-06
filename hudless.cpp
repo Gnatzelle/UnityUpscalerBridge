@@ -56,7 +56,7 @@ struct {
 void Skip(const char* why) {
     static std::atomic<const char*> logged;
     g_problem = why;
-    if (logged.exchange(why) != why) Log("UI-free frame: %s", why);
+    if (logged.exchange(why) != why) Log("Hudless: %s", why);
 }
 
 void Retire(IUnknown* texture, UINT64 after) {
@@ -148,7 +148,7 @@ void CaptureD3D12(Slot& slot) {
     ID3D12Resource* back = UnityScreen<ID3D12Resource>();
     static int mismatches;  // render thread
     if (back && chain && back != chain && mismatches++ < 20)
-        Log("UI-free frame: render frame %u: Unity's screen %p is not the swap chain's current buffer %p (copying the latter)",
+        Log("Hudless: render frame %u: Unity's screen %p is not the swap chain's current buffer %p (copying the latter)",
             g_renderFrame.load(), static_cast<void*>(back), static_cast<void*>(chain));
     if (chain) std::swap(back, chain);  // the swap chain first
     if (chain) chain->Release();
@@ -171,11 +171,11 @@ void CaptureD3D12(Slot& slot) {
         if (FAILED(hr)) return back->Release(), Skip("cannot create the D3D12 texture");
         slot.texture = own;
         sprintf_s(g_lastDesc, "D3D12 %llux%u format %d", want.Width, want.Height, want.Format);
-        Log("UI-free frame: %s texture %p created", g_lastDesc, static_cast<void*>(own));
+        Log("Hudless: %s texture %p created", g_lastDesc, static_cast<void*>(own));
     }
     static bool told;  // render thread
     bool inUnity = D3D12CopyInUnityList(own, back);
-    if (!told) told = true, Log("UI-free frame: D3D12 copy recorded %s", inUnity ? "into Unity's command list" : "in a list of ours (no recording state)");
+    if (!told) told = true, Log("Hudless: D3D12 copy recorded %s", inUnity ? "into Unity's command list" : "in a list of ours (no recording state)");
     bool copied = inUnity || D3D12CopyToOwn(own, back);
     back->Release();
     if (!copied) return Skip("no D3D12 command list free");
@@ -194,7 +194,7 @@ void CaptureD3D11(Slot& slot) {
     ID3D11Texture2D* back = UnityScreen<ID3D11Texture2D>();
     static bool told;  // render thread
     if (back && chain && back != chain && !told)
-        told = true, Log("UI-free frame: D3D11 Unity's screen %p is not the swap chain's buffer %p (copying the former)",
+        told = true, Log("Hudless: D3D11 Unity's screen %p is not the swap chain's buffer %p (copying the former)",
                          static_cast<void*>(back), static_cast<void*>(chain));
     if (back && chain) {
         // Unity renders at the game's resolution and scales into a larger swap chain (a windowed / borderless game
@@ -222,7 +222,7 @@ void CaptureD3D11(Slot& slot) {
             return back->Release(), context->Release(), Skip("cannot create the D3D11 texture");
         slot.texture = own;
         sprintf_s(g_lastDesc, "D3D11 %ux%u format %d", want.Width, want.Height, want.Format);
-        Log("UI-free frame: %s texture %p created", g_lastDesc, static_cast<void*>(own));
+        Log("Hudless: %s texture %p created", g_lastDesc, static_cast<void*>(own));
     }
     context->CopyResource(own, back);
     back->Release();
@@ -326,7 +326,7 @@ void AttachToMainCamera() {
     if (!EnsureCaptureBuffer()) return Skip("cannot make the capture command buffer");
     reinterpret_cast<void (*)(void*, int, void*, const MethodInfo*)>(Code(g_builtin.add))(camera, kAfterEverything, g_submit.cmd, g_builtin.add);
     g_builtin.camera = camera;
-    Log("UI-free frame: capture attached to the main camera (after its image effects)");
+    Log("Hudless: capture attached to the main camera (after its image effects)");
 }
 
 }  // namespace
@@ -362,10 +362,10 @@ void InstallHudless() {
     g_builtin.add = cameraClass ? il2cpp.methodFromName(cameraClass, "AddCommandBuffer", 2) : nullptr;
     g_builtin.usable = g_builtin.main.found() && g_builtin.target.found() && g_builtin.add && !IsStub(g_builtin.add) &&
                        g_submit.ctor && il2cpp.objectNew && (g_game.issueEvent || g_game.issueIcall);
-    Log("UI-free frame (option Hudless): capture %s; built-in pipeline: %s",
+    Log("Hudless: capture %s; built-in pipeline: %s",
         srp ? (g_submit.hooked ? "before each ScriptableRenderContext.Submit" : "after the render pipeline") : "unavailable for render pipelines",
         g_builtin.usable ? "after the main camera's image effects" : "unavailable");
-    if (srp) Log("UI-free frame: a pipeline's own overlay UI %s", takeUi && g_ui.field && g_ui.active.found() ? "is moved after the render loop while the option is on" : "cannot be moved (BeginCameraRendering or SupportedRenderingFeatures missing)");
+    if (srp) Log("Hudless: a pipeline's own overlay UI %s", takeUi && g_ui.field && g_ui.active.found() ? "is moved after the render loop while the option is on" : "cannot be moved (BeginCameraRendering or SupportedRenderingFeatures missing)");
 }
 
 void HudlessFrameStart() {
@@ -386,9 +386,9 @@ void* HudlessForEvaluate() {
 
 const char* HudlessStatus(char* buf, size_t size) {
     const char* problem = g_problem;
-    if (!g_opt.hudless) snprintf(buf, size, "UI-free frame: off");
-    else if (!FrameLoopReady()) snprintf(buf, size, "UI-free frame: waiting for the frame loop");
-    else if (problem) snprintf(buf, size, "UI-free frame: not captured (%s)", problem);
-    else snprintf(buf, size, "UI-free frame: %u captures, %s", g_captures.load(), g_lastDesc[0] ? g_lastDesc : "-");
+    if (!g_opt.hudless) snprintf(buf, size, "Hudless: off");
+    else if (!FrameLoopReady()) snprintf(buf, size, "Hudless: waiting for the frame loop");
+    else if (problem) snprintf(buf, size, "Hudless: not captured (%s)", problem);
+    else snprintf(buf, size, "Hudless: %u captures, %s", g_captures.load(), g_lastDesc[0] ? g_lastDesc : "-");
     return buf;
 }

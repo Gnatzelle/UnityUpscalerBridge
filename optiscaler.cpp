@@ -321,7 +321,7 @@ static void DrawStatusTab(void*) {
            "Unticked: no markers, low latency mode off.");
     ReflexStatus(line, sizeof line);
     a.TextDisabled(line);
-    toggle("UI-free frame for frame generation (D3D11 / D3D12)", g_opt.hudless, "Hudless", true,
+    toggle("Hudless for frame generation (D3D11 / D3D12)", g_opt.hudless, "Hudless", true,
            "Ticked: each frame is copied before Unity draws the UI and handed to\n"
            "OptiScaler's frame generation (Opti.Hudless), so the UI is not\n"
            "smeared in generated frames. Needs an OptiScaler that reads it.\n"

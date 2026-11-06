@@ -430,7 +430,7 @@ static void ConfigureNgxEvent(IUnityInterfaces* interfaces) {
     // for that: no flush, no queue access. With the flush above, Unity 2021 handed out a list it had already
     // submitted: recording into it removed the device (LEGO, 887a0001); Unity 6 let it pass.
     const UnityD3D12EventConfig record{0, 1 | 4 | 8, false};  // EnsurePreviousFrameSubmission | Sync | ModifiesState
-    configure(kHudlessEvent, g_recordingState ? &record : &config);              // UI-free frame capture
+    configure(kHudlessEvent, g_recordingState ? &record : &config);              // Hudless capture
     for (int slot = 0; slot < 16; slot++) configure(kGlEvent + slot, &config);  // PPv1's GL.IssuePluginEvent ids
     Log("D3D12: NGX event configured (IUnityGraphicsD3D12v%d: flush recorded work, sync worker threads)", v7 ? 7 : 6);
 }
