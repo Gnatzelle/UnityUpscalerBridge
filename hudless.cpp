@@ -321,8 +321,9 @@ constexpr int kAfterEverything = 20;  // CameraEvent.AfterEverything
 
 void AttachToMainCamera() {
     void* camera = CallManaged<void*>(g_builtin.main);
-    if (!camera || camera == g_builtin.camera) return;
+    if (!camera) return Skip("no main camera (Camera.main is null)");
     if (CallManaged<void*>(g_builtin.target, camera)) return Skip("the main camera renders into a texture, not the screen");
+    if (camera == g_builtin.camera) return;
     if (!EnsureCaptureBuffer()) return Skip("cannot make the capture command buffer");
     reinterpret_cast<void (*)(void*, int, void*, const MethodInfo*)>(Code(g_builtin.add))(camera, kAfterEverything, g_submit.cmd, g_builtin.add);
     g_builtin.camera = camera;
@@ -381,7 +382,9 @@ void* HudlessForEvaluate() {
     unsigned frame = g_renderFrame;
     const Slot& previous = g_slots[(frame + kSlots - 1) % kSlots];
     const Slot& current = g_slots[frame % kSlots];
-    return current.texture && previous.texture && previous.frame + 1 == frame ? current.texture : nullptr;
+    if (current.texture && previous.texture && previous.frame + 1 == frame) return current.texture;
+    if (g_captures) Skip("no capture in the previous frame (the camera holding the capture did not render?)");
+    return nullptr;
 }
 
 const char* HudlessStatus(char* buf, size_t size) {
