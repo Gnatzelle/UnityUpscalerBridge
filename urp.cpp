@@ -368,6 +368,19 @@ static bool InstallUrpTaa() {
 }
 
 // --- Force TAA (the ForceTaa option) ---
+
+// URP's TAA needs its camera motion-vector shader; a build that never used TAA can lack it (Viewfinder): forced TAA then
+// throws in PostProcessPass every frame and the image freezes. Main thread; checked once, unknown counts as present.
+static bool CanForceTaa() {
+    static int present = -1;
+    if (present < 0) {
+        Managed find = FindManaged("UnityEngine", "Shader", "Find", 1, "UnityEngine.Shader::Find");
+        void* name = il2cpp.stringNew ? il2cpp.stringNew("Hidden/Universal Render Pipeline/CameraMotionVectors") : nullptr;
+        present = !find.found() || !name || CallManaged<void*>(find, name) != nullptr;
+        if (!present) Log("Force TAA: off, this build has no URP camera motion-vector shader (TAA would stop the image)");
+    }
+    return present != 0;
+}
 // URP games that offer only FXAA / SMAA / MSAA get URP's TAA, set right after CreateCameraData, before URP allocates
 // the TAA history and jitter; the TAA path above hands it to NGX. URP rebuilds the camera data every frame, so
 // unticking reverts at once. Cameras with MSAA keep their mode (TAA cannot run with MSAA). Plain TAA rather than STP:
@@ -386,7 +399,7 @@ static uint8_t* HookedCreateCameraData(void* frameData, void* camera, void* addi
     OnExit restore{[&] { RestoreAsset(swap); }};
     uint8_t* cd = g_urpForce.orig(frameData, camera, additionalData, method);
     auto field = [&](size_t offset) { return reinterpret_cast<int*>(cd + offset); };
-    if (cd && g_opt.forceTaa && g_opt.taa && !g_disabled && *field(g_urpForce.type) == kCameraGame &&
+    if (cd && g_opt.forceTaa && g_opt.taa && !g_disabled && *field(g_urpForce.type) == kCameraGame && CanForceTaa() &&
         *field(g_urpForce.msaa) <= 1 && *field(g_urpForce.aa) != kUrpTaa && TaaRenderer(false))
         *field(g_urpForce.aa) = kUrpTaa;
     return cd;
@@ -559,7 +572,7 @@ static void HookedInitCamera(void* camera, uint8_t* additional, bool resolveFina
     int* aa = additional ? reinterpret_cast<int*>(additional + g_urp14Force.aa) : nullptr;
     int original = aa ? *aa : 0;
     bool force = aa && g_urp14Force.additionalSeen && g_opt.forceTaa && g_opt.taa && !g_disabled && original != kUrpTaa &&
-                 camera && TaaRenderer(false) && CameraTypeOf(camera) == kCameraGame;
+                 camera && TaaRenderer(false) && CameraTypeOf(camera) == kCameraGame && CanForceTaa();
     if (force) *aa = kUrpTaa;
     // Upscaling: game cameras that will run TAA (post-processing on, TAA their own or forced) get the render scale and
     // FSR filter (see SwapAsset).
