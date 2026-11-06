@@ -312,6 +312,8 @@ static void DrawStatusTab(void*) {
            "Ticked: when the game uses HDRP's FSR 1 with TAA, TAA upscales to\n"
            "output size through OptiScaler and FSR 1 is skipped.\n"
            "Unticked: TAA at render size, then FSR 1.");
+
+    a.Section("Latency and frame generation");
     toggle("Reflex (D3D11 / D3D12, experimental)", g_opt.reflex, "Reflex", true,
            "Ticked: Reflex latency markers and sleep from Unity's frame loop,\n"
            "for the driver's Reflex or OptiScaler's low-latency options\n"
@@ -326,7 +328,7 @@ static void DrawStatusTab(void*) {
            "Unticked: no copy.");
     HudlessStatus(line, sizeof line);
     a.TextDisabled(line);
-    a.TextDisabled("Use Save INI to keep these settings.");
+    a.TextDisabled("Use Save INI to keep the settings above.");
 
     a.Section("Cameras");
     static const char* kQuality[] = {"Performance", "Balanced", "Quality", "Ultra Performance", "DLAA"};
