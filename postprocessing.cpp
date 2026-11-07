@@ -500,14 +500,16 @@ void InstallPpv1Hooks() {
 // for every camera) carry it:
 //   before culling: request depth + motion vectors, jitter the projection (Halton, as PPv1/PPv2; the unjittered one
 //                   goes to nonJitteredProjectionMatrix, which Unity's motion vectors use), transparents jittered too
-//   after rendering (before the game's image effects): a command buffer copies the camera's image into a texture
-//                   of ours, NGX writes a random-write texture of ours, which is copied back; projection reset.
+//   after rendering (before the game's onPostRender callbacks and image effects): a command buffer copies the
+//                   camera's image into a texture of ours, NGX writes a random-write texture of ours, which is copied
+//                   back; projection reset.
+// Both run before the original (PreHook): no frame of ours is on the stack while game callbacks run (Mono crash rule).
 // Textures go as render-buffer references like PPv1's, depth and motion vectors are Unity's camera globals, so
 // D3D11, D3D12 and Vulkan all work. Managed methods only (Mono keeps them all; an IL2CPP build that stripped one
 // gets the path off, named in the log).
 static struct {
-    void (*origPreCull)(void* camera, const MethodInfo*);
-    void (*origPostRender)(void* camera, const MethodInfo*);
+    void* origPreCull;  // PreHook trampolines
+    void* origPostRender;
     Managed main, width, height, getDepthMode, setDepthMode, setProjection, setNonJittered, reset, targetTexture,
         allowHdr, allowMsaa, orthographic, msaa;
     const MethodInfo* getProjection;  // returns Matrix4x4: hidden return pointer, runtime-specific order
@@ -593,7 +595,7 @@ static bool EnsureCommandBuffer() {
 
 static bool BuiltinTaaOn() { return g_bt.hooked && !g_bt.off && g_opt.forceTaa && g_opt.taa && !g_disabled; }
 
-static void HookedFireOnPreCull(void* camera, const MethodInfo* method) {
+static void PreFireOnPreCull(void* camera, void*, void*, void*) {
     if (BuiltinTaaOn() && camera && camera == CallManaged<void*>(g_bt.main) &&
         !CallManaged<void*>(g_bt.targetTexture, camera) &&
         !(CallManaged<bool>(g_bt.allowMsaa, camera) && CallManaged<int>(g_bt.msaa) > 1)) {
@@ -617,11 +619,9 @@ static void HookedFireOnPreCull(void* camera, const MethodInfo* method) {
             g_bt.camera = camera, g_bt.jitterX = jx, g_bt.jitterY = jy, g_bt.w = w, g_bt.h = h;
         }
     }
-    g_bt.origPreCull(camera, method);
 }
 
-static void HookedFireOnPostRender(void* camera, const MethodInfo* method) {
-    g_bt.origPostRender(camera, method);
+static void PreFireOnPostRender(void* camera, void*, void*, void*) {
     if (!camera || camera != g_bt.camera) return;
     g_bt.camera = nullptr;
     CallManaged<void>(g_bt.reset, camera);  // its own projection again (PPv2 does the same)
@@ -747,8 +747,8 @@ void InstallBuiltinTaa() {
         g_pp1.width = getter("get_width"), g_pp1.height = getter("get_height"), g_pp1.format = getter("get_format");
         if (!g_pp1.width || !g_pp1.height || !g_pp1.format) return Log("built-in TAA unavailable: RenderTexture getters missing");
     }
-    g_bt.hooked = Hook(preCull, reinterpret_cast<void*>(&HookedFireOnPreCull), &g_bt.origPreCull) &&
-                  Hook(postRender, reinterpret_cast<void*>(&HookedFireOnPostRender), &g_bt.origPostRender);
+    g_bt.hooked = PreHook(preCull, &PreFireOnPreCull, &g_bt.origPreCull) &&
+                  PreHook(postRender, &PreFireOnPostRender, &g_bt.origPostRender);
     Log("built-in TAA (no post-processing stack): %s", g_bt.hooked ? "available (ForceTaa)" : "hooks failed");
 }
 
