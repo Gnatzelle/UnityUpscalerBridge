@@ -744,7 +744,7 @@ void* NativeTexture(void* texture) {
 // one or two hops) to that exact resource, and TextureFromRenderBuffer on it giving the same answer. Until 8 textures
 // agree every texture keeps that answer as a fallback; no match or any difference turns the route off for good.
 // D3D11 / D3D12 only: Vulkan's AccessRenderBufferTexture changes resource state, so it cannot be probed this way.
-// shortcut: 256 slots outlive the 16-frame ring (at most 5 textures each, plus copy events); grow them together.
+// shortcut: 256 slots outlive the 16-frame ring (at most 6 textures each, plus copy events); grow them together.
 static RenderBuffers g_rb[256];  // main thread writes, the render thread reads a frame or two later
 static unsigned g_rbIndex;
 static std::atomic<bool> g_rbOff, g_rbVerified;
