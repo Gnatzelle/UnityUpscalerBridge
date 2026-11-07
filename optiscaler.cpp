@@ -201,9 +201,8 @@ const char* CompatSummary(char* buf, size_t size) {
     int urp = g_found.urp;
     if (hdrp || urpStp || urpTaa || pp1 || pp2) {
         // Paths that are hooked but cannot run on this API.
-        if (pp2 && !hdrp && !urpStp && !urpTaa && !pp1 && renderer >= 0 && renderer != kRendererD3D11)
-            return snprintf(buf, size, "Not compatible on %s: Post Processing v2 TAA needs D3D11 (-force-d3d11)",
-                            RendererName(renderer)), buf;
+        if (pp2 && !hdrp && !urpStp && !urpTaa && !pp1 && renderer == kRendererVulkan)
+            return snprintf(buf, size, "Not compatible on Vulkan: Post Processing v2 TAA needs D3D11 or D3D12"), buf;
         if (urpTaa && !hdrp && !urpStp && !pp1 && !pp2 && renderer == kRendererVulkan)
             return snprintf(buf, size, "Not compatible on Vulkan: URP TAA needs D3D11 or D3D12"), buf;
         const char* what = hdrp ? (HdrpDlssHooked() ? "DLSS, FSR 2, STP or TAA" : "TAA")
@@ -258,7 +257,7 @@ static void DrawStatusTab(void*) {
     hooked("HDRP DLSS", HdrpDlssHooked());
     hooked("URP STP", UrpStpHooked());
     hooked("URP TAA (URP 14-17, D3D11)", UrpTaaHooked());
-    hooked("PPv2 TAA (built-in pipeline, D3D11)", Ppv2Hooked());
+    hooked("PPv2 TAA (built-in pipeline, D3D11 / D3D12)", Ppv2Hooked());
     hooked("PPv1 TAA (built-in pipeline)", Ppv1Hooked());
     hooked("TND DLSSContext (fallback)", g_game.origExecute != nullptr);
     // Unticked: the engine's own pass runs again from the next frame, for A/B comparison.

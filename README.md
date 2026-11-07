@@ -17,7 +17,7 @@ cannot handle is left to the game.
 | URP 14-16 | TAA upscaling (`UrpRenderScale`) | yes | yes | no |
 | URP 17 | TAA upscaling (`UrpRenderScale`) | yes | no | no |
 | Built-in + Post Processing v1 | TAA | yes | yes | yes |
-| Built-in + Post Processing v2 | TAA | yes | no | no |
+| Built-in + Post Processing v2 | TAA | yes | yes | no |
 | Built-in, no post-processing stack | TAA of the bridge's own (`ForceTaa`, main camera) | yes | yes | yes |
 
 `ForceTaa` turns TAA on in URP 14-17 and PPv2 games that don't offer it, so the bridge has a pass to take over. In
@@ -50,7 +50,7 @@ their own defaults.
 | `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
 | `ReactiveMask` | false | HDRP 14+: hand HDRP's mask of materials excluded from TAA to OptiScaler (DLSS bias mask, FSR / XeSS reactive mask) |
 | `Fsr1ToTaau` | false | HDRP: replace FSR 1 with a temporal upscale (experimental) |
-| `PpMotionVectors`, `PpDepth` | `_CameraMotionVectorsTexture`, `_CameraDepthTexture` | PPv1/PPv2 global texture names |
+| `PpMotionVectors`, `PpDepth` | `_CameraMotionVectorsTexture`, `_CameraDepthTexture` | PPv1/PPv2 global texture names (PPv2: D3D11 only) |
 | `Reflex` | false | Reflex latency markers and sleep from Unity's frame loop (D3D11 / D3D12, experimental) |
 | `Hudless` | false | Copy each frame before Unity draws the UI and hand it to OptiScaler's frame generation (`Opti.Hudless`; D3D11 / D3D12, experimental) |
 | `Logging` | true | Write `UnityUpscalerBridge.log` in the plugins folder |
@@ -78,6 +78,11 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
   FSR2 passes, goes to OptiScaler as DLSS's bias mask and FSR / XeSS's reactive mask (D3D11 / D3D12). The menu tab
   shows per camera whether one is passed.
 - Built-in pipeline Force TAA: its camera hooks run before the original (Mono: no frame of ours under game callbacks).
+- PPv2 TAA on D3D12: PPv2's TAA runs, then its source and result (raw copies) and Unity's camera motion vectors and
+  depth go into textures of ours for NGX, and the result is copied back. 4x32-bit float frames keep PPv2's result, as
+  on D3D11.
+- Mono: GC handles through `mono_gchandle_new_v2` / `free_v2` (Unity's handles are pointers; freeing a truncated one
+  crashed R.E.P.O. when a fifth camera reused a texture slot).
 
 **0.4.1**
 - Hudless, built-in pipeline: a camera is found without `Camera.main` (the last screen camera that is not UI-only);

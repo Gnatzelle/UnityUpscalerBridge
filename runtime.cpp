@@ -49,8 +49,11 @@ bool LoadIl2cppExports(HMODULE ga) {
     IL2CPP(classIsValueType, "il2cpp_class_is_valuetype");
     IL2CPP(arrayNew, "il2cpp_array_new");
     IL2CPP(objectNew, "il2cpp_object_new");
-    IL2CPP(gchandleNew, "il2cpp_gchandle_new");
-    IL2CPP(gchandleFree, "il2cpp_gchandle_free");
+    // il2cpp handles are 32-bit: the upper half of rax is not defined, so mask it.
+    static auto rawNew = reinterpret_cast<uint32_t (*)(void*, bool)>(GetProcAddress(ga, "il2cpp_gchandle_new"));
+    static auto rawFree = reinterpret_cast<void (*)(uint32_t)>(GetProcAddress(ga, "il2cpp_gchandle_free"));
+    if (rawNew) il2cpp.gchandleNew = [](void* object, bool pinned) -> uintptr_t { return rawNew(object, pinned); };
+    if (rawFree) il2cpp.gchandleFree = [](uintptr_t handle) { rawFree(static_cast<uint32_t>(handle)); };
 #undef IL2CPP
     return il2cpp.threadAttach && il2cpp.threadDetach && il2cpp.domainGet &&
            il2cpp.domainGetAssemblies && il2cpp.assemblyGetImage && il2cpp.classFromName && il2cpp.methodFromName &&
@@ -87,7 +90,7 @@ static struct {
     void* (*stringNew)(void* domain, const char*);
     void* (*arrayNew)(void* domain, void* elementClass, uintptr_t length);
     void* (*objectNew)(void* domain, void* klass);
-    uint32_t (*gchandleNew)(void* object, int32_t pinned);
+    uintptr_t (*gchandleNew)(void* object, int32_t pinned);
     void* (*jitCodeStart)(void*);
 } mono;
 
@@ -218,6 +221,11 @@ bool LoadMonoExports(HMODULE m) {
     MONO(mono, objectNew, "mono_object_new");
     MONO(mono, gchandleNew, "mono_gchandle_new");
     MONO(il2cpp, gchandleFree, "mono_gchandle_free");
+    // Unity's Mono handles are pointers: the 32-bit pair truncates them and freeing one crashes. Prefer the _v2 pair.
+    if (GetProcAddress(m, "mono_gchandle_new_v2") && GetProcAddress(m, "mono_gchandle_free_v2")) {
+        MONO(mono, gchandleNew, "mono_gchandle_new_v2");
+        MONO(il2cpp, gchandleFree, "mono_gchandle_free_v2");
+    }
     MONO(mono, assemblyForeach, "mono_assembly_foreach");
     MONO(mono, methodFromName, "mono_class_get_method_from_name");
     MONO(mono, classGetMethods, "mono_class_get_methods");

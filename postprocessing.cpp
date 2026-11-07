@@ -9,8 +9,10 @@
 // destination. A frame missing a texture keeps PPv2's result. Only configured global names (PpMotionVectors / PpDepth,
 // for games whose TAA inputs are not the camera's own) are looked up on the main thread: GetNativeTexturePtr waits for
 // Unity's render thread (R.E.P.O.: ~180 us per call, ~1 ms per frame), the bound inputs cost nothing.
-// shortcut: D3D11 only. D3D12 has no bound-state query (OMGetRenderTargets), so the identifiers would have to be
-// mapped to resources another way.
+// D3D12 has no bound-state query, so there PPv2's TAA still runs and then, in its own command buffer, its source,
+// Unity's camera motion vectors and depth, and its result are blitted into textures of ours; NGX reads those and
+// overwrites our copy of the result, which is blitted back to PPv2's destination (a skipped frame leaves PPv2's).
+// Unity's camera motion vectors and depth only (PpMotionVectors / PpDepth names are D3D11 only).
 constexpr int kCaptureEvent = 0x48463250;  // + 0: source bound by us, + 1: after PPv2's TAA draw
 using SetRtFn = void (*)(void* cmd, const void* rt, const MethodInfo* method);
 
@@ -25,6 +27,8 @@ static struct {
     bool mvNamed, depthNamed;  // configured names differing from Unity's
     void* whiteIcall;
     size_t cmd, source, width, height, camera, format;  // PostProcessRenderContext (destination is read bound)
+    size_t destination;                                 // PostProcessRenderContext, D3D12 only (kNoField: no D3D12)
+    bool copy;                                          // D3D12: the copy route (textures of ours)
     size_t jitter, reset;                                             // TemporalAntialiasing
     int32_t rtiSize;
     bool apiChecked;
@@ -180,7 +184,107 @@ bool TextureSize(void* native, uint32_t& w, uint32_t& h, bool& hdr) {
     return true;
 }
 
-// PPv2's TAA is bridged on D3D11 only: take the device context off an engine texture, once, on the main thread.
+// --- Textures of ours, filled by blits in the engine's command buffer (PPv2 on D3D12, built-in Force TAA) ---
+// Where the bridge cannot read what the engine has bound, it copies the engine's targets into RenderTextures of its own
+// and hands NGX those as render-buffer references, which resolve on D3D11, D3D12 and Vulkan alike.
+static struct {
+    void *rtClass, *cbClass;
+    const MethodInfo *rtCtor, *rtRandomWrite, *rtCreate, *destroy, *blitIds, *blitTexture, *copyIds, *rtiFromType, *rtiFromTexture;
+    int32_t rtiSize;
+    bool ok;
+} g_rt;
+constexpr int kCameraTarget = 2, kDepth = 3, kMotionVectors = 15;  // BuiltinRenderTextureType
+constexpr int kArgbHalf = 2, kRgHalf = 13, kRFloat = 14;           // RenderTextureFormat
+
+// A method by name whose parameters are exactly these classes (overloads).
+static const MethodInfo* MethodWithParams(void* klass, const char* name, std::initializer_list<void*> params) {
+    void* iter = nullptr;
+    while (const MethodInfo* m = klass ? il2cpp.classGetMethods(klass, &iter) : nullptr) {
+        if (strcmp(il2cpp.methodGetName(m), name) != 0 || il2cpp.methodGetParamCount(m) != params.size()) continue;
+        uint32_t i = 0;
+        bool all = true;
+        for (void* p : params) all = all && il2cpp.classFromType(il2cpp.methodGetParam(m, i++)) == p;
+        if (all && !IsStub(m)) return m;
+    }
+    return nullptr;
+}
+
+// Metadata only, once; true when every method is there (the log names what is missing).
+static bool ResolveRtApi() {
+    static bool done;
+    if (done) return g_rt.ok;
+    done = true;
+    void* intClass = FindClass("System", "Int32");
+    void* texture = FindClass("UnityEngine", "Texture");
+    void* rti = FindClass("UnityEngine.Rendering", "RenderTargetIdentifier");
+    g_rt.rtClass = FindClass("UnityEngine", "RenderTexture");
+    g_rt.cbClass = FindClass("UnityEngine.Rendering", "CommandBuffer");
+    g_rt.rtCtor = MethodWithParams(g_rt.rtClass, ".ctor", {intClass, intClass, intClass, FindClass("UnityEngine", "RenderTextureFormat"),
+                                                           FindClass("UnityEngine", "RenderTextureReadWrite")});
+    g_rt.rtRandomWrite = MethodWithParams(g_rt.rtClass, "set_enableRandomWrite", {FindClass("System", "Boolean")});
+    g_rt.rtCreate = MethodWithParams(g_rt.rtClass, "Create", {});
+    g_rt.destroy = MethodWithParams(FindClass("UnityEngine", "Object"), "Destroy", {FindClass("UnityEngine", "Object")});
+    g_rt.blitIds = MethodWithParams(g_rt.cbClass, "Blit", {rti, rti});
+    g_rt.blitTexture = MethodWithParams(g_rt.cbClass, "Blit", {texture, rti});
+    g_rt.copyIds = MethodWithParams(g_rt.cbClass, "CopyTexture", {rti, rti});
+    g_rt.rtiFromType = MethodWithParams(rti, ".ctor", {FindClass("UnityEngine.Rendering", "BuiltinRenderTextureType")});
+    g_rt.rtiFromTexture = MethodWithParams(rti, ".ctor", {texture});
+    uint32_t align = 0;
+    g_rt.rtiSize = rti && il2cpp.classValueSize ? il2cpp.classValueSize(rti, &align) : 0;
+    struct Need { const char* name; bool found; } needs[] = {
+        {"RenderTexture(w, h, depth, format, readWrite) / enableRandomWrite / Create", g_rt.rtCtor && g_rt.rtRandomWrite && g_rt.rtCreate},
+        {"Object.Destroy", g_rt.destroy != nullptr},
+        {"CommandBuffer.Blit / CopyTexture", g_rt.blitIds && g_rt.blitTexture && g_rt.copyIds},
+        {"RenderTargetIdentifier constructors", g_rt.rtiFromType && g_rt.rtiFromTexture && g_rt.rtiSize > 0 && g_rt.rtiSize <= 64},
+        {"object creation", il2cpp.objectNew && il2cpp.gchandleNew},
+    };
+    for (const Need& n : needs)
+        if (!n.found) return Log("textures of ours unavailable: %s missing (stripped?)", n.name), false;
+    return g_rt.ok = true;
+}
+
+// A RenderTargetIdentifier (by value: callers pass a pointer to this copy) from a built-in target or a texture.
+struct Rti {
+    uint8_t bytes[64];
+};
+static Rti RtiOf(int builtin, void* texture) {
+    Rti r{};
+    const MethodInfo* ctor = texture ? g_rt.rtiFromTexture : g_rt.rtiFromType;
+    if (texture) reinterpret_cast<void (*)(Rti*, void*, const MethodInfo*)>(Code(ctor))(&r, texture, ctor);
+    else reinterpret_cast<void (*)(Rti*, int, const MethodInfo*)>(Code(ctor))(&r, builtin, ctor);
+    return r;
+}
+static void Blit(void* cmd, Rti from, Rti to) {
+    reinterpret_cast<void (*)(void*, Rti*, Rti*, const MethodInfo*)>(Code(g_rt.blitIds))(cmd, &from, &to, g_rt.blitIds);
+}
+// Bytes as they are (same size, compatible formats): no sRGB decode / encode on the way.
+static void Copy(void* cmd, Rti from, Rti to) {
+    reinterpret_cast<void (*)(void*, Rti*, Rti*, const MethodInfo*)>(Code(g_rt.copyIds))(cmd, &from, &to, g_rt.copyIds);
+}
+static void BlitTexture(void* cmd, void* texture, Rti to) {
+    reinterpret_cast<void (*)(void*, void*, Rti*, const MethodInfo*)>(Code(g_rt.blitTexture))(cmd, texture, &to, g_rt.blitTexture);
+}
+
+// A RenderTexture of ours (no depth buffer), kept alive by a GC handle. ARGBHalf has no sRGB variant, so an output in
+// it can take random writes.
+static void* NewTexture(uint32_t w, uint32_t h, int format, bool randomWrite, uintptr_t& handle) {
+    void* rt = il2cpp.objectNew(g_rt.rtClass);
+    if (!rt) return nullptr;
+    constexpr int kLinear = 1;  // RenderTextureReadWrite: no sRGB view, so 8-bit data stays as stored (and takes UAVs)
+    reinterpret_cast<void (*)(void*, int, int, int, int, int, const MethodInfo*)>(Code(g_rt.rtCtor))(
+        rt, static_cast<int>(w), static_cast<int>(h), 0, format, kLinear, g_rt.rtCtor);
+    if (randomWrite) reinterpret_cast<void (*)(void*, bool, const MethodInfo*)>(Code(g_rt.rtRandomWrite))(rt, true, g_rt.rtRandomWrite);
+    if (!reinterpret_cast<bool (*)(void*, const MethodInfo*)>(Code(g_rt.rtCreate))(rt, g_rt.rtCreate)) return nullptr;
+    handle = il2cpp.gchandleNew(rt, false);
+    return rt;
+}
+static void FreeTexture(void*& rt, uintptr_t& handle) {
+    if (rt) reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_rt.destroy))(rt, g_rt.destroy);
+    if (handle && il2cpp.gchandleFree) il2cpp.gchandleFree(handle);
+    rt = nullptr, handle = 0;
+}
+
+// PPv2's TAA on D3D11: take the device context off an engine texture, once, on the main thread (D3D12: copy route).
 // PPv1/PPv2 read texture sizes and formats through D3D: on Vulkan (a texture pointer is a VkImage*) both step aside.
 static int Renderer() {
     static int renderer = -1;  // main thread
@@ -190,9 +294,15 @@ static int Renderer() {
 static bool VulkanRenderer() { return Renderer() == kRendererVulkan; }
 
 static bool PpReady() {
-    if (g_pp.apiChecked) return g_pp.context != nullptr;
+    if (g_pp.apiChecked) return g_pp.context != nullptr || g_pp.copy;
     g_pp.apiChecked = true;
-    if (VulkanRenderer()) return Log("PPv2 TAA: Vulkan, path off (D3D11 only)"), false;
+    if (VulkanRenderer()) return Log("PPv2 TAA: Vulkan, path off (D3D11 / D3D12 only)"), false;
+    if (Renderer() == kRendererD3D12) {
+        g_pp.copy = g_pp.destination != kNoField && ResolveRtApi();
+        Log("PPv2 TAA: D3D12, %s", g_pp.copy ? "copying source, motion vectors, depth and result into textures of ours"
+                                             : "path off (PostProcessRenderContext.destination or texture API missing)");
+        return g_pp.copy;
+    }
     void* white = g_pp.whiteTexture
                       ? reinterpret_cast<void* (*)(const MethodInfo*)>(Code(g_pp.whiteTexture))(g_pp.whiteTexture)
                       : reinterpret_cast<void* (*)()>(g_pp.whiteIcall)();
@@ -208,6 +318,59 @@ static bool PpReady() {
     EnsureGlobalIds();
     Log("PPv2 TAA: D3D11, capturing PPv2's source and destination");
     return true;
+}
+
+// D3D12 copy route: per camera (4, the least recently used one reused) the textures NGX reads and writes.
+static struct PpCopy {
+    const void* camera;
+    uint32_t w, h;
+    int format;    // the frame's RenderTextureFormat: color and output match it, for CopyTexture
+    void* tex[4];  // color, motion vectors, depth, output
+    uintptr_t handle[4];
+    unsigned lastUse;
+} g_ppCopy[4];
+
+static PpCopy* PpCopyTextures(const void* camera, uint32_t w, uint32_t h, int format) {
+    static unsigned clock;  // main thread
+    PpCopy* t = std::find_if(std::begin(g_ppCopy), std::end(g_ppCopy), [&](const PpCopy& c) { return c.camera == camera; });
+    if (t == std::end(g_ppCopy))
+        t = std::min_element(std::begin(g_ppCopy), std::end(g_ppCopy), [](const PpCopy& a, const PpCopy& b) { return a.lastUse < b.lastUse; });
+    t->lastUse = ++clock;
+    if (t->camera == camera && t->w == w && t->h == h && t->format == format) return t;
+    // Frames still queued with the old textures find them gone on the render thread and are skipped.
+    for (int i = 0; i < 4; i++) FreeTexture(t->tex[i], t->handle[i]);
+    const int formats[4] = {format, kRgHalf, kRFloat, format};
+    bool ok = true;
+    for (int i = 0; i < 4; i++) ok = ok && (t->tex[i] = NewTexture(w, h, formats[i], i == 3, t->handle[i])) != nullptr;
+    Log("PPv2 TAA (D3D12) camera %p: %ux%u textures (format %d) %s", camera, w, h, format, ok ? "created" : "FAILED, D3D12 route off");
+    if (!ok) {
+        for (int i = 0; i < 4; i++) FreeTexture(t->tex[i], t->handle[i]);
+        g_pp.copy = false;  // PPv2's own TAA from now on
+        *t = {};
+        return nullptr;
+    }
+    t->camera = camera, t->w = w, t->h = h, t->format = format;
+    return t;
+}
+
+// After PPv2's own TAA (recorded): our copies, NGX on them, the result back over PPv2's destination.
+static void QueuePpCopy(void* cmd, const uint8_t* ctx, Frame& f, uint32_t w, uint32_t h, int format) {
+    PpCopy* t = PpCopyTextures(f.key, w, h, format);
+    if (!t) return;
+    Rti source{}, destination{};
+    memcpy(source.bytes, ctx + g_pp.source, static_cast<size_t>(g_pp.rtiSize));
+    memcpy(destination.bytes, ctx + g_pp.destination, static_cast<size_t>(g_pp.rtiSize));
+    Rti out = RtiOf(0, t->tex[3]);
+    // Color in and result out as raw copies, as D3D11 hands NGX the game's own textures: a Blit decodes sRGB into
+    // linear and the upscaler then works on other values (R.E.P.O. came out darker).
+    Copy(cmd, source, RtiOf(0, t->tex[0]));
+    Blit(cmd, RtiOf(kMotionVectors, nullptr), RtiOf(0, t->tex[1]));
+    Blit(cmd, RtiOf(kDepth, nullptr), RtiOf(0, t->tex[2]));
+    Copy(cmd, destination, out);  // PPv2's result: what stays if NGX skips the frame
+    f.color = TextureRef(t->tex[0]), f.mv = TextureRef(t->tex[1]), f.depth = TextureRef(t->tex[2]);
+    f.output = TextureRef(t->tex[3]);
+    IssueNgxEvent(cmd, &f);
+    Copy(cmd, out, destination);
 }
 
 static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* method) {
@@ -234,6 +397,12 @@ static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* met
     // consumes its reset flag.
     f.exec = {self[g_pp.reset] ? 1 : 0, 0.0f, -static_cast<float>(w), -static_cast<float>(h), -jitter[0], -jitter[1],
               1.0f, 0, 0, w, h, 0, 0, 0};
+    if (g_pp.copy) {
+        g_pp.orig(self, ctx, method);  // PPv2's own TAA, kept when NGX cannot run
+        // A 4x32-bit float frame (R.E.P.O.'s screen camera) comes back black, as on D3D11: it keeps PPv2's result.
+        if (g_pp.copy && format != 11) QueuePpCopy(cmd, ctx, f, w, h, format);  // ARGBFloat
+        return;
+    }
     // Configured names (games with their own motion vectors, e.g. The Long Dark) on the main thread; a candidate must
     // cover the frame: a screen-sized buffer from another camera would hand NGX flat depth.
     auto covers = [&](void* native) {
@@ -315,9 +484,10 @@ static void HookedPpLayerPreCull(uint8_t* self, const MethodInfo* method) {
     }
     g_ppForce.orig(self, method);
     // OnPreCull just set up PPv2's jitter and told the camera to draw transparents unjittered; when the bridge runs
-    // PPv2's TAA (D3D11 context taken), they keep the jitter so the upscaler resolves them like the rest of the frame.
+    // PPv2's TAA (D3D11 context taken, or the D3D12 copy route), they keep the jitter so the upscaler resolves them like the rest of the frame.
     // Elsewhere PPv2's own TAA runs and keeps Unity's choice.
-    if (*mode == kPpTaa && g_opt.taa && g_opt.jitterTransparents && !g_disabled && g_pp.context && g_ppForce.camera != kNoField)
+    if (*mode == kPpTaa && g_opt.taa && g_opt.jitterTransparents && !g_disabled && (g_pp.context || g_pp.copy) &&
+        g_ppForce.camera != kNoField)
         JitterTransparents(*reinterpret_cast<void**>(self + g_ppForce.camera));
 }
 
@@ -354,6 +524,7 @@ void InstallPpv2Hooks() {
     g_pp.height = FieldOffset(ctx, "<height>k__BackingField", false, ok);
     g_pp.camera = FieldOffset(ctx, "m_Camera", false, ok);
     g_pp.format = FieldOffset(ctx, "<sourceFormat>k__BackingField", false, ok);
+    g_pp.destination = OptionalOffset(ctx, "<destination>k__BackingField", false);
     g_pp.jitter = FieldOffset(taa, "<jitter>k__BackingField", false, ok);
     g_pp.reset = FieldOffset(taa, "m_ResetHistory", false, ok);
     if (!ok || !g_pp.setRt || (!g_pp.whiteTexture && !g_pp.whiteIcall) ||
@@ -514,17 +685,14 @@ static struct {
         allowHdr, allowMsaa, orthographic, msaa;
     const MethodInfo* getProjection;  // returns Matrix4x4: hidden return pointer, runtime-specific order
     Managed active;                   // RenderTexture.active: the camera's target in OnPostRender (null: backbuffer)
-    void *rtClass, *cbClass;
-    const MethodInfo *rtCtor, *rtRandomWrite, *rtCreate, *destroy, *cbCtor, *cbClear, *blitIds, *blitTexture, *execute,
-        *rtiFromType, *rtiFromTexture;
-    int32_t rtiSize;
+    const MethodInfo *cbCtor, *cbClear, *execute;  // CommandBuffer() / Clear, Graphics.ExecuteCommandBuffer
     // main thread
     void* camera;  // jittered by PreCull, finished by PostRender
     float jitterX, jitterY;
     uint32_t w, h;
     unsigned index, misses;
     void *in, *out, *cmd;
-    uint32_t inHandle, outHandle, cmdHandle;
+    uintptr_t inHandle, outHandle, cmdHandle;
     uint32_t texW, texH;
     bool hooked, off;
 } g_bt;
@@ -543,40 +711,11 @@ static void GetProjection(void* camera, float m[16]) {
     else reinterpret_cast<void (*)(float*, void*, const MethodInfo*)>(code)(m, camera, g_bt.getProjection);
 }
 
-// A RenderTargetIdentifier (by value: callers pass a pointer to this copy) from a built-in target or a texture.
-struct Rti {
-    uint8_t bytes[64];
-};
-static Rti RtiOf(int builtin, void* texture) {
-    Rti r{};
-    const MethodInfo* ctor = texture ? g_bt.rtiFromTexture : g_bt.rtiFromType;
-    if (texture) reinterpret_cast<void (*)(Rti*, void*, const MethodInfo*)>(Code(ctor))(&r, texture, ctor);
-    else reinterpret_cast<void (*)(Rti*, int, const MethodInfo*)>(Code(ctor))(&r, builtin, ctor);
-    return r;
-}
-constexpr int kCameraTarget = 2;  // BuiltinRenderTextureType.CameraTarget
-
-// Our two textures at the camera's size: ARGBHalf, which has no sRGB variant, so the output can take random writes.
-static void* NewTexture(uint32_t w, uint32_t h, bool randomWrite, uint32_t& handle) {
-    void* rt = il2cpp.objectNew(g_bt.rtClass);
-    if (!rt) return nullptr;
-    reinterpret_cast<void (*)(void*, int, int, int, int, const MethodInfo*)>(Code(g_bt.rtCtor))(
-        rt, static_cast<int>(w), static_cast<int>(h), 0, 2 /* ARGBHalf */, g_bt.rtCtor);
-    if (randomWrite) reinterpret_cast<void (*)(void*, bool, const MethodInfo*)>(Code(g_bt.rtRandomWrite))(rt, true, g_bt.rtRandomWrite);
-    if (!reinterpret_cast<bool (*)(void*, const MethodInfo*)>(Code(g_bt.rtCreate))(rt, g_bt.rtCreate)) return nullptr;
-    handle = il2cpp.gchandleNew(rt, false);
-    return rt;
-}
-static void FreeTexture(void*& rt, uint32_t& handle) {
-    if (rt) reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.destroy))(rt, g_bt.destroy);
-    if (handle && il2cpp.gchandleFree) il2cpp.gchandleFree(handle);
-    rt = nullptr, handle = 0;
-}
 static bool EnsureTextures(uint32_t w, uint32_t h) {
     if (g_bt.in && g_bt.out && g_bt.texW == w && g_bt.texH == h) return true;
     FreeTexture(g_bt.in, g_bt.inHandle), FreeTexture(g_bt.out, g_bt.outHandle);
-    g_bt.in = NewTexture(w, h, false, g_bt.inHandle);
-    g_bt.out = NewTexture(w, h, true, g_bt.outHandle);
+    g_bt.in = NewTexture(w, h, kArgbHalf, false, g_bt.inHandle);
+    g_bt.out = NewTexture(w, h, kArgbHalf, true, g_bt.outHandle);
     g_bt.texW = w, g_bt.texH = h;
     Log("built-in TAA: %ux%u textures %s", w, h, g_bt.in && g_bt.out ? "created" : "FAILED");
     return g_bt.in && g_bt.out;
@@ -585,7 +724,7 @@ static bool EnsureTextures(uint32_t w, uint32_t h) {
 // The command buffer is made on the main thread, the first time a frame needs it (constructors run game code).
 static bool EnsureCommandBuffer() {
     if (g_bt.cmd) return true;
-    void* cmd = il2cpp.objectNew(g_bt.cbClass);
+    void* cmd = il2cpp.objectNew(g_rt.cbClass);
     if (!cmd) return false;
     reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.cbCtor))(cmd, g_bt.cbCtor);
     g_bt.cmdHandle = il2cpp.gchandleNew(cmd, false);
@@ -660,24 +799,11 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*) {
     void* active = CallManaged<void*>(g_bt.active);
     Rti target = RtiOf(kCameraTarget, active), in = RtiOf(0, g_bt.in);
     reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.cbClear))(cmd, g_bt.cbClear);
-    reinterpret_cast<void (*)(void*, Rti*, Rti*, const MethodInfo*)>(Code(g_bt.blitIds))(cmd, &target, &in, g_bt.blitIds);
+    Blit(cmd, target, in);
     IssueNgxEvent(cmd, &f);
     target = RtiOf(kCameraTarget, active);
-    reinterpret_cast<void (*)(void*, void*, Rti*, const MethodInfo*)>(Code(g_bt.blitTexture))(cmd, g_bt.out, &target, g_bt.blitTexture);
+    BlitTexture(cmd, g_bt.out, target);
     reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.execute))(cmd, g_bt.execute);
-}
-
-// A method by name whose parameters are exactly these classes (overloads).
-static const MethodInfo* MethodWithParams(void* klass, const char* name, std::initializer_list<void*> params) {
-    void* iter = nullptr;
-    while (const MethodInfo* m = klass ? il2cpp.classGetMethods(klass, &iter) : nullptr) {
-        if (strcmp(il2cpp.methodGetName(m), name) != 0 || il2cpp.methodGetParamCount(m) != params.size()) continue;
-        uint32_t i = 0;
-        bool all = true;
-        for (void* p : params) all = all && il2cpp.classFromType(il2cpp.methodGetParam(m, i++)) == p;
-        if (all && !IsStub(m)) return m;
-    }
-    return nullptr;
 }
 
 void InstallBuiltinTaa() {
@@ -700,26 +826,12 @@ void InstallBuiltinTaa() {
     const MethodInfo* preCull = camera ? il2cpp.methodFromName(camera, "FireOnPreCull", 1) : nullptr;
     const MethodInfo* postRender = camera ? il2cpp.methodFromName(camera, "FireOnPostRender", 1) : nullptr;
 
-    void* intClass = FindClass("System", "Int32");
-    void* texture = FindClass("UnityEngine", "Texture");
-    void* rti = FindClass("UnityEngine.Rendering", "RenderTargetIdentifier");
-    g_bt.rtClass = FindClass("UnityEngine", "RenderTexture");
-    g_bt.cbClass = FindClass("UnityEngine.Rendering", "CommandBuffer");
-    const MethodInfo* active = g_bt.rtClass ? il2cpp.methodFromName(g_bt.rtClass, "get_active", 0) : nullptr;
+    bool rtApi = ResolveRtApi();
+    const MethodInfo* active = g_rt.rtClass ? il2cpp.methodFromName(g_rt.rtClass, "get_active", 0) : nullptr;
     g_bt.active = {active && !IsStub(active) ? active : nullptr, nullptr};
-    g_bt.rtCtor = MethodWithParams(g_bt.rtClass, ".ctor", {intClass, intClass, intClass, FindClass("UnityEngine", "RenderTextureFormat")});
-    g_bt.rtRandomWrite = MethodWithParams(g_bt.rtClass, "set_enableRandomWrite", {FindClass("System", "Boolean")});
-    g_bt.rtCreate = MethodWithParams(g_bt.rtClass, "Create", {});
-    g_bt.destroy = MethodWithParams(FindClass("UnityEngine", "Object"), "Destroy", {FindClass("UnityEngine", "Object")});
-    g_bt.cbCtor = MethodWithParams(g_bt.cbClass, ".ctor", {});
-    g_bt.cbClear = MethodWithParams(g_bt.cbClass, "Clear", {});
-    g_bt.blitIds = MethodWithParams(g_bt.cbClass, "Blit", {rti, rti});
-    g_bt.blitTexture = MethodWithParams(g_bt.cbClass, "Blit", {texture, rti});
-    g_bt.execute = MethodWithParams(FindClass("UnityEngine", "Graphics"), "ExecuteCommandBuffer", {g_bt.cbClass});
-    g_bt.rtiFromType = MethodWithParams(rti, ".ctor", {FindClass("UnityEngine.Rendering", "BuiltinRenderTextureType")});
-    g_bt.rtiFromTexture = MethodWithParams(rti, ".ctor", {texture});
-    uint32_t align = 0;
-    g_bt.rtiSize = rti && il2cpp.classValueSize ? il2cpp.classValueSize(rti, &align) : 0;
+    g_bt.cbCtor = MethodWithParams(g_rt.cbClass, ".ctor", {});
+    g_bt.cbClear = MethodWithParams(g_rt.cbClass, "Clear", {});
+    g_bt.execute = MethodWithParams(FindClass("UnityEngine", "Graphics"), "ExecuteCommandBuffer", {g_rt.cbClass});
 
     struct Need { const char* name; bool found; } needs[] = {
         {"Camera.main", g_bt.main.found()}, {"Camera.pixelWidth/Height", g_bt.width.found() && g_bt.height.found()},
@@ -729,21 +841,18 @@ void InstallBuiltinTaa() {
                                                                  g_bt.allowMsaa.found() && g_bt.orthographic.found()},
         {"QualitySettings.antiAliasing", g_bt.msaa.found()},
         {"Camera.FireOnPreCull/FireOnPostRender", preCull && postRender && !IsStub(preCull) && !IsStub(postRender)},
-        {"RenderTexture(w, h, depth, format) / enableRandomWrite / Create", g_bt.rtCtor && g_bt.rtRandomWrite && g_bt.rtCreate},
-        {"Object.Destroy", g_bt.destroy != nullptr},
+        {"textures of ours (see above)", rtApi},
         {"RenderTexture.active", g_bt.active.found()},
-        {"CommandBuffer() / Clear / Blit", g_bt.cbCtor && g_bt.cbClear && g_bt.blitIds && g_bt.blitTexture},
+        {"CommandBuffer() / Clear", g_bt.cbCtor && g_bt.cbClear},
         {"Graphics.ExecuteCommandBuffer", g_bt.execute != nullptr},
-        {"RenderTargetIdentifier constructors", g_bt.rtiFromType && g_bt.rtiFromTexture && g_bt.rtiSize > 0 && g_bt.rtiSize <= 64},
-        {"object creation", il2cpp.objectNew && il2cpp.gchandleNew},
         {"global textures", ResolveGlobalTextureApi() && g_pp.getGlobal},
-        {"RenderTexture getters", FindClass("UnityEngine", "RenderTexture") && il2cpp.methodFromName(g_bt.rtClass, "get_width", 0)},
+        {"RenderTexture getters", FindClass("UnityEngine", "RenderTexture") && il2cpp.methodFromName(g_rt.rtClass, "get_width", 0)},
     };
     for (const Need& n : needs)
         if (!n.found) return Log("built-in TAA unavailable: %s missing (stripped?)", n.name);
     // PPv1's RenderTexture size getters, which Pp1Input reads
     if (!g_pp1.width) {
-        auto getter = [&](const char* name) { return il2cpp.methodFromName(g_bt.rtClass, name, 0); };
+        auto getter = [&](const char* name) { return il2cpp.methodFromName(g_rt.rtClass, name, 0); };
         g_pp1.width = getter("get_width"), g_pp1.height = getter("get_height"), g_pp1.format = getter("get_format");
         if (!g_pp1.width || !g_pp1.height || !g_pp1.format) return Log("built-in TAA unavailable: RenderTexture getters missing");
     }

@@ -250,8 +250,8 @@ struct RuntimeApi {
     bool (*classIsValueType)(void*);                                  // optional
     void* (*arrayNew)(void* elementClass, size_t length);              // optional: managed array (Reflex player loop)
     void* (*objectNew)(void* klass);                                   // optional: managed object, constructor not run
-    uint32_t (*gchandleNew)(void* object, bool pinned);                // optional: keeps an object of ours alive
-    void (*gchandleFree)(uint32_t handle);                             // optional
+    uintptr_t (*gchandleNew)(void* object, bool pinned);               // optional: keeps an object of ours alive
+    void (*gchandleFree)(uintptr_t handle);                            // optional
 };
 constexpr size_t kArrayLength = 0x18, kArrayData = 0x20;  // Il2CppArray / MonoArray (64-bit): max_length, elements
 extern RuntimeApi il2cpp;
