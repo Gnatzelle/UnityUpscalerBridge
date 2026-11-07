@@ -58,9 +58,9 @@ static void LoadOwnIni() {
     PluginSection(section);
     ReadOptions(ini, section);
     Log("options from %ls (over OptiScaler's): BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, "
-        "JitterTransparents %d, UrpRenderScale %.2f, Reflex %d, Hudless %d", ini, g_opt.taa.load(), g_opt.fsr2.load(),
-        g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load(), g_opt.jitterTransparents.load(),
-        g_opt.urpRenderScale.load(), g_opt.reflex.load(), g_opt.hudless.load());
+        "JitterTransparents %d, UrpRenderScale %.2f, ReactiveMask %d, Reflex %d, Hudless %d", ini, g_opt.taa.load(),
+        g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load(), g_opt.jitterTransparents.load(),
+        g_opt.urpRenderScale.load(), g_opt.reactiveMask.load(), g_opt.reflex.load(), g_opt.hudless.load());
 }
 
 void LoadOptions() {
@@ -90,6 +90,7 @@ static void ReadOptions(const wchar_t* ini, const wchar_t* section) {
     get(L"Fsr1ToTaau", g_opt.fsr1Taau);
     get(L"ForceTaa", g_opt.forceTaa);
     get(L"JitterTransparents", g_opt.jitterTransparents);
+    get(L"ReactiveMask", g_opt.reactiveMask);
     get(L"Reflex", g_opt.reflex);
     get(L"Hudless", g_opt.hudless);
     wchar_t scale[32];
@@ -290,6 +291,10 @@ static void DrawStatusTab(void*) {
            "so the upscaler resolves their edges.\n"
            "Unticked: PPv1/PPv2 draw them unjittered (the engine default);\n"
            "try this if transparents shimmer.");
+    toggle("Reactive mask (HDRP)", g_opt.reactiveMask, "ReactiveMask", HdrpMaskAvailable(),
+           "Ticked: HDRP's mask of materials excluded from TAA (DLSS / FSR2\n"
+           "passes) goes to OptiScaler: DLSS's bias mask, FSR / XeSS's reactive\n"
+           "mask. Empty unless the game's materials use that flag.");
     a.Disabled(!UrpUpscaleAvailable());
     // Applied on release (or when Ctrl+click typing ends): every new render size recreates the upscaler, so not on
     // each frame of a drag.
@@ -341,9 +346,10 @@ static void DrawStatusTab(void*) {
         bool live = now - ft.lastTick < 1000;
         sprintf_s(line, "%s%s", ft.source ? ft.source : "?", live ? "" : "  (idle)");
         live ? a.Text(line) : a.TextDisabled(line);
-        sprintf_s(line, "  %ux%u -> %ux%u (%.0f%%), %s, exposure %s", in.inW, in.inH, in.outW, in.outH,
+        sprintf_s(line, "  %ux%u -> %ux%u (%.0f%%), %s, exposure %s, reactive mask %s", in.inW, in.inH, in.outW, in.outH,
                   in.outW ? 100.0f * static_cast<float>(in.inW) / static_cast<float>(in.outW) : 0.0f,
-                  in.quality < 5 ? kQuality[in.quality] : "?", in.flags & kAutoExposure ? "auto" : "from game");
+                  in.quality < 5 ? kQuality[in.quality] : "?", in.flags & kAutoExposure ? "auto" : "from game",
+                  ft.mask ? "yes" : "no");
         a.Text(line);
         // Always signed: "+0.123" / "-0.123" keep the row's width.
         sprintf_s(line, "  jitter %+.3f, %+.3f  mv scale %.0f, %.0f  evaluations %u", ft.last.jitterX, ft.last.jitterY,
@@ -364,6 +370,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
     g_opt.fsr1Taau = api->GetBool(plugin, "Fsr1ToTaau", false);
     g_opt.forceTaa = api->GetBool(plugin, "ForceTaa", g_opt.forceTaa);  // a per-game default may have set it
     g_opt.jitterTransparents = api->GetBool(plugin, "JitterTransparents", true);
+    g_opt.reactiveMask = api->GetBool(plugin, "ReactiveMask", false);
     g_opt.reflex = api->GetBool(plugin, "Reflex", false);
     g_opt.hudless = api->GetBool(plugin, "Hudless", false);
     g_opt.urpRenderScale = ClampRenderScale(api->GetFloat(plugin, "UrpRenderScale", 1.0f));

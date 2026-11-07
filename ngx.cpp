@@ -296,6 +296,9 @@ static bool Evaluate(const Frame& f, Feature& feature, void* target, void* outpu
     SetResource(p, "Depth", f.depth);
     SetResource(p, "MotionVectors", f.mv);
     SetResource(p, "ExposureTexture", f.exposure);
+    // Bias mask: DLSS's own input; also FSR's reactive mask (OptiScaler's D3D menus only count FSR.reactive as one).
+    SetResource(p, "DLSS.Input.Bias.Current.Color.Mask", f.mask);
+    SetResource(p, "FSR.reactive", f.mask);
     // OptiScaler's frame generation reads it at the next present, after our copy later in this frame (hudless.cpp).
     if (!g_vulkan) {
         bool flipped = false;
@@ -324,6 +327,7 @@ static bool Evaluate(const Frame& f, Feature& feature, void* target, void* outpu
     // First frames of a feature are transitional (HDRP's jitter starts at ~0); ~2 s later shows steady state.
     feature.source = f.source;
     feature.last = f.exec;
+    feature.mask = f.mask != nullptr;
     feature.lastTick = GetTickCount64();
     feature.lastQpc = now;
     // Jitter health: the same offset 120 evaluations running means the game's jitter is off or misread.
@@ -348,9 +352,9 @@ static bool Evaluate(const Frame& f, Feature& feature, void* target, void* outpu
 // records these as the states afterwards.
 static void SubmitD3D12(int slot, const Frame& f, bool copiedIntoOutput) {
     constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    UnityD3D12ResourceState states[5];
+    UnityD3D12ResourceState states[6];
     int n = 0;
-    for (void* input : {f.color, f.depth, f.mv, f.exposure})
+    for (void* input : {f.color, f.depth, f.mv, f.exposure, f.mask})
         if (input) states[n++] = {static_cast<ID3D12Resource*>(input), kRead, kRead};
     constexpr auto kOut = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     const auto out = copiedIntoOutput ? D3D12_RESOURCE_STATE_COPY_DEST : kOut;
@@ -598,6 +602,10 @@ void __stdcall OnRenderEvent(int, void* data) {
         *t = ResolveTexture(*t);
         lost = lost || (ref && !*t);
     }
+    // Optional: a lost mask only means evaluating without it. Not on Vulkan (it would need an image view).
+    queued.mask = g_vulkan ? nullptr : ResolveTexture(queued.mask);
+    static bool maskLogged;  // render thread
+    if (queued.mask && !maskLogged && (maskLogged = true)) Log("%s: bias colour mask passed (reactive mask)", queued.source);
     if (lost) {  // a texture gone (or not yet created) on the render thread: skip this frame, not the bridge
         static bool logged;  // render thread
         if (!logged && (logged = true)) Log("%s: a render buffer had no texture on the render thread, frame skipped", queued.source);

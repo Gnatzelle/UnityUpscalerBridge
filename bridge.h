@@ -174,6 +174,7 @@ struct Frame {
     bool optional;       // the game's own pass already ran (PPv2): a frame missing a texture just keeps its result
     float nearPlane, farPlane, fovY;  // the Unity camera's, for OptiScaler's FSR depth handling; 0 = unknown (TND)
     bool boundOutput;  // D3D11: output is the render target bound when the event runs (a render graph raster pass's)
+    void* mask;        // optional: HDRP's DLSS bias colour mask (OptiScaler's reactive mask for FSR / XeSS)
 };
 
 // One NGX feature per camera: games render several HDRP cameras per frame (Sons of the Forest: the DLSS camera plus
@@ -185,6 +186,7 @@ struct Feature {
     unsigned evaluations, lastUse;
     const char* source;  // last evaluation's, shown in the OptiScaler tab
     DLSSExec last;
+    bool mask;  // last evaluation had a reactive / bias mask (menu tab)
     ULONGLONG lastTick;
     LARGE_INTEGER lastQpc;          // previous evaluation, for FrameTimeDeltaInMsec and the history-gap reset
     float lastJitterX, lastJitterY;  // jitter health: a camera whose jitter never moves gets no sub-pixel detail
@@ -201,6 +203,7 @@ struct Options {
     std::atomic<float> urpRenderScale{1.0f};      // URP TAA games: below 1, render smaller and NGX upscales (TAAU)
     std::atomic<bool> log{true};        // UnityUpscalerBridge.log and its copy in OptiScaler's log
     std::atomic<bool> reflex{false};    // Reflex markers + sleep from Unity's player loop (D3D11 / D3D12)
+    std::atomic<bool> reactiveMask{false};  // opt-in: HDRP's DLSS bias colour mask handed on as the reactive mask
     std::atomic<bool> hudless{false};   // frame without UI for OptiScaler's frame generation ("Opti.Hudless")
     // PPv1/PPv2: global names of the camera motion vectors and depth (PpMotionVectors, PpDepth)
     char ppMotionVectors[64] = "_CameraMotionVectorsTexture", ppDepth[64] = "_CameraDepthTexture";
@@ -374,6 +377,7 @@ bool ResolveTnd(bool& absent);
 void** FindVtableSlot(void* dlssContext);
 void InstallHdrpHooks();
 bool HdrpDlssHooked();
+bool HdrpMaskAvailable();  // HDRP 14+ upscaler passes carry a bias colour mask
 bool HdrpFsr2Hooked();
 bool HdrpStpHooked();
 bool HdrpTaaHooked();

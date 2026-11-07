@@ -48,6 +48,7 @@ their own defaults.
 | `ForceTaa` | false | Turn TAA on in URP 14-17 / PPv2 games without it, or add TAA to the main camera of built-in games (not with MSAA) |
 | `UrpRenderScale` | 1.0 | URP TAA upscaling: render scale, 0.33 (1/3) - 1.0; 1.0 is off. Values like 0.67 snap to the exact ratio (1/1.5) |
 | `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
+| `ReactiveMask` | false | HDRP 14+: hand HDRP's mask of materials excluded from TAA to OptiScaler (DLSS bias mask, FSR / XeSS reactive mask) |
 | `Fsr1ToTaau` | false | HDRP: replace FSR 1 with a temporal upscale (experimental) |
 | `PpMotionVectors`, `PpDepth` | `_CameraMotionVectorsTexture`, `_CameraDepthTexture` | PPv1/PPv2 global texture names |
 | `Reflex` | false | Reflex latency markers and sleep from Unity's frame loop (D3D11 / D3D12, experimental) |
@@ -71,6 +72,12 @@ Visual Studio 2022 (x64 tools): run `build.bat`. It builds and runs `selftest.ex
 then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
+
+**Unreleased**
+- Reactive mask (option `ReactiveMask`, off by default): HDRP 14+'s mask of materials excluded from TAA, from its DLSS /
+  FSR2 passes, goes to OptiScaler as DLSS's bias mask and FSR / XeSS's reactive mask (D3D11 / D3D12). The menu tab
+  shows per camera whether one is passed.
+- Built-in pipeline Force TAA: its camera hooks run before the original (Mono: no frame of ours under game callbacks).
 
 **0.4.1**
 - Hudless, built-in pipeline: a camera is found without `Camera.main` (the last screen camera that is not UI-only);

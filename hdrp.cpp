@@ -84,7 +84,8 @@ static struct {
 // Queues one NGX evaluation on `cmd` (a CommandBuffer). Render size and jitter come from HDCamera and follow
 // HDRP's DLSS pass: jitter = -taaJitter.xy (pixels), MV scale = -render size.
 static bool QueueNgx(void* cmd, const uint8_t* cam, void* color, void* depth, void* mv, void* output,
-                     const float* viewport, bool reset, float preExposure, uint32_t flags, const char* source) {
+                     const float* viewport, bool reset, float preExposure, uint32_t flags, const char* source,
+                     void* mask = nullptr) {
     if (!cmd || !color || !depth || !mv || !output) return false;
     const float* jitter = reinterpret_cast<const float*>(cam + g_cam.jitter);
     uint32_t inW = *reinterpret_cast<const uint32_t*>(cam + g_cam.width);
@@ -93,6 +94,7 @@ static bool QueueNgx(void* cmd, const uint8_t* cam, void* color, void* depth, vo
     if (!inW || !inH || !outW || !outH) return false;  // a minimised window: NGX would fail and disable the bridge
     Frame& f = g_frames[g_frameIndex++ % 16];
     f = {color, depth, mv, nullptr, output};
+    f.mask = mask;
     f.key = cam;
     f.source = source;
     SetCamera(f, g_cam.camera != kNoField ? *reinterpret_cast<void* const*>(cam + g_cam.camera) : nullptr);
@@ -184,6 +186,7 @@ static struct {
     StpFn origStp;
     const MethodInfo *doDlssPass, *pixelWidth, *pixelHeight;
     size_t view, source, output, depth, mv;     // CameraResources.resources -> ViewResources (Texture refs)
+    size_t biasMask;                            // ViewResources.biasColorMask (HDRP 14+; kNoField before)
     size_t dlssReset, dlssExposure, dlssCam;    // DLSSPass.Parameters (reset/exposure: kNoField on HDRP 12)
     size_t drsArg;                              // SetupDRSScaling slot holding the settings pointer
     size_t drsQuality, drsForce, drsPercent;    // GlobalDynamicResolutionSettings
@@ -200,8 +203,10 @@ static bool QueueResources(void* cmd, const uint8_t* cam, const uint8_t* resourc
                            uint32_t flags, const char* source) {
     const uint8_t* view = resources + g_up.view;
     auto native = [&](size_t off) { return TextureRef(*reinterpret_cast<void* const*>(view + off)); };
+    // Pixels of materials marked "exclude from temporal upscalers and anti-aliasing" (null when HDRP made none).
+    void* mask = g_opt.reactiveMask && g_up.biasMask != kNoField ? native(g_up.biasMask) : nullptr;
     return QueueNgx(cmd, cam, native(g_up.source), native(g_up.depth), native(g_up.mv), native(g_up.output),
-                    reinterpret_cast<const float*>(cam + g_cam.viewport), reset, preExposure, flags, source);
+                    reinterpret_cast<const float*>(cam + g_cam.viewport), reset, preExposure, flags, source, mask);
 }
 
 // Always bridged, whatever DLSS device HDRP has (NVIDIA module, TND's stand-in, or none when forced): one path
@@ -461,6 +466,7 @@ static void InstallUpscalerHooks(void* hdrp, const char* ns) {
     g_up.output = FieldOffset(view, "output", true, ok);
     g_up.depth = FieldOffset(view, "depth", true, ok);
     g_up.mv = FieldOffset(view, "motionVectors", true, ok);
+    g_up.biasMask = OptionalOffset(view, "biasColorMask", true);
     if (!ok) return Log("UpscalerResources changed, DLSS/FSR2/STP paths off");
 
     bool dlss = false, forced = false, sized = false, frames = false, optimal = false, stp = false, fsr2 = false;
@@ -607,6 +613,7 @@ void InstallHdrpHooks() {
 }
 
 bool HdrpDlssHooked() { return g_up.dlssHooked; }
+bool HdrpMaskAvailable() { return g_up.biasMask != kNoField && (g_up.dlssHooked || HdrpFsr2Hooked()); }
 bool HdrpFsr2Hooked() { return g_up.origFsr2[0] || g_up.origFsr2[1]; }
 bool HdrpStpHooked() { return g_up.origStp != nullptr; }
 bool HdrpTaaHooked() { return g_taa.origExecute != nullptr; }
