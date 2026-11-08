@@ -77,7 +77,7 @@ using DestroyImageViewFn = void(__stdcall*)(VkHandle device, VkHandle view, cons
 constexpr uint32_t kAspectColor = 1, kAspectDepth = 2;
 constexpr uint32_t kLayoutGeneral = 1, kLayoutDepthReadOnly = 4, kLayoutShaderReadOnly = 5;
 constexpr uint32_t kStageCompute = 0x800, kAccessShaderRead = 0x20, kAccessShaderWrite = 0x40;
-constexpr uint32_t kLayoutUndefined = 0, kLayoutTransferDst = 7, kStageTransfer = 0x1000, kAccessTransferRead = 0x800,
+constexpr uint32_t kLayoutUndefined = 0, kLayoutTransferSrc = 6, kLayoutTransferDst = 7, kStageTransfer = 0x1000, kAccessTransferRead = 0x800,
                    kAccessTransferWrite = 0x1000;
 constexpr uint32_t kUsageTransferSrc = 1, kUsageTransferDst = 2, kUsageSampled = 4, kUsageStorage = 8;
 constexpr uint32_t kFormatFeatureStorageImage = 2, kMemoryDeviceLocal = 1;
@@ -210,6 +210,7 @@ bool VulkanAttach(IUnityInterfaces* interfaces) {
     if (g_vk.unity->configureEvent) {
         const UnityVulkanPluginEventConfig config{2, 0, 1 | 4 | 8};
         g_vk.unity->configureEvent(kNgxEvent, &config);
+        g_vk.unity->configureEvent(kNgxEvent + 1, &config);  // copy events
         for (int slot = 0; slot < 16; slot++) g_vk.unity->configureEvent(kGlEvent + slot, &config);  // PPv1
     }
     return g_vulkan = g_vk.createView && g_vk.destroyView;
@@ -381,4 +382,29 @@ void VulkanFinish(void* cmd, bool evaluated) {
     VkImageCopy region{{kAspectColor, 0, 0, 1}, {}, {kAspectColor, 0, 0, 1}, {}, {pending.twin->width, pending.twin->height, 1}};
     g_vk.fn.copy(cmd, pending.twin->image, kLayoutGeneral, dst.image, kLayoutTransferDst, 1, &region);
     pending.twin->copied = true;
+}
+
+// A copy event (URP's TAA turned into a copy): recorded into Unity's command buffer, Unity putting both images into
+// transfer layouts. Images of different sizes or formats are skipped (Vulkan has no silent no-op like D3D11).
+void VulkanCopy(void* dstNative, void* srcNative) {
+    VkHandle cmd = g_vk.fn.copy ? VulkanBegin() : nullptr;
+    UnityVulkanImage src{}, dst{};
+    if (!cmd || !g_vk.unity->accessTexture(srcNative, nullptr, 0, 0, 0, kAccessObserveOnly, &src) ||
+        !g_vk.unity->accessTexture(dstNative, nullptr, 0, 0, 0, kAccessObserveOnly, &dst))
+        return;
+    if (src.extent.width != dst.extent.width || src.extent.height != dst.extent.height || src.format != dst.format ||
+        src.samples != dst.samples) {
+        static bool logged;  // render thread
+        if (!logged && (logged = true))
+            Log("Vulkan copy skipped: %ux%u format %u -> %ux%u format %u do not match", src.extent.width,
+                src.extent.height, src.format, dst.extent.width, dst.extent.height, dst.format);
+        return;
+    }
+    if (!g_vk.unity->accessTexture(srcNative, nullptr, kLayoutTransferSrc, kStageTransfer, kAccessTransferRead,
+                                   kAccessPipelineBarrier, &src) ||
+        !g_vk.unity->accessTexture(dstNative, nullptr, kLayoutTransferDst, kStageTransfer, kAccessTransferWrite,
+                                   kAccessPipelineBarrier, &dst))
+        return;
+    VkImageCopy region{{kAspectColor, 0, 0, 1}, {}, {kAspectColor, 0, 0, 1}, {}, {src.extent.width, src.extent.height, 1}};
+    g_vk.fn.copy(cmd, src.image, kLayoutTransferSrc, dst.image, kLayoutTransferDst, 1, &region);
 }

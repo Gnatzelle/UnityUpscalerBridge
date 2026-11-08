@@ -59,10 +59,12 @@ struct AssetSwap {
     int filter = 0;
 };
 
-// `d3d12`: the caller's upscaling path also works on D3D12 (URP 14-16; URP 17 when the FSR pass's attachment is found).
-static AssetSwap SwapAsset(void* camera, bool taa, bool d3d12) {
+// `explicitOutput`: the caller's upscaling path also works without D3D11's bound-target query, on D3D12 / Vulkan (URP
+// 14-16; URP 17 when the FSR pass's attachment is found).
+static AssetSwap SwapAsset(void* camera, bool taa, bool explicitOutput) {
     AssetSwap swap;
-    bool api = D3D11Renderer() || (d3d12 && UrpRenderer() == kRendererD3D12);
+    int r = UrpRenderer();
+    bool api = r == kRendererD3D11 || (explicitOutput && (r == kRendererD3D12 || r == kRendererVulkan));
     if (!g_asset.ok || !g_opt.taa || g_disabled || !camera || !api) return swap;
     uint8_t* asset = reinterpret_cast<uint8_t* (*)(const MethodInfo*)>(Code(g_asset.getAsset))(g_asset.getAsset);
     if (!asset) return swap;
@@ -112,11 +114,19 @@ static int UrpRenderer() {
     return g_urpRenderer;
 }
 static bool D3D11Renderer() { return UrpRenderer() == kRendererD3D11; }
-static bool Up17D3D12();
-// URP TAA and Force TAA: D3D11, or D3D12 through ngx.cpp's output twin; a URP 17 upscaling frame on D3D12 needs the FSR
-// pass's attachment (else it keeps URP's passes).
+static bool Up17Attachment();
+static bool GraphRetype();
+// URP 14-16 TAA and Force TAA: D3D11, or D3D12 / Vulkan through ngx.cpp's / ngx_vk.cpp's output twin.
+static bool Taa14Renderer() {
+    int r = UrpRenderer();
+    return r == kRendererD3D11 || r == kRendererD3D12 || r == kRendererVulkan;
+}
+// URP 17: the same, D3D12 / Vulkan only with the bridged passes out of native render passes (GraphRetype); an
+// upscaling frame there also needs the FSR pass's attachment (else it keeps URP's passes).
 static bool TaaRenderer(bool upscale) {
-    return UrpRenderer() == kRendererD3D11 || (UrpRenderer() == kRendererD3D12 && (!upscale || Up17D3D12()));
+    int r = UrpRenderer();
+    return r == kRendererD3D11 ||
+           ((r == kRendererD3D12 || r == kRendererVulkan) && GraphRetype() && (!upscale || Up17Attachment()));
 }
 
 // A frame from URP's camera data; `upscale`: output at the camera's pixel size (STP), else at render size (TAA).
@@ -246,7 +256,7 @@ static struct {
     PassFn origSetup, origFsr;
     bool ready;  // hooks requested (Mono installs them when the game first compiles the passes, i.e. after we enable FSR)
     size_t setupSrc, fsrSrc;  // the passes' sourceTexture
-    // D3D12 (no bound-state query): the FSR pass's color attachment, through the render graph pass its command buffer
+    // D3D12 / Vulkan (no bound-state query): the FSR pass's color attachment, through the render graph pass its command buffer
     // runs: BaseCommandBuffer.m_ExecutingPass -> RenderGraphPass.colorBufferAccess[0].textureHandle.
     size_t executingPass, colorAccess, accessHandle;
     bool attachment;
@@ -261,7 +271,7 @@ static bool Upscale17(const uint8_t* cd) {
            *reinterpret_cast<const float*>(cd + g_up17.cdScale) < 0.99f;
 }
 
-static bool Up17D3D12() { return g_up17.attachment; }
+static bool Up17Attachment() { return g_up17.attachment && GraphRetype(); }
 
 static void HookedSetupPass(void* self, uint8_t* data, uint8_t* ctx, const MethodInfo* method) {
     if (g_up17.pending) g_up17.lastSource = HandleNative(data + g_up17.setupSrc);
@@ -270,10 +280,67 @@ static void HookedSetupPass(void* self, uint8_t* data, uint8_t* ctx, const Metho
 
 static void HookedFsrPass(void* self, uint8_t* data, uint8_t* ctx, const MethodInfo* method);
 
+// --- Render graph: the bridged passes out of native render passes (D3D12 / Vulkan) ---
+// Unity 6's render graph runs every raster pass inside a native render pass (BeginRenderPass). NGX's event flushes
+// Unity's D3D12 list or ends Vulkan's render pass, and a flush inside a render pass removed the D3D12 device (the UI
+// capture once inside URP's UI pass). So for a graph whose TAA is the bridge's, the TAA and FSR passes are turned into
+// unsafe passes just before the graph compiles: render targets set plainly, no render pass, as URP 14-16. The
+// compile cache's hash includes the type, so a cached raster compile is not reused.
+static struct {
+    void (*orig)(void* graph, const MethodInfo* method);
+    size_t passes, type;                  // RenderGraph.m_RenderPasses, RenderGraphPass.type
+    size_t items = kNoField, size, data;  // List._items / _size, BaseRenderGraphPass.data (from the first graph)
+    void *taaData, *fsrData;              // pass-data classes of the passes to retype
+    bool retype;                          // main thread: the graph being recorded has the bridge's TAA
+} g_rg;
+constexpr int kPassUnsafe = 0, kPassRaster = 1;  // RenderGraphPassType
+static bool GraphRetype() { return g_rg.orig != nullptr; }
+
+static void HookedGraphExecute(uint8_t* graph, const MethodInfo* method) {
+    if (g_rg.retype) {
+        g_rg.retype = false;
+        auto* list = *reinterpret_cast<uint8_t**>(graph + g_rg.passes);
+        if (list && g_rg.items == kNoField) {
+            bool ok = true;
+            size_t size = FieldOffset(ObjectClass(list), "_size", false, ok), items = FieldOffset(ObjectClass(list), "_items", false, ok);
+            if (ok) g_rg.size = size, g_rg.items = items;
+        }
+        auto* items = list && g_rg.items != kNoField ? *reinterpret_cast<uint8_t**>(list + g_rg.items) : nullptr;
+        int n = items ? *reinterpret_cast<int32_t*>(list + g_rg.size) : 0, retyped = 0;
+        for (int i = 0; i < n; i++) {
+            auto* pass = reinterpret_cast<uint8_t**>(items + kArrayData)[i];
+            if (pass && g_rg.data == 0) g_rg.data = OptionalOffset(ObjectClass(pass), "data", false);
+            void* data = pass && g_rg.data != kNoField ? *reinterpret_cast<void**>(pass + g_rg.data) : nullptr;
+            void* klass = data ? ObjectClass(data) : nullptr;
+            auto* type = pass ? reinterpret_cast<int32_t*>(pass + g_rg.type) : nullptr;
+            if (klass && (klass == g_rg.taaData || klass == g_rg.fsrData) && *type == kPassRaster)
+                *type = kPassUnsafe, retyped++;
+        }
+        static bool logged;  // main thread
+        if (!logged && (logged = true))
+            Log("URP render graph: %d TAA / FSR pass(es) of %d run outside native render passes%s", retyped, n,
+                g_rg.items == kNoField || g_rg.data == kNoField ? " (List or pass data layout unknown)" : "");
+    }
+    g_rg.orig(graph, method);
+}
+
+static void InstallGraphRetype(void* taaData) {
+    const char* ns = "UnityEngine.Rendering.RenderGraphModule";
+    void* graph = FindClass(ns, "RenderGraph");
+    // Public and called from URP's assembly (the internal Execute it calls first could be inlined into it).
+    const MethodInfo* execute = graph ? il2cpp.methodFromName(graph, "EndRecordingAndExecute", 0) : nullptr;
+    bool ok = execute && !IsStub(execute) && taaData;
+    g_rg.passes = FieldOffset(graph, "m_RenderPasses", false, ok);
+    g_rg.type = FieldOffset(FindClass(ns, "RenderGraphPass"), "<type>k__BackingField", false, ok);
+    g_rg.taaData = taaData;
+    if (!ok || !Hook(execute, reinterpret_cast<void*>(&HookedGraphExecute), &g_rg.orig))
+        Log("URP render graph: pass types not reachable, URP 17 TAA stays D3D11 only");
+}
+
 // --- TAA (TemporalAA.Render) ---
 // Record keeps the camera's frame; the TAA blit's execute (TemporalAA's first TaaPassData lambda) queues NGX into its
 // destination instead; the history copy after it still runs (harmless). The destination is a plain render target:
-// D3D11 and D3D12 write it through ngx.cpp's output twin; on Vulkan (no twin) URP's TAA runs.
+// D3D12 and Vulkan write it through an output twin.
 static struct {
     TaaRecordFn origRecord;
     PassFn origExecute;
@@ -287,6 +354,7 @@ static void HookedUrpTaaRecord(void* renderGraph, void* material, uint8_t* cd, v
     bool upscale = Upscale17(cd);
     g_urpTaa.pending = !g_disabled && g_opt.taa && cd && TaaRenderer(upscale) ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
     if (upscale && g_urpTaa.pending) *reinterpret_cast<float*>(cd + g_up17.cdSharpness) = 0.0f;  // see NoFinalSharpening
+    g_rg.retype = g_urpTaa.pending && !D3D11Renderer();
     g_urpTaa.origRecord(renderGraph, material, cd, src, depth, mv, dst, method);
 }
 
@@ -350,7 +418,8 @@ static void InstallUrp17Upscale(void* cameraData) {
     const MethodInfo* fsr = fsrPass ? FindPass(fsrPass, "PostProcessingFinalFSRScalePassData") : nullptr;
     bool ok = setup && fsr && g_asset.ok;
     g_up17.setupSrc = FieldOffset(setup ? il2cpp.classFromType(il2cpp.methodGetParam(setup, 0)) : nullptr, "sourceTexture", false, ok);
-    g_up17.fsrSrc = FieldOffset(fsr ? il2cpp.classFromType(il2cpp.methodGetParam(fsr, 0)) : nullptr, "sourceTexture", false, ok);
+    g_rg.fsrData = fsr ? il2cpp.classFromType(il2cpp.methodGetParam(fsr, 0)) : nullptr;
+    g_up17.fsrSrc = FieldOffset(g_rg.fsrData, "sourceTexture", false, ok);
     g_up17.cdScale = FieldOffset(cameraData, "renderScale", false, ok);
     g_up17.cdScaling = FieldOffset(cameraData, "imageScalingMode", false, ok);
     g_up17.cdFilter = FieldOffset(cameraData, "upscalingFilter", false, ok);
@@ -367,7 +436,7 @@ static void InstallUrp17Upscale(void* cameraData) {
     g_up17.attachment = ok && g_up17.executingPass != kNoField && g_up17.colorAccess != kNoField &&
                         g_up17.accessHandle != kNoField;
     Log("URP TAA upscaling: %s", !ok ? "unavailable"
-                                 : g_up17.attachment ? "available (UrpRenderScale, or the game's own render scale; D3D11 / D3D12)"
+                                 : g_up17.attachment ? "available (UrpRenderScale, or the game's own render scale; D3D11 / D3D12 / Vulkan)"
                                                      : "available (UrpRenderScale, or the game's own render scale; D3D11 only)");
 }
 
@@ -384,10 +453,11 @@ static bool InstallUrpTaa() {
     g_urpTaa.mv = FieldOffset(data, "srcMotionVectorTex", false, ok);
     bool ctxStruct = ResolveContext(il2cpp.classFromType(il2cpp.methodGetParam(execute, 1)), g_urpTaa.ctxCmd, g_urpTaa.wrapped, ok);
     if (!ok) return Log("URP TAA found but its API changed, URP TAA path off"), false;
+    InstallGraphRetype(data);
     if (!Hook(record, reinterpret_cast<void*>(&HookedUrpTaaRecord), &g_urpTaa.origRecord) ||
         !Hook(execute, reinterpret_cast<void*>(&HookedUrpTaaExecute), &g_urpTaa.origExecute))
         return Log("URP TAA path off"), false;
-    Log("hooked URP TAA (TemporalAA.Render, %s): context %s, cmd +0x%zX/+0x%zX (D3D11 / D3D12)", il2cpp.methodGetName(execute),
+    Log("hooked URP TAA (TemporalAA.Render, %s): context %s, cmd +0x%zX/+0x%zX (D3D11 / D3D12 / Vulkan)", il2cpp.methodGetName(execute),
         ctxStruct ? "struct" : "class", g_urpTaa.ctxCmd, g_urpTaa.wrapped);
     return true;
 }
@@ -420,7 +490,7 @@ static uint8_t* HookedCreateCameraData(void* frameData, void* camera, void* addi
     // TAA if the camera runs post-processing (URP's TAA is part of it) and its own mode is TAA or Force TAA switches it.
     AssetSwap swap;
     if (auto* extra = static_cast<uint8_t*>(additionalData); g_up17.ready && extra && extra[g_up17.ownPost])
-        swap = SwapAsset(camera, g_opt.forceTaa || *reinterpret_cast<int*>(extra + g_up17.ownAa) == kUrpTaa, Up17D3D12());
+        swap = SwapAsset(camera, g_opt.forceTaa || *reinterpret_cast<int*>(extra + g_up17.ownAa) == kUrpTaa, Up17Attachment());
     OnExit restore{[&] { RestoreAsset(swap); }};
     uint8_t* cd = g_urpForce.orig(frameData, camera, additionalData, method);
     auto field = [&](size_t offset) { return reinterpret_cast<int*>(cd + offset); };
@@ -461,7 +531,7 @@ static bool ResolveCameraData(void* cameraData, bool isStruct) {
 // --- URP 14-16 TAA (TemporalAA.ExecutePass, no render graph) ---
 // ExecutePass(cmd, material, ref CameraData, RTHandle source, RTHandle destination, RenderTexture motionVectors) is
 // replaced by NGX writing `destination`; depth is the renderer's depth copy (_CameraDepthTexture, what URP's TAA
-// shader samples), else its depth attachment. D3D11 / D3D12, as URP 17's TAA path (no Vulkan output twin).
+// shader samples), else its depth attachment. D3D11 / D3D12 / Vulkan, as URP 17's TAA path.
 using Taa14Fn = void (*)(void* cmd, void* material, uint8_t* cd, uint8_t* source, uint8_t* destination, void* mv,
                          const MethodInfo* method);
 static struct {
@@ -526,7 +596,7 @@ static void HookedTaa14(void* cmd, void* material, uint8_t* cd, uint8_t* source,
     bool upscale = g_urpUp.ready && cd && *reinterpret_cast<int*>(cd + g_urpUp.cdScaling) == kScalingUpscale &&
                    *reinterpret_cast<int*>(cd + g_urpUp.cdFilter) == kCameraFilterFsr &&
                    *reinterpret_cast<float*>(cd + g_urpUp.cdScale) < 0.99f;
-    Frame* f = !g_disabled && g_opt.taa && cd && cmd && TaaRenderer(false) ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
+    Frame* f = !g_disabled && g_opt.taa && cd && cmd && Taa14Renderer() ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
     if (f) {
         auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_urp14.renderer);
         bool universal = renderer && ObjectClass(renderer) == g_urp14.universalRenderer;
@@ -573,7 +643,7 @@ static void InstallUrp14Taa(void* cameraData) {
     g_urp14.depthAttachment = FieldOffset(g_urp14.universalRenderer, "m_CameraDepthAttachment", false, ok);
     if (!ok) return Log("URP 14-16 TAA found but its API changed, URP TAA path off");
     if (!Hook(execute, reinterpret_cast<void*>(&HookedTaa14), &g_urp14.orig)) return Log("URP 14-16 TAA path off");
-    Log("hooked URP 14-16 TAA (TemporalAA.ExecutePass): CameraData struct, renderer +0x%zX, RTHandle.m_RT +0x%zX (D3D11 / D3D12)",
+    Log("hooked URP 14-16 TAA (TemporalAA.ExecutePass): CameraData struct, renderer +0x%zX, RTHandle.m_RT +0x%zX (D3D11 / D3D12 / Vulkan)",
         g_urp14.renderer, g_urp14.rt);
     InstallUrp14ForceTaa(cameraData);
 }
@@ -597,7 +667,7 @@ static void HookedInitCamera(void* camera, uint8_t* additional, bool resolveFina
     int* aa = additional ? reinterpret_cast<int*>(additional + g_urp14Force.aa) : nullptr;
     int original = aa ? *aa : 0;
     bool force = aa && g_urp14Force.additionalSeen && g_opt.forceTaa && g_opt.taa && !g_disabled && original != kUrpTaa &&
-                 camera && TaaRenderer(false) && CameraTypeOf(camera) == kCameraGame && CanForceTaa();
+                 camera && Taa14Renderer() && CameraTypeOf(camera) == kCameraGame && CanForceTaa();
     if (force) *aa = kUrpTaa;
     // Upscaling: game cameras that will run TAA (post-processing on, TAA their own or forced) get the render scale and
     // FSR filter (see SwapAsset).
@@ -693,12 +763,12 @@ void InstallUrpHooks() {
 
 bool UrpStpHooked() { return g_stp.origRecord != nullptr; }
 bool UrpTaaHooked() { return g_urpTaa.origRecord != nullptr || g_urp14.orig != nullptr; }
-// TAA upscaling: URP 14-16 on D3D11 / D3D12, URP 17 on D3D11 (D3D12 with the FSR pass's attachment). The same
-// renderer the gates use (SystemInfo under Wine), as the main thread found it; unknown until URP has set up a camera.
+// TAA upscaling: URP 14-16 on D3D11 / D3D12 / Vulkan, URP 17 on D3D11 (D3D12 / Vulkan with the FSR pass's
+// attachment). The same renderer the gates use (SystemInfo under Wine), as the main thread found it; unknown until URP has set up a camera.
 bool UrpUpscaleAvailable() {
     int renderer = g_urpRenderer;
     bool d3d11 = renderer == kRendererD3D11;
-    return (g_urpUp.ready && (d3d11 || renderer == kRendererD3D12)) ||
-           (g_up17.ready && (d3d11 || (renderer == kRendererD3D12 && g_up17.attachment)));
+    bool other = renderer == kRendererD3D12 || renderer == kRendererVulkan;
+    return (g_urpUp.ready && (d3d11 || other)) || (g_up17.ready && (d3d11 || (other && Up17Attachment())));
 }
 bool UrpForceTaaAvailable() { return g_urpForce.orig != nullptr || g_urp14Force.origCamera != nullptr; }

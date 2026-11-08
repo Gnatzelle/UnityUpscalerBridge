@@ -358,6 +358,7 @@ unsigned long long VulkanCompleted();
 void* VulkanBegin();
 bool VulkanResources(void* cmd, const Frame& f, Frame& out);
 void VulkanFinish(void* cmd, bool evaluated);  // after NGX: copies an output twin into the game's texture
+void VulkanCopy(void* dstNative, void* srcNative);  // render thread, in a copy event
 // runtime.cpp
 void* FindClass(const char* ns, const char* name);
 size_t FieldOffset(void* klass, const char* name, bool valueType, bool& ok);

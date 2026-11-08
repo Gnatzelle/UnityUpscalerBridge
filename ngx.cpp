@@ -707,6 +707,7 @@ void* TextureHandleRef(const uint8_t* handle, const MethodInfo* toRenderTexture,
 bool Dx11Desc(void* resource, D3D11_TEXTURE2D_DESC& desc) {
     desc = {};
     ID3D11Texture2D* t = nullptr;
+    if (g_vulkan || UnityRenderer() == kRendererVulkan) return false;  // a VkImage*, not a COM object
     if (!resource || RenderBuffersOf(resource) || FAILED(static_cast<IUnknown*>(resource)->QueryInterface(IID_PPV_ARGS(&t))))
         return false;  // a render-buffer reference is only resolved on the render thread
     t->GetDesc(&desc);
@@ -976,7 +977,7 @@ void IssueEvent(void* cmd, void (__stdcall* callback)(int, void*), int eventId, 
 
 void IssueNgxEvent(void* cmd, Frame* frame) { IssueEvent(cmd, &OnRenderEvent, kNgxEvent, frame); }
 
-// A plain GPU copy recorded into a command buffer (D3D11 / D3D12): replaces a pass whose work NGX does later.
+// A plain GPU copy recorded into a command buffer (D3D11 / D3D12 / Vulkan): replaces a pass whose work NGX does later.
 static struct CopyJob {
     void *dst, *src;
 } g_copies[16];
@@ -990,7 +991,11 @@ static void __stdcall OnCopyEvent(int, void* data) {
     // D3D12: recorded in our own list, Unity putting the two textures into copy states first. The copy can come
     // before the frame's first NGX event, so the API is found here from the texture itself (Unity's renderer query
     // is -1 under Wine, and rescans modules there).
-    static int api;  // render thread: 0 unknown, 11, 12
+    static int api;  // render thread: 0 unknown, 11, 12, 1 Vulkan (a VkImage* cannot be probed with QueryInterface)
+    if (!api && !g_unityInterfaces) g_unityInterfaces = InterfacesFromLoadedPlugin();
+    if (!api && UnityRenderer() == kRendererVulkan) api = DetectApi(dstNative) ? 1 : -1;
+    if (api == 1) return VulkanCopy(dstNative, srcNative);
+    if (api < 0) return;
     if (!api) {
         ID3D12Resource* probe = nullptr;
         api = SUCCEEDED(static_cast<IUnknown*>(dstNative)->QueryInterface(IID_PPV_ARGS(&probe))) ? 12 : 11;

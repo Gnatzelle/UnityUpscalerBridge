@@ -33,7 +33,8 @@ in the game's build: Vulkan works only when it is listed, D3D12 also works when 
 ## Gaps
 
 - Not tested: HDRP on Vulkan (no HDRP game here has Vulkan in its build).
-- Not supported yet: Post Processing v2 on D3D12 and Vulkan, URP 17 TAA upscaling on D3D12.
+- Not tested: URP TAA on Vulkan; URP 17 TAA and TAA upscaling on D3D12.
+- Not supported yet: Post Processing v2 on Vulkan.
 
 ## Checking a game
 

@@ -13,9 +13,9 @@ cannot handle is left to the game.
 |---|---|---|---|---|
 | HDRP 12-17 | DLSS, FSR 2, STP, TAA (as DLAA) | yes | yes | untested |
 | URP 17 (Unity 6) | STP upscaling | yes | yes | yes |
-| URP 14-17 | TAA (as DLAA) | yes | yes | no |
-| URP 14-16 | TAA upscaling (`UrpRenderScale`) | yes | yes | no |
-| URP 17 | TAA upscaling (`UrpRenderScale`) | yes | no | no |
+| URP 14-17 | TAA (as DLAA) | yes | yes | untested |
+| URP 14-16 | TAA upscaling (`UrpRenderScale`) | yes | yes | untested |
+| URP 17 | TAA upscaling (`UrpRenderScale`) | yes | untested | untested |
 | Built-in + Post Processing v1 | TAA | yes | yes | yes |
 | Built-in + Post Processing v2 | TAA | yes | yes | no |
 | Built-in, no post-processing stack | TAA of the bridge's own (`ForceTaa`, main camera) | yes | yes | yes |
@@ -81,6 +81,10 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 - PPv2 TAA on D3D12: PPv2's TAA runs, then its source and result (raw copies) and Unity's camera motion vectors and
   depth go into textures of ours for NGX, and the result is copied back. 4x32-bit float frames keep PPv2's result, as
   on D3D11.
+- URP TAA on Vulkan, URP 17 TAA upscaling on D3D12 / Vulkan (untested): the FSR pass's output from its render graph
+  pass, TAA's copy recorded into Unity's Vulkan command buffer.
+- URP 17 on D3D12 / Vulkan: the bridged TAA and FSR passes run outside native render passes (NGX's event inside one
+  can remove the D3D12 device).
 - Mono: GC handles through `mono_gchandle_new_v2` / `free_v2` (Unity's handles are pointers; freeing a truncated one
   crashed R.E.P.O. when a fifth camera reused a texture slot).
 

@@ -203,8 +203,6 @@ const char* CompatSummary(char* buf, size_t size) {
         // Paths that are hooked but cannot run on this API.
         if (pp2 && !hdrp && !urpStp && !urpTaa && !pp1 && renderer == kRendererVulkan)
             return snprintf(buf, size, "Not compatible on Vulkan: Post Processing v2 TAA needs D3D11 or D3D12"), buf;
-        if (urpTaa && !hdrp && !urpStp && !pp1 && !pp2 && renderer == kRendererVulkan)
-            return snprintf(buf, size, "Not compatible on Vulkan: URP TAA needs D3D11 or D3D12"), buf;
         const char* what = hdrp ? (HdrpDlssHooked() ? "DLSS, FSR 2, STP or TAA" : "TAA")
                          : urpStp && urpTaa ? "STP or TAA" : urpStp ? "STP upscaling" : "TAA";
         bool taaOnly = !hdrp && !urpStp;
@@ -256,7 +254,7 @@ static void DrawStatusTab(void*) {
     };
     hooked("HDRP DLSS", HdrpDlssHooked());
     hooked("URP STP", UrpStpHooked());
-    hooked("URP TAA (URP 14-17, D3D11)", UrpTaaHooked());
+    hooked("URP TAA (URP 14-17)", UrpTaaHooked());
     hooked("PPv2 TAA (built-in pipeline, D3D11 / D3D12)", Ppv2Hooked());
     hooked("PPv1 TAA (built-in pipeline)", Ppv1Hooked());
     hooked("TND DLSSContext (fallback)", g_game.origExecute != nullptr);
@@ -310,7 +308,7 @@ static void DrawStatusTab(void*) {
     a.ItemTooltip(UrpUpscaleAvailable() ? "Below 1.00: URP renders at this scale and the TAA frame is\n"
                                           "upscaled to the output by OptiScaler\n"
                                           "(needs TAA, the game's or Force TAA).\n1.00: off."
-                                        : "Needs URP TAA: URP 14-16 on D3D11 / D3D12, URP 17 on D3D11");
+                                        : "Needs URP TAA (URP 17 on D3D12 / Vulkan: the render graph pass fields)");
     a.Disabled(false);
     toggle("HDRP FSR 1 -> TAAU (experimental)", g_opt.fsr1Taau, "Fsr1ToTaau", Fsr1SwapAvailable(),
            "Ticked: when the game uses HDRP's FSR 1 with TAA, TAA upscales to\n"
