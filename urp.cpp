@@ -59,7 +59,7 @@ struct AssetSwap {
     int filter = 0;
 };
 
-// `d3d12`: the caller's upscaling path also works on D3D12 (URP 14-16; URP 17 reads the FSR pass's bound target).
+// `d3d12`: the caller's upscaling path also works on D3D12 (URP 14-16; URP 17 when the FSR pass's attachment is found).
 static AssetSwap SwapAsset(void* camera, bool taa, bool d3d12) {
     AssetSwap swap;
     bool api = D3D11Renderer() || (d3d12 && UrpRenderer() == kRendererD3D12);
@@ -111,11 +111,12 @@ static int UrpRenderer() {
     if (g_urpRenderer < 0) g_urpRenderer = MainThreadRenderer();
     return g_urpRenderer;
 }
-// TAA upscaling reads the FSR pass's bound target and copies with D3D11: D3D11 only.
 static bool D3D11Renderer() { return UrpRenderer() == kRendererD3D11; }
-// URP TAA and Force TAA: D3D11, or D3D12 through ngx.cpp's output twin; an upscaling frame on D3D12 keeps URP's passes.
+static bool Up17D3D12();
+// URP TAA and Force TAA: D3D11, or D3D12 through ngx.cpp's output twin; a URP 17 upscaling frame on D3D12 needs the FSR
+// pass's attachment (else it keeps URP's passes).
 static bool TaaRenderer(bool upscale) {
-    return UrpRenderer() == kRendererD3D11 || (UrpRenderer() == kRendererD3D12 && !upscale);
+    return UrpRenderer() == kRendererD3D11 || (UrpRenderer() == kRendererD3D12 && (!upscale || Up17D3D12()));
 }
 
 // A frame from URP's camera data; `upscale`: output at the camera's pixel size (STP), else at render size (TAA).
@@ -245,6 +246,10 @@ static struct {
     PassFn origSetup, origFsr;
     bool ready;  // hooks requested (Mono installs them when the game first compiles the passes, i.e. after we enable FSR)
     size_t setupSrc, fsrSrc;  // the passes' sourceTexture
+    // D3D12 (no bound-state query): the FSR pass's color attachment, through the render graph pass its command buffer
+    // runs: BaseCommandBuffer.m_ExecutingPass -> RenderGraphPass.colorBufferAccess[0].textureHandle.
+    size_t executingPass, colorAccess, accessHandle;
+    bool attachment;
     Frame* pending;           // main thread: the TAA pass's frame, finished at the FSR pass
     void* lastSource;         // main thread: the scaling setup's (linear) source
 } g_up17;
@@ -255,6 +260,8 @@ static bool Upscale17(const uint8_t* cd) {
            *reinterpret_cast<const int*>(cd + g_up17.cdFilter) == kCameraFilterFsr &&
            *reinterpret_cast<const float*>(cd + g_up17.cdScale) < 0.99f;
 }
+
+static bool Up17D3D12() { return g_up17.attachment; }
 
 static void HookedSetupPass(void* self, uint8_t* data, uint8_t* ctx, const MethodInfo* method) {
     if (g_up17.pending) g_up17.lastSource = HandleNative(data + g_up17.setupSrc);
@@ -306,21 +313,31 @@ static void HookedUrpTaaExecute(void* self, uint8_t* data, uint8_t* ctx, const M
     g_urpTaa.origExecute(self, data, ctx, method);
 }
 
+static void* FsrAttachment(const uint8_t* ctx) {
+    auto* cmd = *reinterpret_cast<uint8_t* const*>(ctx + g_urpTaa.ctxCmd);
+    auto* pass = cmd ? *reinterpret_cast<uint8_t**>(cmd + g_up17.executingPass) : nullptr;
+    auto* access = pass ? *reinterpret_cast<uint8_t**>(pass + g_up17.colorAccess) : nullptr;
+    if (!access || *reinterpret_cast<uintptr_t*>(access + kArrayLength) == 0) return nullptr;
+    return HandleNative(access + kArrayData + g_up17.accessHandle);
+}
+
 static void HookedFsrPass(void* self, uint8_t* data, uint8_t* ctx, const MethodInfo* method) {
     Frame* f = g_up17.pending;
     g_up17.pending = nullptr;
     if (f && !g_disabled) {
         f->color = g_up17.lastSource ? g_up17.lastSource : HandleNative(data + g_up17.fsrSrc);
-        f->output = nullptr, f->boundOutput = true;
+        bool bound = D3D11Renderer();
+        f->output = bound ? nullptr : FsrAttachment(ctx), f->boundOutput = bound;
         void* cmd = ContextCmd(ctx, g_urpTaa.ctxCmd, g_urpTaa.wrapped);
         static bool logged;  // main thread
         if (D3D11_TEXTURE2D_DESC d; !logged && (logged = true)) {
             Dx11Desc(f->color, d);
-            Log("URP TAA upscaling: %ux%u -> %ux%u, color %p %ux%u format %d (%s), output = the FSR pass's attachment, "
-                "%s color space", f->init.inW, f->init.inH, f->init.outW, f->init.outH, f->color, d.Width, d.Height, d.Format,
-                g_up17.lastSource ? "scaling setup's source" : "FSR input", ColorSpaceName());
+            Log("URP TAA upscaling: %ux%u -> %ux%u, color %p %ux%u format %d (%s), output = the FSR pass's attachment "
+                "(%s), %s color space", f->init.inW, f->init.inH, f->init.outW, f->init.outH, f->color, d.Width, d.Height,
+                d.Format, g_up17.lastSource ? "scaling setup's source" : "FSR input",
+                bound ? "bound" : f->output ? "render graph pass" : "MISSING", ColorSpaceName());
         }
-        if (cmd && f->color) return IssueNgxEvent(cmd, f);
+        if (cmd && f->color && (bound || f->output)) return IssueNgxEvent(cmd, f);
     }
     g_up17.origFsr(self, data, ctx, method);
 }
@@ -343,7 +360,15 @@ static void InstallUrp17Upscale(void* cameraData) {
     ok = ok && Hook(setup, reinterpret_cast<void*>(&HookedSetupPass), &g_up17.origSetup) &&
          Hook(fsr, reinterpret_cast<void*>(&HookedFsrPass), &g_up17.origFsr);
     g_up17.ready = ok;
-    Log("URP TAA upscaling: %s", ok ? "available (UrpRenderScale, or the game's own render scale)" : "unavailable");
+    const char* rg = "UnityEngine.Rendering.RenderGraphModule";
+    g_up17.executingPass = OptionalOffset(FindClass("UnityEngine.Rendering", "BaseCommandBuffer"), "m_ExecutingPass", false);
+    g_up17.colorAccess = OptionalOffset(FindClass(rg, "RenderGraphPass"), "<colorBufferAccess>k__BackingField", false);
+    g_up17.accessHandle = OptionalOffset(FindClass(rg, "TextureAccess"), "textureHandle", true);
+    g_up17.attachment = ok && g_up17.executingPass != kNoField && g_up17.colorAccess != kNoField &&
+                        g_up17.accessHandle != kNoField;
+    Log("URP TAA upscaling: %s", !ok ? "unavailable"
+                                 : g_up17.attachment ? "available (UrpRenderScale, or the game's own render scale; D3D11 / D3D12)"
+                                                     : "available (UrpRenderScale, or the game's own render scale; D3D11 only)");
 }
 
 static bool InstallUrpTaa() {
@@ -395,7 +420,7 @@ static uint8_t* HookedCreateCameraData(void* frameData, void* camera, void* addi
     // TAA if the camera runs post-processing (URP's TAA is part of it) and its own mode is TAA or Force TAA switches it.
     AssetSwap swap;
     if (auto* extra = static_cast<uint8_t*>(additionalData); g_up17.ready && extra && extra[g_up17.ownPost])
-        swap = SwapAsset(camera, g_opt.forceTaa || *reinterpret_cast<int*>(extra + g_up17.ownAa) == kUrpTaa, false);
+        swap = SwapAsset(camera, g_opt.forceTaa || *reinterpret_cast<int*>(extra + g_up17.ownAa) == kUrpTaa, Up17D3D12());
     OnExit restore{[&] { RestoreAsset(swap); }};
     uint8_t* cd = g_urpForce.orig(frameData, camera, additionalData, method);
     auto field = [&](size_t offset) { return reinterpret_cast<int*>(cd + offset); };
@@ -668,11 +693,12 @@ void InstallUrpHooks() {
 
 bool UrpStpHooked() { return g_stp.origRecord != nullptr; }
 bool UrpTaaHooked() { return g_urpTaa.origRecord != nullptr || g_urp14.orig != nullptr; }
-// TAA upscaling: URP 14-16 on D3D11 / D3D12, URP 17 on D3D11 only. The same renderer the gates use (SystemInfo
-// under Wine), as the main thread found it; unknown until URP has set up a camera.
+// TAA upscaling: URP 14-16 on D3D11 / D3D12, URP 17 on D3D11 (D3D12 with the FSR pass's attachment). The same
+// renderer the gates use (SystemInfo under Wine), as the main thread found it; unknown until URP has set up a camera.
 bool UrpUpscaleAvailable() {
     int renderer = g_urpRenderer;
     bool d3d11 = renderer == kRendererD3D11;
-    return (g_urpUp.ready && (d3d11 || renderer == kRendererD3D12)) || (g_up17.ready && d3d11);
+    return (g_urpUp.ready && (d3d11 || renderer == kRendererD3D12)) ||
+           (g_up17.ready && (d3d11 || (renderer == kRendererD3D12 && g_up17.attachment)));
 }
 bool UrpForceTaaAvailable() { return g_urpForce.orig != nullptr || g_urp14Force.origCamera != nullptr; }
