@@ -113,8 +113,8 @@ static struct {
     TaaRecordFn origRecord;
     TaaExecuteFn origExecute;
     const MethodInfo* handleToRt;  // TextureHandle -> RenderTexture (op_Implicit)
-    // shortcut: assumes one HDRP camera per frame (set while recording the pass, read when it executes);
-    // match HDCamera per pass if a game renders several TAA cameras.
+    // Set while recording the pass, read when it executes: HDRP records and executes each camera's graph before the
+    // next camera's (as URP), so several cameras per frame work (Sons of the Forest).
     std::atomic<uint8_t*> hdCamera;
     size_t source, destination, mv, depth, reset, viewport;  // TemporalAntiAliasingData
     size_t runsTaau;                                         // kNoField: treated as plain TAA
