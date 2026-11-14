@@ -291,9 +291,9 @@ static struct {
     size_t passes, type;                  // RenderGraph.m_RenderPasses, RenderGraphPass.type
     size_t items = kNoField, size, data;  // List._items / _size, BaseRenderGraphPass.data (from the first graph)
     void *taaData, *fsrData;              // pass-data classes of the passes to retype
+    int unsafe, raster;                   // RenderGraphPassType values (Unity 6.0-6.3 have Legacy first)
     bool retype;                          // main thread: the graph being recorded has the bridge's TAA
 } g_rg;
-constexpr int kPassUnsafe = 0, kPassRaster = 1;  // RenderGraphPassType
 static bool GraphRetype() { return g_rg.orig != nullptr; }
 
 static void HookedGraphExecute(uint8_t* graph, const MethodInfo* method) {
@@ -313,8 +313,8 @@ static void HookedGraphExecute(uint8_t* graph, const MethodInfo* method) {
             void* data = pass && g_rg.data != kNoField ? *reinterpret_cast<void**>(pass + g_rg.data) : nullptr;
             void* klass = data ? ObjectClass(data) : nullptr;
             auto* type = pass ? reinterpret_cast<int32_t*>(pass + g_rg.type) : nullptr;
-            if (klass && (klass == g_rg.taaData || klass == g_rg.fsrData) && *type == kPassRaster)
-                *type = kPassUnsafe, retyped++;
+            if (klass && (klass == g_rg.taaData || klass == g_rg.fsrData) && *type == g_rg.raster)
+                *type = g_rg.unsafe, retyped++;
         }
         static bool logged;  // main thread
         if (!logged && (logged = true))
@@ -333,6 +333,10 @@ static void InstallGraphRetype(void* taaData) {
     g_rg.passes = FieldOffset(graph, "m_RenderPasses", false, ok);
     g_rg.type = FieldOffset(FindClass(ns, "RenderGraphPass"), "<type>k__BackingField", false, ok);
     g_rg.taaData = taaData;
+    void* passType = FindClass(ns, "RenderGraphPassType");
+    int legacy = passType && il2cpp.fieldFromName(passType, "Legacy") ? 1 : 0;
+    g_rg.unsafe = legacy, g_rg.raster = 1 + legacy;
+    if (!passType || !il2cpp.fieldFromName(passType, "Raster")) ok = false;
     if (!ok || !Hook(execute, reinterpret_cast<void*>(&HookedGraphExecute), &g_rg.orig))
         Log("URP render graph: pass types not reachable, URP 17 TAA stays D3D11 only");
 }
@@ -412,8 +416,12 @@ static void HookedFsrPass(void* self, uint8_t* data, uint8_t* ctx, const MethodI
 
 static void InstallUrp17Upscale(void* cameraData) {
     const char* ns = "UnityEngine.Rendering.Universal";
+    // URP 17.5 (Timberborn): a class per pass; URP 17.3 (PEAK): both lambdas in PostProcessPassRenderGraph.
+    void* post = FindClass(ns, "PostProcessPassRenderGraph");
     void* setupPass = FindClass(ns, "ScalingSetupPostProcessPass");
     void* fsrPass = FindClass(ns, "Fsr1UpscalePostProcessPass");
+    if (!setupPass) setupPass = post;
+    if (!fsrPass) fsrPass = post;
     const MethodInfo* setup = setupPass ? FindPass(setupPass, "PostProcessingFinalSetupPassData") : nullptr;
     const MethodInfo* fsr = fsrPass ? FindPass(fsrPass, "PostProcessingFinalFSRScalePassData") : nullptr;
     bool ok = setup && fsr && g_asset.ok;

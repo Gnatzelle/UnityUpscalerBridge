@@ -13,8 +13,8 @@ in the game's build: Vulkan works only when it is listed, D3D12 also works when 
 | Sons of the Forest | 2022.2 | HDRP 14 | IL2CPP | DLSS, TAA | D3D11 | | Two HDRP cameras; FSR 3 option is the game's own and is not bridged |
 | Cities: Skylines II | 2022.3 | HDRP 14 (forked) | Mono | DLSS | D3D11 | | No TAA option; DLSS at ratio 1.0 in OptiScaler gives DLAA |
 | V Rising | 2022.3 | HDRP 14 | IL2CPP | TAA (as DLAA) | D3D11 | | DLSS compiled out of the game. `Fsr1ToTaau` upscales but blurs the game's edge effects |
-| PEAK | 6000.3 | URP 17 | Mono | STP upscaling | D3D11, D3D12, Vulkan | D3D12, D3D11, Vulkan | |
-| Timberborn | 6000.5 | URP 17 | Mono | TAA, TAA upscaling | D3D11 | D3D11 | Needs `ForceTaa` (MSAA / FXAA / SMAA only); URP 17 upscaling is D3D11 only |
+| PEAK | 6000.3 | URP 17 | Mono | STP upscaling; TAA, TAA upscaling (`ForceTaa`, render scale Native) | STP: D3D11, D3D12, Vulkan; TAA: D3D12, Vulkan | D3D12, D3D11, Vulkan | |
+| Timberborn | 6000.5 | URP 17 | Mono | TAA, TAA upscaling | D3D11 | D3D11 | Needs `ForceTaa` (MSAA / FXAA / SMAA only). `-force-d3d12` fails in the game itself (water compute shader missing) |
 | Touhou Dystopian (demo) | 2022.3 | URP 14 | Mono | TAA, TAA upscaling | D3D11, D3D12 | D3D11 | `ForceTaa` on by default for it |
 | Castlevania: Belmont's Curse | 2022.3 | URP 14 | IL2CPP | TAA, TAA upscaling | D3D11, D3D12 | | Needs `ForceTaa` (the game's own modes are off / SMAA) |
 | Valheim | 6000.0 | Built-in + PPv1 | Mono | TAA | D3D11, D3D12, Vulkan | D3D11, Vulkan | Game's own render scale is not bridged. `Hudless` needs that render scale off and the game at the window's resolution |
@@ -33,7 +33,8 @@ in the game's build: Vulkan works only when it is listed, D3D12 also works when 
 ## Gaps
 
 - Not tested: HDRP on Vulkan (no HDRP game here has Vulkan in its build).
-- Not tested: URP TAA on Vulkan; URP 17 TAA and TAA upscaling on D3D12.
+- Not tested: URP 14-16 TAA on Vulkan; built-in pipeline `ForceTaa` (no post-processing stack) in a game; `ReactiveMask`
+  with a game whose materials use the flag.
 - Not supported yet: Post Processing v2 on Vulkan.
 
 ## Checking a game
