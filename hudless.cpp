@@ -321,6 +321,7 @@ struct {
     void* cmd;                         // ours: one capture event, recorded once, executed before each Submit
     void (*orig)(void* self, const MethodInfo* method);
     bool hooked;
+    unsigned captures;  // main thread: captures executed before a Submit
 } g_submit;
 
 // Main thread, the first time a Submit needs it (the constructor runs game code).
@@ -342,6 +343,7 @@ void HookedSubmit(void* self, const MethodInfo* method) {
     if (g_opt.hudless && !uiBySrp && FrameLoopReady() && EnsureCaptureBuffer()) {
         UpdateScreenBuffer();
         reinterpret_cast<void (*)(void*, void*, const MethodInfo*)>(Code(g_submit.execute))(self, g_submit.cmd, g_submit.execute);
+        g_submit.captures++;
     }
     g_submit.orig(self, method);
 }
@@ -362,13 +364,18 @@ void PreRenderLoop(void*, void*, void*, void*) {
     if (g_opt.hudless) UiBySrp();
 }
 
-// Without it (IL2CPP inlined Submit): the capture right after the loop. IL2CPP exceptions are C++ ones, which unwind
-// through this frame normally.
+// IL2CPP: the capture right after the loop when no hooked Submit captured inside it (IL2CPP inlined the Submit
+// wrapper into the pipeline: Sons of the Forest, HDRP 14). IL2CPP exceptions are C++ ones, which unwind through this
+// frame normally.
+// shortcut: one game Submit still reaching our hook (a script's own) turns the fallback off for that frame.
 void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
+    unsigned before = g_submit.captures;
     g_origRenderLoop(a, b, c, d, e, f);
     g_srpSeen = true;
-    if (!g_opt.hudless) return;
-    if (!UiBySrp()) UpdateScreenBuffer(), QueueCapture();
+    if (!g_opt.hudless || UiBySrp() || g_submit.captures != before) return;
+    static bool told;  // main thread
+    if (!told && g_submit.hooked) told = true, Log("Hudless: no hooked Submit ran in the render loop (inlined), capturing after the loop");
+    UpdateScreenBuffer(), QueueCapture();
 }
 
 // Built-in pipeline: the capture buffer goes on a camera once (Unity keeps it with the camera):
@@ -473,7 +480,7 @@ void InstallHudless() {
     size_t field = FieldOffset(FindClass("UnityEngine.Rendering", "SupportedRenderingFeatures"), "<rendersUIOverlay>k__BackingField", false, fieldOk);
     g_ui.field = fieldOk ? field : 0;  // 0: an object header, never the field
     bool srp = loop && !IsStub(loop) &&
-               (g_submit.hooked ? PreHook(loop, &PreRenderLoop, reinterpret_cast<void**>(&g_origRenderLoop))
+               (g_submit.hooked && g_mono ? PreHook(loop, &PreRenderLoop, reinterpret_cast<void**>(&g_origRenderLoop))
                                 : Hook(loop, reinterpret_cast<void*>(&HookedRenderLoop), &g_origRenderLoop));
     const MethodInfo* begin = manager ? il2cpp.methodFromName(manager, "BeginCameraRendering", 2) : nullptr;
     bool takeUi = srp && begin && !IsStub(begin) && PreHook(begin, &PreBeginCamera, reinterpret_cast<void**>(&g_origBeginCamera));
