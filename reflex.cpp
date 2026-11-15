@@ -44,6 +44,7 @@ struct {
 // every descendant), the same on IL2CPP (engine bindings) and Mono (C# externs).
 struct {
     Managed get, set, issue;  // + GL.IssuePluginEvent(IntPtr, int)
+    Managed frameCount;       // Time.frameCount
     void* element;            // PlayerLoopSystemInternal
     int32_t size;
     size_t type, updateDelegate, updateFunction, loopCondition, numSubSystems;
@@ -61,6 +62,13 @@ bool g_indirect;                   // updateFunction points at a function pointe
 const char* g_unavailable;         // why Reflex cannot run (string literal)
 constexpr size_t kObjectHeader = 0x10;
 constexpr uint64_t kFrameBits = 0xFFFFFF;  // frame bits an event id carries
+constexpr int kStartupFrames = 60;         // the loop is left alone until Unity has run this many frames
+
+// Keeps the loop change out of Unity's startup (swap chain creation, first resolution switch). The V Rising failures
+// there came from the steps' borrowed types (see InstallSteps); this is a margin on top, tested with that fix.
+bool PastStartup() {
+    return !g_loop.frameCount.found() || CallManaged<int>(g_loop.frameCount) >= kStartupFrames;
+}
 
 IUnknown* Device() {
     if (IUnknown* d = g_device) return d;
@@ -254,8 +262,10 @@ bool InstallSteps() {
         for (; k < count && inserts[k].at == i; k++, w++) {
             uint8_t* to = out + w * static_cast<size_t>(g_loop.size);
             memset(to, 0, static_cast<size_t>(g_loop.size));
-            // The profiler names a step after its type: borrow the neighbour's.
-            storeRef(to + g_loop.type, field(i < n ? i : n - 1, g_loop.type));
+            // The profiler names a step after its type: borrow the parent phase's. Not the neighbour's: a step typed like
+            // TimeUpdate.WaitForLastPresentationAndUpdateTime / PresentAfterDraw is the suspect for Unity presenting
+            // without its wait (V Rising, steps added to a running loop).
+            storeRef(to + g_loop.type, field(inserts[k].parent, g_loop.type));
             *reinterpret_cast<intptr_t*>(to + g_loop.updateFunction) = StepPointer(inserts[k].step);
         }
         if (i < n) copy(i, out + w++ * static_cast<size_t>(g_loop.size));
@@ -272,7 +282,7 @@ using SetLoopFn = void (*)(void* loop, const MethodInfo*);
 SetLoopFn g_origSetLoop;
 void HookedSetPlayerLoop(void* loop, const MethodInfo* method) {
     g_origSetLoop(loop, method);
-    if (g_ready && (g_opt.reflex || g_opt.hudless) && GetCurrentThreadId() == g_mainThread) InstallSteps();
+    if (g_ready && (g_opt.reflex || g_opt.hudless) && GetCurrentThreadId() == g_mainThread && PastStartup()) InstallSteps();
 }
 
 // Unity's main thread is the process's first thread.
@@ -322,6 +332,7 @@ void InstallReflex() {
     g_loop.get = FindManaged(ns, "PlayerLoop", "GetCurrentPlayerLoopInternal", 0, getName);
     g_loop.set = FindManaged(ns, "PlayerLoop", "SetPlayerLoopInternal", 1, setName);
     g_loop.issue = FindManaged("UnityEngine", "GL", "IssuePluginEvent", 2, "UnityEngine.GL::GLIssuePluginEvent");
+    g_loop.frameCount = FindManaged("UnityEngine", "Time", "get_frameCount", 0, "UnityEngine.Time::get_frameCount");
     g_loop.element = FindClass(ns, "PlayerLoopSystemInternal");
     uint32_t align = 0;
     g_loop.size = g_loop.element && il2cpp.classValueSize ? il2cpp.classValueSize(g_loop.element, &align) : 0;
@@ -360,6 +371,7 @@ void ReflexOnMainThread() {
     // Installed, and the frame-start step still runs: nothing to do. Stale for 3 s: the game replaced the loop
     // in a way the SetPlayerLoop hook missed (an inlined call), so put the steps back.
     if (g_installed && now - g_beat < 3000) return;
+    if (!PastStartup()) return;  // not an attempt: the retry below picks it up once startup is over
     static ULONGLONG next;  // main thread; a failed attempt (loop not built yet) is retried every 2 s, 10 times
     static int attempts;
     if (now < next) return;
