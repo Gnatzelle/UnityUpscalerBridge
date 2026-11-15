@@ -377,8 +377,9 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
     }
     g_optiPlugin = plugin;
     g_opti = api;
-    Log("UnityUpscalerBridge " UUB_VERSION_STR " loaded, OptiScaler plugin API v%u: BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d", api->version,
-        g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load());
+    Log("UnityUpscalerBridge " UUB_VERSION_STR " loaded, OptiScaler plugin API v%u: BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, Reflex %d, Hudless %d", api->version,
+        g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load(),
+        g_opt.reflex.load(), g_opt.hudless.load());
     return api->RegisterTab(plugin, "Unity Bridge", "Routes HDRP upscaling and TAA to DLSS",
                             DrawStatusTab, nullptr);
 }

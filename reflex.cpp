@@ -272,7 +272,7 @@ using SetLoopFn = void (*)(void* loop, const MethodInfo*);
 SetLoopFn g_origSetLoop;
 void HookedSetPlayerLoop(void* loop, const MethodInfo* method) {
     g_origSetLoop(loop, method);
-    if (g_ready && GetCurrentThreadId() == g_mainThread) InstallSteps();
+    if (g_ready && (g_opt.reflex || g_opt.hudless) && GetCurrentThreadId() == g_mainThread) InstallSteps();
 }
 
 // Unity's main thread is the process's first thread.
