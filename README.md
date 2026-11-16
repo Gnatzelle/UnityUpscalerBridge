@@ -73,6 +73,15 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
 
+**0.4.3**
+- Hudless, IL2CPP: when no hooked `ScriptableRenderContext.Submit` runs in the render loop (IL2CPP inlined it into the
+  pipeline: Sons of the Forest, HDRP 14), the copy is taken right after the loop.
+- Player loop: the steps Reflex / Hudless add take their parent phase's type, not their neighbour's. Typed like
+  Unity's own wait / present steps they made Unity present without waiting: a fatal "Couldn't switch to requested
+  monitor resolution" at startup, or a black screen (V Rising). They also go in only after Unity's first 60 frames.
+- Player loop: left alone when Reflex and Hudless are both off (the hook on the game's `SetPlayerLoop` added the steps
+  regardless).
+
 **0.4.2**
 - Reactive mask (option `ReactiveMask`, off by default): HDRP 14+'s mask of materials excluded from TAA, from its DLSS /
   FSR2 passes, goes to OptiScaler as DLSS's bias mask and FSR / XeSS's reactive mask (D3D11 / D3D12). The menu tab
