@@ -12,7 +12,7 @@ in the game's build: Vulkan works only when it is listed, D3D12 also works when 
 | LEGO Builder's Journey | 2021.2 | HDRP 12 | IL2CPP | DLSS (presets listed), TAA | D3D12 | D3D12, D3D11 | The game's "FSR" is FSR 1 after TAA |
 | Sons of the Forest | 2022.2 | HDRP 14 | IL2CPP | DLSS, TAA | D3D11 | | Two HDRP cameras; FSR 3 option is the game's own and is not bridged; Hudless works (0.4.3) |
 | Cities: Skylines II | 2022.3 | HDRP 14 (forked) | Mono | DLSS | D3D11 | | No TAA option; DLSS at ratio 1.0 in OptiScaler gives DLAA |
-| V Rising | 2022.3 | HDRP 14 | IL2CPP | TAA (as DLAA) | D3D11 | | DLSS compiled out of the game. `Fsr1ToTaau` upscales but blurs the game's edge effects; Reflex works (0.4.3) |
+| V Rising | 2022.3 | HDRP 14 | IL2CPP | TAA (as DLAA) | D3D11 | | DLSS compiled out of the game. `Fsr1ToTaau` upscales but blurs the game's edge effects; Reflex works (0.4.4) |
 | PEAK | 6000.3 | URP 17 | Mono | STP upscaling; TAA, TAA upscaling (`ForceTaa`, render scale Native) | STP: D3D11, D3D12, Vulkan; TAA: D3D12, Vulkan | D3D12, D3D11, Vulkan | |
 | Timberborn | 6000.5 | URP 17 | Mono | TAA, TAA upscaling | D3D11 | D3D11 | Needs `ForceTaa` (MSAA / FXAA / SMAA only). `-force-d3d12` fails in the game itself (water compute shader missing) |
 | Touhou Dystopian (demo) | 2022.3 | URP 14 | Mono | TAA, TAA upscaling | D3D11, D3D12 | D3D11 | `ForceTaa` on by default for it |
