@@ -510,10 +510,14 @@ static void InstallUpscalerHooks(void* hdrp, const char* ns) {
 }
 
 static bool InstallTaaHooks(void* hdrp) {
-    const MethodInfo* record = il2cpp.methodFromName(hdrp, "DoTemporalAntialiasing", -1);
-    const MethodInfo* execute = FindTaaExecute(hdrp);
-    if (!record || !execute || il2cpp.methodGetParamCount(record) != 9)
-        return Log("HDRP TAA pass not found or changed signature, TAA path off"), false;
+    // HDRP 12+: HDRenderPipeline.DoTemporalAntialiasing(renderGraph, hdCamera, 7 more). HDRP 10: in PostProcessSystem,
+    // (renderGraph, hdCamera, depth, mv, depthMips, source), next to a static 11-parameter overload that draws.
+    void* owner = hdrp;
+    const MethodInfo* record = il2cpp.methodFromName(hdrp, "DoTemporalAntialiasing", 9);
+    if (!record && (owner = FindClass("UnityEngine.Rendering.HighDefinition", "PostProcessSystem")))
+        record = il2cpp.methodFromName(owner, "DoTemporalAntialiasing", 6);
+    const MethodInfo* execute = record ? FindTaaExecute(owner) : nullptr;
+    if (!execute) return Log("HDRP TAA pass not found or changed signature, TAA path off"), false;
 
     void* dataClass = il2cpp.classFromType(il2cpp.methodGetParam(execute, 0));
     void* ctxClass = il2cpp.classFromType(il2cpp.methodGetParam(execute, 1));
@@ -522,8 +526,12 @@ static bool InstallTaaHooks(void* hdrp) {
     g_taa.destination = FieldOffset(dataClass, "destination", false, ok);
     g_taa.mv = FieldOffset(dataClass, "motionVecTexture", false, ok);
     g_taa.depth = FieldOffset(dataClass, "depthBuffer", false, ok);
-    g_taa.reset = FieldOffset(dataClass, "resetPostProcessingHistory", false, ok);
-    g_taa.viewport = FieldOffset(dataClass, "finalViewport", false, ok);
+    g_taa.reset = OptionalOffset(dataClass, "resetPostProcessingHistory", false);
+    if (g_taa.reset == kNoField)  // HDRP 10: in data.parameters (TemporalAntiAliasingParameters, a struct)
+        g_taa.reset = FieldOffset(dataClass, "parameters", false, ok) +
+                      FieldOffset(FieldClass(dataClass, "parameters"), "resetPostProcessingHistory", true, ok);
+    g_taa.runsTaau = OptionalOffset(dataClass, "runsTAAU", false);  // HDRP 10 has no TAAU
+    g_taa.viewport = g_taa.runsTaau != kNoField ? FieldOffset(dataClass, "finalViewport", false, ok) : kNoField;
     // The context's cmd: a field on HDRP 12/14 (RenderGraphContext class) and Unity 6.3 (UnsafeGraphContext).
     // Unity 6.0's RenderGraphContext is an 8-byte struct wrapping InternalRenderGraphContext*, passed by value, so
     // the argument is that pointer and cmd is its field.
@@ -536,7 +544,6 @@ static bool InstallTaaHooks(void* hdrp) {
     }
     if (g_taa.cmd == kNoField) ok = false;
     g_taa.wrapped = OptionalOffset(FieldClass(cmdOwner, "cmd"), "m_WrappedCommandBuffer", false);
-    g_taa.runsTaau = OptionalOffset(dataClass, "runsTAAU", false);
     void* textureHandle = FieldClass(dataClass, "source");
     g_taa.handleToRt = textureHandle ? FindHandleToRenderTexture(textureHandle) : nullptr;
     uint32_t align = 0;
@@ -608,7 +615,8 @@ void InstallHdrpHooks() {
     g_found.hdrp = true;
     if (!ResolveCamera(FindClass(ns, "HDCamera"))) return Log("HDCamera changed (field missing), HDRP paths off");
     InstallUpscalerHooks(hdrp, ns);  // first: DLSSPass.SetupFeature runs when HDRP builds its pipeline
-    if (InstallTaaHooks(hdrp)) Log("FSR 1 -> TAAU swap: %s", InstallFsr1Swap() ? "available (Fsr1ToTaau)" : "unavailable");
+    if (InstallTaaHooks(hdrp))  // HDRP 10 has neither FSR 1 nor TAAU
+        Log("FSR 1 -> TAAU swap: %s", g_taa.runsTaau != kNoField && InstallFsr1Swap() ? "available (Fsr1ToTaau)" : "unavailable");
     InstallTndJitterFix();
 }
 
