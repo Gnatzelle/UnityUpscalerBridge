@@ -12,6 +12,7 @@ cannot handle is left to the game.
 | Pipeline | Pass | D3D11 | D3D12 | Vulkan |
 |---|---|---|---|---|
 | HDRP 12-17 | DLSS, FSR 2, STP, TAA (as DLAA) | yes | yes | untested |
+| HDRP 10 (render graph) | TAA (as DLAA) | yes | untested | untested |
 | URP 17 (Unity 6) | STP upscaling | yes | yes | yes |
 | URP 14-17 | TAA (as DLAA) | yes | yes | yes (URP 17; URP 14-16 untested) |
 | URP 14-16 | TAA upscaling (`UrpRenderScale`) | yes | yes | untested |
@@ -62,7 +63,7 @@ any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps it
 
 ## Tested games
 
-HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising.
+HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising, NEBULOUS: Fleet Command (demo).
 URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse. Post Processing v1/v2: Valheim, R.E.P.O., The Long Dark.
 Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
 
@@ -72,6 +73,12 @@ Visual Studio 2022 (x64 tools): run `build.bat`. It builds and runs `selftest.ex
 then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
+
+**0.4.5**
+- HDRP 10 (Unity 2020.3) TAA, render-graph path, as DLAA (NEBULOUS: Fleet Command demo, Mono, D3D11).
+- Reflex / Hudless: engine calls (`Time.frameCount`, the player loop) only from Unity's `Start` / `Update` /
+  `LateUpdate` / `FixedUpdate` invokes. Other invokes crashed while Unity loaded its managers, or made Mono exit when
+  the game's log handler reported an exception (NEBULOUS: Fleet Command).
 
 **0.4.4**
 - Player loop: the steps Reflex / Hudless add take their parent phase's type, not their neighbour's. Typed like
