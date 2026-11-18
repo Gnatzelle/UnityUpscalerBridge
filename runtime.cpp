@@ -179,6 +179,9 @@ static const MethodInfo* MonoMethodFromName(void* klass, const char* name, int p
 }
 static const MethodInfo* MonoClassGetMethods(void* klass, void** iter) { return MonoWrap(mono.classGetMethods(klass, iter)); }
 static const char* MonoMethodGetName(const MethodInfo* m) { return mono.methodGetName(MonoUnwrap(m)); }
+const char* InvokedMethodName(const MethodInfo* m) {
+    return g_mono ? mono.methodGetName(const_cast<MethodInfo*>(m)) : il2cpp.methodGetName(m);
+}
 static uint32_t MonoMethodGetParamCount(const MethodInfo* m) {
     return mono.sigParamCount(mono.methodSignature(MonoUnwrap(m)));
 }

@@ -61,7 +61,7 @@ static std::atomic<bool> g_runtimeReady{false};
 // reaches the main thread without game-specific hooks (Reflex sets the player loop from there).
 static void* HookedRuntimeInvoke(const MethodInfo* method, void* obj, void** params, void** exc) {
     if (!g_runtimeReady.load(std::memory_order_relaxed)) g_runtimeReady = true;
-    else ReflexOnMainThread();
+    else ReflexOnMainThread(method);
     return g_origRuntimeInvoke(method, obj, params, exc);
 }
 

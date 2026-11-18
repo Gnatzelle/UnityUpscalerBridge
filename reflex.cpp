@@ -66,8 +66,11 @@ constexpr int kStartupFrames = 60;         // the loop is left alone until Unity
 
 // Keeps the loop change out of Unity's startup (swap chain creation, first resolution switch). The V Rising failures
 // there came from the steps' borrowed types (see InstallSteps); this is a margin on top, tested with that fix.
+// Time.frameCount dereferences Unity's TimeManager, which does not exist while the global managers load (Nebulous,
+// Mono: IsManagedCodeWorking is invoked from there and crashed in it), so it is read only once g_looping is set.
+bool g_looping;  // main thread: a MonoBehaviour player-loop message was invoked
 bool PastStartup() {
-    return !g_loop.frameCount.found() || CallManaged<int>(g_loop.frameCount) >= kStartupFrames;
+    return g_looping && (!g_loop.frameCount.found() || CallManaged<int>(g_loop.frameCount) >= kStartupFrames);
 }
 
 IUnknown* Device() {
@@ -365,12 +368,18 @@ void QueueRenderEvent(void(__stdcall* callback)(int), int id) {
 
 // Only once an option needs it: changing the player loop is the riskiest thing the bridge does, so games where
 // neither Reflex nor the Hudless is on never see it.
-void ReflexOnMainThread() {
+void ReflexOnMainThread(const MethodInfo* invoked) {
     if (!g_ready || g_gaveUp || !(g_opt.reflex || g_opt.hudless) || GetCurrentThreadId() != g_mainThread) return;
     ULONGLONG now = GetTickCount64();
     // Installed, and the frame-start step still runs: nothing to do. Stale for 3 s: the game replaced the loop
     // in a way the SetPlayerLoop hook missed (an inlined call), so put the steps back.
     if (g_installed && now - g_beat < 3000) return;
+    // Engine calls only from a player-loop message's invoke. Other invokes come from where Unity rejects them: the
+    // global managers loading (no TimeManager yet: crash) and the game's log handler reporting an exception
+    // (ThreadAndSerializationSafeCheck raises, Mono exits); both seen in Nebulous.
+    const char* n = InvokedMethodName(invoked);
+    if (!n || (strcmp(n, "Start") && strcmp(n, "Update") && strcmp(n, "LateUpdate") && strcmp(n, "FixedUpdate"))) return;
+    if (!g_looping) g_looping = true, Log("frame loop: player loop running (%s invoked)", n);
     if (!PastStartup()) return;  // not an attempt: the retry below picks it up once startup is over
     static ULONGLONG next;  // main thread; a failed attempt (loop not built yet) is retried every 2 s, 10 times
     static int attempts;

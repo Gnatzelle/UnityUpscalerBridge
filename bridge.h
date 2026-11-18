@@ -256,6 +256,7 @@ struct RuntimeApi {
 constexpr size_t kArrayLength = 0x18, kArrayData = 0x20;  // Il2CppArray / MonoArray (64-bit): max_length, elements
 extern RuntimeApi il2cpp;
 extern bool g_mono;  // Mono runtime (else IL2CPP)
+const char* InvokedMethodName(const MethodInfo* m);  // a method as runtime_invoke gets it (raw MonoMethod* on Mono)
 
 // The bridge's off switch: for good after Disable, for a few seconds after Pause (then it reads as on again). Read as a
 // bool everywhere; the game runs its own passes while it is set.
@@ -282,7 +283,7 @@ const char* CompatSummary(char* buf, size_t size);  // one line: compatible or n
 
 // reflex.cpp: NVIDIA Reflex markers and sleep (nvapi64.dll: the driver, or OptiScaler's low-latency layer).
 void InstallReflex();            // install thread, attached: resolves the player loop API and nvapi
-void ReflexOnMainThread();       // from runtime_invoke: puts the steps into the player loop once
+void ReflexOnMainThread(const MethodInfo* invoked);  // from runtime_invoke: puts the steps into the player loop once
 const char* ReflexStatus(char* buf, size_t size);
 bool FrameLoopReady();                                       // our steps run in the player loop
 void QueueRenderEvent(void(__stdcall* callback)(int), int id);  // main thread: GL.IssuePluginEvent
