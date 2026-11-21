@@ -113,16 +113,71 @@ static struct {
     bool recording = true;
 } g_jit;
 
-static void HookCompiled(PendingHook& p, void* code, const char* when) {
+// MinHook puts a hook's trampoline within 1 GB of the hooked code. Mono's JIT code sits among the GC heap's sections,
+// which can take all of that range by the time a hook is installed (Risk of Rain 2: OnPreCull, MH_ERROR_MEMORY_ALLOC
+// on some launches). So one 64 KB granule is reserved near each JIT code region as it first shows up, while memory is
+// still free, and released just before MinHook needs it. Under g_jit.lock.
+static struct {
+    uintptr_t at[64];
+    unsigned count;
+} g_spare;
+constexpr uintptr_t kSpareReach = uintptr_t{256} << 20;  // a spare serves code this close (MinHook reaches 1 GB)
+constexpr uintptr_t kGranule = 0x10000;
+
+static uintptr_t Distance(uintptr_t a, uintptr_t b) { return a > b ? a - b : b - a; }
+
+static void ReserveSpareNear(void* code) {
+    uintptr_t c = reinterpret_cast<uintptr_t>(code);
+    for (unsigned i = 0; i < g_spare.count; i++)
+        if (Distance(c, g_spare.at[i]) < kSpareReach) return;
+    if (g_spare.count == _countof(g_spare.at)) return;
+    MEMORY_BASIC_INFORMATION mbi;
+    uintptr_t found = 0;
+    // The nearest free granule below the code, then above it.
+    for (uintptr_t a = c; !found && a > kSpareReach && c - a < kSpareReach && VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi));) {
+        uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress), top = (base + mbi.RegionSize) & ~(kGranule - 1);
+        if (mbi.State == MEM_FREE && top >= base + kGranule) found = top - kGranule;
+        a = base - 1;
+    }
+    for (uintptr_t a = c; !found && a - c < kSpareReach && VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi));) {
+        uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress), end = base + mbi.RegionSize;
+        uintptr_t bottom = (base + kGranule - 1) & ~(kGranule - 1);
+        if (mbi.State == MEM_FREE && bottom + kGranule <= end) found = bottom;
+        a = end;
+    }
+    if (found && VirtualAlloc(reinterpret_cast<void*>(found), kGranule, MEM_RESERVE, PAGE_NOACCESS))
+        g_spare.at[g_spare.count++] = found;
+}
+
+// The spare nearest the code back to free memory, for MinHook to take; false if none is in its reach.
+static bool ReleaseSpareNear(void* code) {
+    uintptr_t c = reinterpret_cast<uintptr_t>(code);
+    unsigned best = g_spare.count;
+    for (unsigned i = 0; i < g_spare.count; i++)
+        if (Distance(c, g_spare.at[i]) < (uintptr_t{1} << 30) - kGranule &&
+            (best == g_spare.count || Distance(c, g_spare.at[i]) < Distance(c, g_spare.at[best])))
+            best = i;
+    if (best == g_spare.count) return false;
+    VirtualFree(reinterpret_cast<void*>(g_spare.at[best]), 0, MEM_RELEASE);
+    g_spare.at[best] = g_spare.at[--g_spare.count];
+    return true;
+}
+
+static bool HookCompiled(PendingHook& p, void* code, const char* when) {
     MH_STATUS s = MH_CreateHook(code, p.detour, static_cast<void**>(p.original));
+    bool spare = s == MH_ERROR_MEMORY_ALLOC && ReleaseSpareNear(code);
+    if (spare) s = MH_CreateHook(code, p.detour, static_cast<void**>(p.original));
     if (s == MH_OK) s = MH_EnableHook(code);
     p.ref->methodPointer = code;
-    Log("hooked %s %s (%s)", mono.methodGetName(p.method), when, MH_StatusToString(s));
+    Log("hooked %s %s%s (%s)%s", mono.methodGetName(p.method), when, spare ? ", trampoline in reserved memory" : "",
+        MH_StatusToString(s), s == MH_OK ? "" : ": NOT hooked");
+    return s == MH_OK;
 }
 
 // Mono profiler jit_done: raised on the compiling thread after codegen, before the method first runs.
 static void JitDone(void*, void* method, void* jitInfo) {
     AcquireSRWLockExclusive(&g_jit.lock);
+    ReserveSpareNear(mono.jitCodeStart(jitInfo));
     bool hooked = false;
     for (int i = 0; i < g_jit.pendingCount && !hooked; i++)
         if (g_jit.pending[i].method == method) {
@@ -141,7 +196,7 @@ static bool MonoQueueHook(const MethodInfo* m, void* detour, void* original) {
     bool ok = true;
     unsigned i = 0;
     while (i < g_jit.seenCount && g_jit.seen[i].method != p.method) i++;
-    if (i < g_jit.seenCount) HookCompiled(p, g_jit.seen[i].code, "(already compiled)");
+    if (i < g_jit.seenCount) ok = HookCompiled(p, g_jit.seen[i].code, "(already compiled)");
     else if ((ok = g_jit.pendingCount < 32)) g_jit.pending[g_jit.pendingCount++] = p;
     ReleaseSRWLockExclusive(&g_jit.lock);
     return ok;

@@ -22,6 +22,8 @@ static const struct GameDefaults {
     // Shape of Dreams: URP 17 in Compatibility Mode, TAA only in its developer console, the whole UI through a
     // stacked overlay camera whose orthographic layout maps world units to screen pixels
     {L"Shape of Dreams.exe", nullptr, nullptr, true, true},
+    // Risk of Rain 2: no TAA option
+    {L"Risk of Rain 2.exe", nullptr, nullptr, true, false},
 };
 static const GameDefaults* g_gameDefaults;
 

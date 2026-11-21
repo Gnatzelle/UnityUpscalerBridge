@@ -91,6 +91,8 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 - `UrpOverlayUi` (off by default, on for Shape of Dreams): while TAA upscales, UI canvases drawn by a stacked overlay
   camera are switched to Screen Space - Overlay, so URP draws them at output resolution after the upscale.
 - `build.bat` finds Visual Studio versions other than 2022 through vswhere.
+- Risk of Rain 2: `ForceTaa` on by default. Its PPv2 replays cached command buffers until a volume changes; while TAA
+  is on, the layer is re-recorded every frame, so forced TAA starts at once and the jitter and history reset advance.
 
 **0.4.5**
 - HDRP 10 (Unity 2020.3) TAA, render-graph path, as DLAA (NEBULOUS: Fleet Command demo, Mono, D3D11).

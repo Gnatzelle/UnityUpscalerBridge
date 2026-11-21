@@ -450,11 +450,17 @@ static const MethodInfo* FindSetRenderTarget(void* commandBuffer, void* rti, uin
 // Force TAA (opt-in, ForceTaa): a game shipping PPv2 without offering its TAA gets PostProcessLayer.antialiasingMode set
 // to TAA before each OnPreCull, where PPv2 decides on jitter and camera motion vectors; the PPv2 TAA hook then hands it
 // to NGX. Unticked (or the bridge disabled), the game's own mode comes back.
+// Some PPv2 forks (Risk of Rain 2) re-record the layer's command buffers only when a volume changed and replay them
+// otherwise. TAA needs them recorded every frame: the jittered projection, PPv2's TAA constants and the frame NGX
+// evaluates (jitter, reset) are all set while recording. Such a layer is marked changed before each OnPreCull while its
+// mode is TAA, and once when a forced mode is given back, as the game's own setting does through
+// DispatchVolumeSettingsChangedEvent.
 constexpr int kPpTaa = 3;  // PostProcessLayer.Antialiasing.TemporalAntialiasing
 static struct {
     void (*orig)(uint8_t* self, const MethodInfo* method);
-    size_t mode;    // PostProcessLayer.antialiasingMode
-    size_t camera;  // PostProcessLayer.m_Camera (optional: jittered transparents)
+    size_t mode;     // PostProcessLayer.antialiasingMode
+    size_t camera;   // PostProcessLayer.m_Camera (optional: jittered transparents)
+    size_t changed;  // PostProcessLayer.volumeSettingsChanged (optional: forks that cache command buffers)
     struct {
         uint8_t* layer;  // a layer we switched to TAA, and the mode it had (main thread only)
         int original;
@@ -481,7 +487,9 @@ static void HookedPpLayerPreCull(uint8_t* self, const MethodInfo* method) {
     } else if (entry != std::end(g_ppForce.forced)) {  // unticked / bridge off: this layer's own mode back
         *mode = entry->original;
         *entry = {};
+        if (g_ppForce.changed != kNoField) self[g_ppForce.changed] = 1;
     }
+    if (*mode == kPpTaa && !g_disabled && g_ppForce.changed != kNoField) self[g_ppForce.changed] = 1;
     g_ppForce.orig(self, method);
     // OnPreCull just set up PPv2's jitter and told the camera to draw transparents unjittered; when the bridge runs
     // PPv2's TAA (D3D11 context taken, or the D3D12 copy route), they keep the jitter so the upscaler resolves them like the rest of the frame.
@@ -497,8 +505,10 @@ static void InstallPpv2ForceTaa() {
     bool ok = preCull && !IsStub(preCull);
     g_ppForce.mode = FieldOffset(layer, "antialiasingMode", false, ok);
     g_ppForce.camera = OptionalOffset(layer, "m_Camera", false);
-    Log("PPv2 Force TAA: %s", ok && Hook(preCull, reinterpret_cast<void*>(&HookedPpLayerPreCull), &g_ppForce.orig)
-                                  ? "available (ForceTaa)" : "unavailable");
+    g_ppForce.changed = OptionalOffset(layer, "volumeSettingsChanged", false);
+    Log("PPv2 Force TAA: %s%s", ok && Hook(preCull, reinterpret_cast<void*>(&HookedPpLayerPreCull), &g_ppForce.orig)
+                                    ? "available (ForceTaa)" : "unavailable",
+        g_ppForce.changed != kNoField ? ", layer caches its command buffers: re-recorded each TAA frame" : "");
 }
 
 void InstallPpv2Hooks() {
