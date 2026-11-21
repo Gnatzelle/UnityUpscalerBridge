@@ -195,7 +195,7 @@ bool TextureSize(void* native, uint32_t& w, uint32_t& h, bool& hdr) {
 // and hands NGX those as render-buffer references, which resolve on D3D11, D3D12 and Vulkan alike.
 static struct {
     void *rtClass, *cbClass;
-    const MethodInfo *rtCtor, *rtRandomWrite, *rtCreate, *destroy, *blitIds, *blitTexture, *copyIds, *rtiFromType, *rtiFromTexture;
+    const MethodInfo *rtCtor, *rtRandomWrite, *rtCreate, *destroy, *blitIds, *blitTexture, *blitTextureScaled, *copyIds, *rtiFromType, *rtiFromTexture;
     int32_t rtiSize;
     bool ok;
 } g_rt;
@@ -232,6 +232,8 @@ static bool ResolveRtApi() {
     g_rt.destroy = MethodWithParams(FindClass("UnityEngine", "Object"), "Destroy", {FindClass("UnityEngine", "Object")});
     g_rt.blitIds = MethodWithParams(g_rt.cbClass, "Blit", {rti, rti});
     g_rt.blitTexture = MethodWithParams(g_rt.cbClass, "Blit", {texture, rti});
+    void* vector2 = FindClass("UnityEngine", "Vector2");
+    g_rt.blitTextureScaled = MethodWithParams(g_rt.cbClass, "Blit", {texture, rti, vector2, vector2});
     g_rt.copyIds = MethodWithParams(g_rt.cbClass, "CopyTexture", {rti, rti});
     g_rt.rtiFromType = MethodWithParams(rti, ".ctor", {FindClass("UnityEngine.Rendering", "BuiltinRenderTextureType")});
     g_rt.rtiFromTexture = MethodWithParams(rti, ".ctor", {texture});
@@ -269,6 +271,16 @@ static void Copy(void* cmd, Rti from, Rti to) {
 }
 static void BlitTexture(void* cmd, void* texture, Rti to) {
     reinterpret_cast<void (*)(void*, void*, Rti*, const MethodInfo*)>(Code(g_rt.blitTexture))(cmd, texture, &to, g_rt.blitTexture);
+}
+// Upside down: uv * (1, -1) + (0, 1). Vector2 (8 bytes) goes by value in one register. Without that overload (stripped
+// by IL2CPP), as it is.
+// Upside down: uv * (1, -1) + (0, 1); a texture source only (from the backbuffer Unity copies and ignores the scale).
+// Vector2 (8 bytes) goes by value in one register. Without that overload (stripped by IL2CPP), as it is.
+static void BlitTextureFlipped(void* cmd, void* texture, Rti to) {
+    if (!g_rt.blitTextureScaled) return BlitTexture(cmd, texture, to);
+    auto vec2 = [](float x, float y) { uint64_t v; float xy[2] = {x, y}; memcpy(&v, xy, 8); return v; };
+    reinterpret_cast<void (*)(void*, void*, Rti*, uint64_t, uint64_t, const MethodInfo*)>(Code(g_rt.blitTextureScaled))(
+        cmd, texture, &to, vec2(1.0f, -1.0f), vec2(0.0f, 1.0f), g_rt.blitTextureScaled);
 }
 
 // A RenderTexture of ours (no depth buffer), kept alive by a GC handle. ARGBHalf has no sRGB variant, so an output in
@@ -732,7 +744,12 @@ static struct {
     void* origPreCull;  // PreHook trampolines
     void* origPostRender;
     Managed main, width, height, getDepthMode, setDepthMode, setProjection, setNonJittered, reset, targetTexture,
-        allowHdr, allowMsaa, orthographic, msaa;
+        allowHdr, allowMsaa, orthographic, msaa, setMsaa;
+    Managed name, depth, clearFlags, cullingMask;  // what the log says about cameras that are not Camera.main
+    Managed frameCount;                            // Time.frameCount: the view camera without Camera.main, per frame
+    // Without Camera.main (main thread): the screen camera drawing the most layers last frame is the view.
+    void *view, *best;
+    int bestLayers, viewFrame;
     const MethodInfo* getProjection;  // returns Matrix4x4: hidden return pointer, runtime-specific order
     Managed active;                   // RenderTexture.active: the camera's target in OnPostRender (null: backbuffer)
     const MethodInfo *cbCtor, *cbClear, *execute;  // CommandBuffer() / Clear, Graphics.ExecuteCommandBuffer
@@ -745,6 +762,11 @@ static struct {
     uintptr_t inHandle, outHandle, cmdHandle;
     uint32_t texW, texH;
     bool hooked, off;
+    // QualitySettings.antiAliasing (MSAA) is set to 0 while built-in TAA runs, and the game's value put back after.
+    // Changed from a MonoBehaviour Update, outside rendering, as the game's own setting changes it.
+    bool msaaOffWanted;  // the TAA camera was skipped for MSAA
+    int savedMsaa;       // the game's value while ours (0) is in place; 0: nothing to restore
+    DWORD mainThread;    // the thread the camera hooks run on
 } g_bt;
 
 static float Halton(unsigned i, unsigned base) {
@@ -790,10 +812,80 @@ static bool BuiltinTaaOn() {
            (!g_pp1.lastRender || GetTickCount64() - g_pp1.lastRender > 1000);
 }
 
+// A managed string's UTF-16 characters (Mono and IL2CPP: length at 0x10, characters at 0x14), ASCII only.
+static void Ascii(void* str, char* out, size_t size) {
+    size_t n = 0;
+    if (str) {
+        int32_t length = *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(str) + 0x10);
+        auto chars = reinterpret_cast<const char16_t*>(static_cast<uint8_t*>(str) + 0x14);
+        for (int32_t i = 0; i < length && n + 1 < size; i++) out[n++] = chars[i] < 0x80 ? static_cast<char>(chars[i]) : '?';
+    }
+    out[n] = 0;
+}
+
+// Each camera rendered without Camera.main, once (main thread): what the view camera was chosen from.
+static void LogCamera(void* camera) {
+    static void* seen[16];
+    static unsigned count;
+    for (unsigned i = 0; i < count; i++)
+        if (seen[i] == camera) return;
+    if (count == _countof(seen)) return;
+    seen[count++] = camera;
+    char name[64];
+    Ascii(g_bt.name.found() ? CallManaged<void*>(g_bt.name, camera) : nullptr, name, sizeof name);
+    Log("built-in TAA: seen camera '%s' %dx%d, depth %.1f, clear flags %d, culling mask 0x%X, %s", name,
+        CallManaged<int>(g_bt.width, camera), CallManaged<int>(g_bt.height, camera), CallManaged<float>(g_bt.depth, camera),
+        CallManaged<int>(g_bt.clearFlags, camera), CallManaged<int>(g_bt.cullingMask, camera),
+        CallManaged<void*>(g_bt.targetTexture, camera) ? "into a texture" : "to the screen");
+}
+
+// Without Camera.main (ATLYSS tags no camera): the screen camera that drew the most layers last frame. A game's world
+// camera draws most of its layers; backgrounds, UI and overlays one or two (ATLYSS gameplay: world 9, background 1,
+// UI 1; its 3D main menu: one camera with every layer, the logo overlay 1).
+static bool IsViewCamera(void* camera) {
+    int frame = CallManaged<int>(g_bt.frameCount);
+    if (frame != g_bt.viewFrame) {
+        if (g_bt.best != g_bt.view && g_bt.best) {
+            static unsigned logged;
+            char name[64];
+            Ascii(g_bt.name.found() ? CallManaged<void*>(g_bt.name, g_bt.best) : nullptr, name, sizeof name);
+            if (logged++ < 32) Log("built-in TAA: no Camera.main, view camera '%s' (the screen camera drawing the most layers)", name);
+        }
+        g_bt.view = g_bt.best, g_bt.best = nullptr, g_bt.bestLayers = 0, g_bt.viewFrame = frame;
+    }
+    LogCamera(camera);
+    if (!CallManaged<void*>(g_bt.targetTexture, camera)) {
+        int layers = 0;
+        for (auto mask = static_cast<uint32_t>(CallManaged<int>(g_bt.cullingMask, camera)); mask; mask &= mask - 1) layers++;
+        if (layers > g_bt.bestLayers) g_bt.best = camera, g_bt.bestLayers = layers;
+    }
+    return camera == g_bt.view;
+}
+
+// Whether this is the camera built-in TAA jitters: Camera.main, or without one the view camera (IsViewCamera); why not
+// logged once per reason (main thread).
+static bool BuiltinTaaCamera(void* camera) {
+    static const char* logged[4];
+    auto skip = [](const char* why) {
+        for (const char*& l : logged) {
+            if (l == why) return false;
+            if (!l) return l = why, Log("built-in TAA: %s", why), false;
+        }
+        return false;
+    };
+    void* main = CallManaged<void*>(g_bt.main);
+    if (main ? camera != main : !IsViewCamera(camera)) return false;
+    if (CallManaged<void*>(g_bt.targetTexture, camera)) return skip("its camera renders into a texture, not to the screen");
+    if (CallManaged<bool>(g_bt.allowMsaa, camera) && CallManaged<int>(g_bt.msaa) > 1) {
+        g_bt.mainThread = GetCurrentThreadId();
+        if (g_bt.setMsaa.found()) return g_bt.msaaOffWanted = true, false;
+        return skip("its camera has MSAA on (QualitySettings.antiAliasing > 1)");
+    }
+    return true;
+}
+
 static void PreFireOnPreCull(void* camera, void*, void*, void*) {
-    if (BuiltinTaaOn() && camera && camera == CallManaged<void*>(g_bt.main) &&
-        !CallManaged<void*>(g_bt.targetTexture, camera) &&
-        !(CallManaged<bool>(g_bt.allowMsaa, camera) && CallManaged<int>(g_bt.msaa) > 1)) {
+    if (BuiltinTaaOn() && camera && BuiltinTaaCamera(camera)) {
         uint32_t w = static_cast<uint32_t>(CallManaged<int>(g_bt.width, camera));
         uint32_t h = static_cast<uint32_t>(CallManaged<int>(g_bt.height, camera));
         if (w && h) {
@@ -851,15 +943,45 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*) {
     f.exec = {0, 0.0f, -static_cast<float>(w), -static_cast<float>(h), -g_bt.jitterX, -g_bt.jitterY, 1.0f, 0, 0, w, h,
               0, 0, 0};
     void* cmd = g_bt.cmd;
-    // The camera's target as it is now: an intermediate texture (HDR, image effects) or the backbuffer.
+    // The camera's target as it is now: an intermediate texture (image effects) or the backbuffer.
     void* active = CallManaged<void*>(g_bt.active);
     Rti target = RtiOf(kCameraTarget, active), in = RtiOf(0, g_bt.in);
     reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.cbClear))(cmd, g_bt.cbClear);
-    Blit(cmd, target, in);
+    // From the backbuffer, Unity's blit keeps its rows as they are, top first, where a texture of Unity's (depth, motion
+    // vectors) holds the image bottom first; the blit back to the backbuffer turns it over. So the copy in is flipped,
+    // through the output texture (NGX overwrites it), as a blit from the backbuffer ignores scale and offset: colour then
+    // lines up with depth and motion vectors (ATLYSS: the menu and character screen cameras draw to the screen, the
+    // gameplay camera into a texture).
+    if (active) Blit(cmd, target, in);
+    else Blit(cmd, target, RtiOf(0, g_bt.out)), BlitTextureFlipped(cmd, g_bt.out, in);
     IssueNgxEvent(cmd, &f);
     target = RtiOf(kCameraTarget, active);
     BlitTexture(cmd, g_bt.out, target);
     reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.execute))(cmd, g_bt.execute);
+}
+
+// From runtime_invoke on every managed invoke: applies or undoes the MSAA change from an Update message.
+void BuiltinTaaOnMainThread(const MethodInfo* invoked) {
+    if (!g_bt.msaaOffWanted && !g_bt.savedMsaa) return;
+    if (GetCurrentThreadId() != g_bt.mainThread) return;
+    const char* n = InvokedMethodName(invoked);
+    if (!n || strcmp(n, "Update")) return;
+    bool on = BuiltinTaaOn();
+    if (g_bt.msaaOffWanted && on) {
+        int msaa = CallManaged<int>(g_bt.msaa);
+        if (msaa > 1) {
+            if (!g_bt.savedMsaa) Log("built-in TAA: MSAA off while it runs (QualitySettings.antiAliasing %d -> 0)", msaa);
+            g_bt.savedMsaa = msaa;  // the game's latest value, when it sets its own again
+            CallManaged<void>(g_bt.setMsaa, 0);
+        }
+    } else if (g_bt.savedMsaa && !on && CallManaged<int>(g_bt.msaa) == 0) {
+        Log("built-in TAA: off, MSAA back (QualitySettings.antiAliasing %d)", g_bt.savedMsaa);
+        CallManaged<void>(g_bt.setMsaa, g_bt.savedMsaa);
+        g_bt.savedMsaa = 0;
+    } else if (g_bt.savedMsaa && !on) {
+        g_bt.savedMsaa = 0;  // the game changed it meanwhile: its value stays
+    }
+    g_bt.msaaOffWanted = false;
 }
 
 void InstallBuiltinTaa() {
@@ -876,9 +998,17 @@ void InstallBuiltinTaa() {
     g_bt.allowHdr = cam("get_allowHDR", 0), g_bt.allowMsaa = cam("get_allowMSAA", 0);
     g_bt.orthographic = cam("get_orthographic", 0);
     g_bt.getProjection = cam("get_projectionMatrix", 0).method;
+    g_bt.depth = cam("get_depth", 0), g_bt.clearFlags = cam("get_clearFlags", 0), g_bt.cullingMask = cam("get_cullingMask", 0);
+    g_bt.frameCount = FindManaged("UnityEngine", "Time", "get_frameCount", 0, "UnityEngine.Time::get_frameCount");
+    if (void* object = FindClass("UnityEngine", "Object")) {
+        const MethodInfo* name = il2cpp.methodFromName(object, "get_name", 0);
+        g_bt.name = {name && !IsStub(name) ? name : nullptr, nullptr};
+    }
     void* quality = FindClass("UnityEngine", "QualitySettings");
     const MethodInfo* aa = quality ? il2cpp.methodFromName(quality, "get_antiAliasing", 0) : nullptr;
     g_bt.msaa = {aa && !IsStub(aa) ? aa : nullptr, nullptr};
+    const MethodInfo* setAa = quality ? il2cpp.methodFromName(quality, "set_antiAliasing", 1) : nullptr;
+    g_bt.setMsaa = {setAa && !IsStub(setAa) ? setAa : nullptr, nullptr};
     const MethodInfo* preCull = camera ? il2cpp.methodFromName(camera, "FireOnPreCull", 1) : nullptr;
     const MethodInfo* postRender = camera ? il2cpp.methodFromName(camera, "FireOnPostRender", 1) : nullptr;
 
@@ -890,7 +1020,9 @@ void InstallBuiltinTaa() {
     g_bt.execute = MethodWithParams(FindClass("UnityEngine", "Graphics"), "ExecuteCommandBuffer", {g_rt.cbClass});
 
     struct Need { const char* name; bool found; } needs[] = {
-        {"Camera.main", g_bt.main.found()}, {"Camera.pixelWidth/Height", g_bt.width.found() && g_bt.height.found()},
+        {"Camera.main", g_bt.main.found()},
+        {"Camera.cullingMask, Time.frameCount (a view camera without Camera.main)", g_bt.cullingMask.found() && g_bt.frameCount.found()},
+        {"Camera.pixelWidth/Height", g_bt.width.found() && g_bt.height.found()},
         {"Camera.depthTextureMode", g_bt.getDepthMode.found() && g_bt.setDepthMode.found()},
         {"Camera.projectionMatrix", g_bt.getProjection && g_bt.setProjection.found() && g_bt.setNonJittered.found() && g_bt.reset.found()},
         {"Camera.targetTexture/allowHDR/allowMSAA/orthographic", g_bt.targetTexture.found() && g_bt.allowHdr.found() &&

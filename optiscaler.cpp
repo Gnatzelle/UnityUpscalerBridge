@@ -26,6 +26,8 @@ static const struct GameDefaults {
     {L"Risk of Rain 2.exe", nullptr, nullptr, true, false},
     // Life is Strange: Before the Storm Remastered: PPv1 with its TAA compiled in but never selected
     {L"Life is Strange - Before the Storm.exe", nullptr, nullptr, true, false},
+    // ATLYSS: built-in pipeline, no TAA option
+    {L"ATLYSS.exe", nullptr, nullptr, true, false},
 };
 static const GameDefaults* g_gameDefaults;
 
@@ -234,7 +236,7 @@ const char* CompatSummary(char* buf, size_t size) {
         return snprintf(buf, size, "Checking: render pipeline found, waiting for the game to use it"), buf;
     if (found) return snprintf(buf, size, "Not compatible: render pipeline found but its passes could not be hooked (see log)"), buf;
     if (BuiltinTaaHooked())
-        return snprintf(buf, size, g_opt.forceTaa ? "Compatible (built-in pipeline), idle: Force TAA is on, waiting for Camera.main"
+        return snprintf(buf, size, g_opt.forceTaa ? "Compatible (built-in pipeline), idle: Force TAA is on, waiting for the game's camera"
                                                   : "Compatible (built-in pipeline): tick Force TAA to add TAA"), buf;
     return snprintf(buf, size, "Not compatible: built-in pipeline, and the bridge's own TAA cannot run here (see log)"), buf;
 }

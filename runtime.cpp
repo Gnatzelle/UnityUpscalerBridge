@@ -117,10 +117,14 @@ static struct {
 // which can take all of that range by the time a hook is installed (Risk of Rain 2: OnPreCull, MH_ERROR_MEMORY_ALLOC
 // on some launches). So one 64 KB granule is reserved near each JIT code region as it first shows up, while memory is
 // still free, and released just before MinHook needs it. Under g_jit.lock.
-static struct {
+// A search that finds no free granule is remembered too: JitDone runs for every method compiled, on the game's main
+// thread, and walking a fragmented GC heap region by region each time stalled the game for minutes (ATLYSS, JIT
+// code inside the GC heap).
+struct AddressList {
     uintptr_t at[64];
     unsigned count;
-} g_spare;
+};
+static AddressList g_spare, g_noSpare;
 constexpr uintptr_t kSpareReach = uintptr_t{256} << 20;  // a spare serves code this close (MinHook reaches 1 GB)
 constexpr uintptr_t kGranule = 0x10000;
 
@@ -128,9 +132,10 @@ static uintptr_t Distance(uintptr_t a, uintptr_t b) { return a > b ? a - b : b -
 
 static void ReserveSpareNear(void* code) {
     uintptr_t c = reinterpret_cast<uintptr_t>(code);
-    for (unsigned i = 0; i < g_spare.count; i++)
-        if (Distance(c, g_spare.at[i]) < kSpareReach) return;
-    if (g_spare.count == _countof(g_spare.at)) return;
+    for (const AddressList* list : {&g_spare, &g_noSpare})
+        for (unsigned i = 0; i < list->count; i++)
+            if (Distance(c, list->at[i]) < kSpareReach) return;
+    if (g_spare.count == _countof(g_spare.at) || g_noSpare.count == _countof(g_noSpare.at)) return;
     MEMORY_BASIC_INFORMATION mbi;
     uintptr_t found = 0;
     // The nearest free granule below the code, then above it.
@@ -147,6 +152,7 @@ static void ReserveSpareNear(void* code) {
     }
     if (found && VirtualAlloc(reinterpret_cast<void*>(found), kGranule, MEM_RESERVE, PAGE_NOACCESS))
         g_spare.at[g_spare.count++] = found;
+    else g_noSpare.at[g_noSpare.count++] = c, Log("Mono: no free memory within 256 MB of JIT code at %p to keep for a hook", code);
 }
 
 // The spare nearest the code back to free memory, for MinHook to take; false if none is in its reach.

@@ -71,7 +71,7 @@ any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps it
 ## Tested games
 
 HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising, NEBULOUS: Fleet Command (demo).
-URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams. Post Processing v1/v2: Valheim, R.E.P.O., The Long Dark.
+URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams. Post Processing v1/v2: Valheim, R.E.P.O., The Long Dark. Built-in, no post-processing stack: ATLYSS.
 Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Build
@@ -80,6 +80,19 @@ Visual Studio 2022 or later (x64 C++ tools): run `build.bat`. It builds and runs
 then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
+
+**Unreleased**
+- Mono: a game froze at startup on some launches (ATLYSS). The bridge looks for free memory near each method Mono
+  compiles, to keep for a hook's trampoline; when there was none (JIT code inside the GC heap), it searched again for
+  every method compiled, on the game's main thread. A search that finds nothing is now remembered.
+- Built-in Force TAA without `Camera.main` (no camera tagged MainCamera): the screen camera that drew the most layers
+  last frame is the one jittered. Every camera rendered meanwhile is logged once (name, size, depth, clear flags,
+  culling mask, screen or texture).
+- Built-in Force TAA turns MSAA off (`QualitySettings.antiAliasing`) while it runs, and puts the game's value back when
+  it stops.
+- Built-in Force TAA on a camera drawing to the screen: the image was upside down, and its colour upside down against
+  depth and motion vectors. The copy from the screen into the bridge's texture is flipped, so all three line up.
+- ATLYSS: `ForceTaa` on by default.
 
 **0.4.6**
 - URP 17 in Compatibility Mode (render graph off, Unity 6.0): TAA and TAA upscaling through URP's non-render-graph
