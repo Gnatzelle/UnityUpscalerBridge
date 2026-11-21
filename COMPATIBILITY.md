@@ -17,6 +17,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | V Rising | 2022.3 | HDRP 14 | IL2CPP | TAA (as DLAA) | D3D11 | | DLSS compiled out of the game. `Fsr1ToTaau` upscales but blurs the game's edge effects; Reflex works (0.4.4) |
 | PEAK | 6000.3 | URP 17 | Mono | STP upscaling; TAA, TAA upscaling (`ForceTaa`, render scale Native) | STP: D3D11, D3D12, Vulkan; TAA: D3D12, Vulkan | D3D12, D3D11, Vulkan | |
 | Timberborn | 6000.5 | URP 17 | Mono | TAA, TAA upscaling | D3D11 | D3D11 | Needs `ForceTaa` (MSAA / FXAA / SMAA only). `-force-d3d12` fails in the game itself (water compute shader missing) |
+| Shape of Dreams | 6000.0 | URP 17 (Compatibility Mode) | Mono | TAA, TAA upscaling (`ForceTaa`, `UrpStackTaa`, `UrpOverlayUi`) | D3D11 | D3D11 | `ForceTaa` and `UrpOverlayUi` on by default for it: TAA only in its developer console, UI through a stacked overlay camera. Turn the game's dynamic resolution off (it turns TAA off while it scales) |
 | Touhou Dystopian (demo) | 2022.3 | URP 14 | Mono | TAA, TAA upscaling | D3D11, D3D12 | D3D11 | `ForceTaa` on by default for it |
 | Castlevania: Belmont's Curse | 2022.3 | URP 14 | IL2CPP | TAA, TAA upscaling | D3D11, D3D12 | | Needs `ForceTaa` (the game's own modes are off / SMAA) |
 | Valheim | 6000.0 | Built-in + PPv1 | Mono | TAA | D3D11, D3D12, Vulkan | D3D11, Vulkan | Game's own render scale is not bridged. `Hudless` needs that render scale off and the game at the window's resolution |

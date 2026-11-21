@@ -24,7 +24,7 @@
 // bridge.h: what the modules share. main.cpp (install thread, logging, DllMain), runtime.cpp (IL2CPP / Mono name
 // resolution and hooking), ngx.cpp (NGX and the D3D11/D3D12 evaluation), ngx_vk.cpp (Vulkan), hdrp.cpp (HDRP and TND),
 // postprocessing.cpp (Post Processing Stack v1/v2, built-in pipeline), urp.cpp (URP STP, TAA, Force TAA, TAA
-// upscaling), optiscaler.cpp (options, per-game defaults, menu tab, OptiPatcher exports), pure.h (conversion rules,
+// upscaling, Compatibility Mode, stacked cameras), optiscaler.cpp (options, per-game defaults, menu tab, OptiPatcher exports), pure.h (conversion rules,
 // checked by selftest.cpp at build time).
 #pragma once
 
@@ -201,6 +201,8 @@ struct Options {
     std::atomic<bool> forceTaa{false};  // opt-in: PPv2 games that do not offer TAA get it (then bridged to NGX)
     std::atomic<bool> jitterTransparents{true};  // PPv1/PPv2: transparents drawn jittered too, so NGX resolves them
     std::atomic<float> urpRenderScale{1.0f};      // URP TAA games: below 1, render smaller and NGX upscales (TAAU)
+    std::atomic<bool> urpStackTaa{true};   // URP 17: TAA on base cameras with overlay cameras stacked (URP refuses it)
+    std::atomic<bool> urpOverlayUi{false};  // URP TAA upscaling: stacked UI cameras' canvases drawn at output size
     std::atomic<bool> log{true};        // UnityUpscalerBridge.log and its copy in OptiScaler's log
     std::atomic<bool> reflex{false};    // Reflex markers + sleep from Unity's player loop (D3D11 / D3D12)
     std::atomic<bool> reactiveMask{false};  // opt-in: HDRP's DLSS bias colour mask handed on as the reactive mask
@@ -403,6 +405,8 @@ bool UrpStpHooked();
 bool UrpTaaHooked();
 bool UrpForceTaaAvailable();
 bool UrpUpscaleAvailable();
+bool UrpStackTaaAvailable();
+bool UrpOverlayUiAvailable();
 // optiscaler.cpp
 void LoadOptions();
 void ApplyGameDefaults();  // DllMain: per-exe defaults (kGames in optiscaler.cpp)

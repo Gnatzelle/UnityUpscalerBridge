@@ -1,5 +1,8 @@
 @echo off
-call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
+set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+rem Any other Visual Studio with the x64 C++ tools, found by the installer's vswhere.
+if not exist "%VCVARS%" for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VCVARS=%%i\VC\Auxiliary\Build\vcvars64.bat"
+call "%VCVARS%" >nul || exit /b 1
 cd /d "%~dp0"
 rem pure.h's rules first: a failing check stops the build.
 cl /nologo /std:c++17 /O2 /EHsc /W4 selftest.cpp /Fe:selftest.exe || exit /b 1

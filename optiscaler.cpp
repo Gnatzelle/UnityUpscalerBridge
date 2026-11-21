@@ -11,13 +11,17 @@ static const struct GameDefaults {
     const wchar_t* exe;
     const char *ppMotionVectors, *ppDepth;  // nullptr: Unity's
     bool forceTaa;
+    bool urpOverlayUi;
 } kGames[] = {
     // The Long Dark: own merged world + weapon motion vectors and depth (CameraGlobalRT)
-    {L"tld.exe", "_MergedMotionVectorsTexture", "_MergedDepthTexture", false},
+    {L"tld.exe", "_MergedMotionVectorsTexture", "_MergedDepthTexture", false, false},
     // R.E.P.O.: PPv2 without a TAA option
-    {L"REPO.exe", nullptr, nullptr, true},
+    {L"REPO.exe", nullptr, nullptr, true, false},
     // Touhou Dystopian (and its demo): URP 14 with FXAA on the main camera, no TAA option
-    {L"Touhou Dystopian.exe", nullptr, nullptr, true},
+    {L"Touhou Dystopian.exe", nullptr, nullptr, true, false},
+    // Shape of Dreams: URP 17 in Compatibility Mode, TAA only in its developer console, the whole UI through a
+    // stacked overlay camera whose orthographic layout maps world units to screen pixels
+    {L"Shape of Dreams.exe", nullptr, nullptr, true, true},
 };
 static const GameDefaults* g_gameDefaults;
 
@@ -33,6 +37,7 @@ void ApplyGameDefaults() {
             if (g.ppMotionVectors) strcpy_s(g_opt.ppMotionVectors, g.ppMotionVectors);
             if (g.ppDepth) strcpy_s(g_opt.ppDepth, g.ppDepth);
             if (g.forceTaa) g_opt.forceTaa = true;
+            if (g.urpOverlayUi) g_opt.urpOverlayUi = true;
         }
 }
 
@@ -58,9 +63,10 @@ static void LoadOwnIni() {
     PluginSection(section);
     ReadOptions(ini, section);
     Log("options from %ls (over OptiScaler's): BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, "
-        "JitterTransparents %d, UrpRenderScale %.2f, ReactiveMask %d, Reflex %d, Hudless %d", ini, g_opt.taa.load(),
-        g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load(), g_opt.jitterTransparents.load(),
-        g_opt.urpRenderScale.load(), g_opt.reactiveMask.load(), g_opt.reflex.load(), g_opt.hudless.load());
+        "JitterTransparents %d, UrpRenderScale %.2f, UrpStackTaa %d, UrpOverlayUi %d, ReactiveMask %d, Reflex %d, Hudless %d",
+        ini, g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load(),
+        g_opt.jitterTransparents.load(), g_opt.urpRenderScale.load(), g_opt.urpStackTaa.load(), g_opt.urpOverlayUi.load(),
+        g_opt.reactiveMask.load(), g_opt.reflex.load(), g_opt.hudless.load());
 }
 
 void LoadOptions() {
@@ -69,10 +75,11 @@ void LoadOptions() {
     if (!own && (own = true)) LoadOwnIni();
     static bool logged;
     if (g_gameDefaults && !logged && (logged = true))
-        Log("game defaults for %ls: PpMotionVectors %s, PpDepth %s, ForceTaa %d (now %s, %s, %d)", g_gameDefaults->exe,
-            g_gameDefaults->ppMotionVectors ? g_gameDefaults->ppMotionVectors : "Unity's",
-            g_gameDefaults->ppDepth ? g_gameDefaults->ppDepth : "Unity's", g_gameDefaults->forceTaa, g_opt.ppMotionVectors,
-            g_opt.ppDepth, g_opt.forceTaa.load());
+        Log("game defaults for %ls: PpMotionVectors %s, PpDepth %s, ForceTaa %d, UrpOverlayUi %d (now %s, %s, %d, %d)",
+            g_gameDefaults->exe, g_gameDefaults->ppMotionVectors ? g_gameDefaults->ppMotionVectors : "Unity's",
+            g_gameDefaults->ppDepth ? g_gameDefaults->ppDepth : "Unity's", g_gameDefaults->forceTaa,
+            g_gameDefaults->urpOverlayUi, g_opt.ppMotionVectors, g_opt.ppDepth, g_opt.forceTaa.load(),
+            g_opt.urpOverlayUi.load());
 }
 
 // The bridge's keys from one ini section; a missing key or "auto" leaves the option as it is.
@@ -90,6 +97,8 @@ static void ReadOptions(const wchar_t* ini, const wchar_t* section) {
     get(L"Fsr1ToTaau", g_opt.fsr1Taau);
     get(L"ForceTaa", g_opt.forceTaa);
     get(L"JitterTransparents", g_opt.jitterTransparents);
+    get(L"UrpStackTaa", g_opt.urpStackTaa);
+    get(L"UrpOverlayUi", g_opt.urpOverlayUi);
     get(L"ReactiveMask", g_opt.reactiveMask);
     get(L"Reflex", g_opt.reflex);
     get(L"Hudless", g_opt.hudless);
@@ -283,6 +292,17 @@ static void DrawStatusTab(void*) {
            "Ticked: PPv2, URP and built-in pipeline games without a TAA option\n"
            "get TAA, which the bridge hands to OptiScaler (built-in: the main\n"
            "camera, TAA of the bridge's own). Not with MSAA. Changes the game's look.");
+    toggle("TAA on stacked cameras (URP 17)", g_opt.urpStackTaa, "UrpStackTaa", UrpStackTaaAvailable(),
+           "Ticked: URP's TAA also runs on a base camera with overlay cameras\n"
+           "stacked on it (URP turns it off there), or with the game's dynamic\n"
+           "resolution idle at 100%. Not with STP.\n"
+           "Unticked: URP decides, as without the bridge.");
+    toggle("Stacked UI at output resolution (URP upscaling)", g_opt.urpOverlayUi, "UrpOverlayUi", UrpOverlayUiAvailable(),
+           "Ticked: while TAA upscales, UI canvases drawn by a stacked overlay\n"
+           "camera are switched to Screen Space - Overlay, so URP draws them\n"
+           "after the upscale at output size. For games whose UI camera maps\n"
+           "world units to screen pixels; others may misplace UI.\n"
+           "Unticked: the UI renders at render scale with the scene.");
     toggle("Jitter transparents (PPv1 / PPv2)", g_opt.jitterTransparents, "JitterTransparents", Ppv2Hooked() || Ppv1Hooked(),
            "Ticked: particles, water and glass are drawn with TAA jitter too,\n"
            "so the upscaler resolves their edges.\n"
@@ -371,6 +391,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
     g_opt.reflex = api->GetBool(plugin, "Reflex", false);
     g_opt.hudless = api->GetBool(plugin, "Hudless", false);
     g_opt.urpRenderScale = ClampRenderScale(api->GetFloat(plugin, "UrpRenderScale", 1.0f));
+    g_opt.urpStackTaa = api->GetBool(plugin, "UrpStackTaa", true);
+    g_opt.urpOverlayUi = api->GetBool(plugin, "UrpOverlayUi", g_opt.urpOverlayUi);  // a per-game default may have set it
     for (auto [key, out] : {std::pair<const char*, char*>{"PpMotionVectors", g_opt.ppMotionVectors}, {"PpDepth", g_opt.ppDepth}}) {
         char v[64];
         if (api->GetString(plugin, key, v, sizeof v, "auto") && _stricmp(v, "auto") != 0 && v[0]) strcpy_s(out, 64, v);

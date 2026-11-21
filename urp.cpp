@@ -1,4 +1,5 @@
-// urp.cpp: URP (Unity 6 render graph): STP upscaling and TAA routed to NGX, and Force TAA for URP games without TAA.
+// urp.cpp: URP (Unity 6 render graph or Compatibility Mode, URP 14-16): STP upscaling and TAA routed to NGX, Force TAA
+// for URP games without TAA, TAA on stacked cameras, and stacked UI kept at output resolution while TAA upscales.
 #include "bridge.h"
 
 using StpRecordFn = void (*)(void*, void*, uint8_t*, void*, void*, void*, void*, void*, const MethodInfo*);
@@ -13,6 +14,13 @@ static struct {
 } g_urp;
 
 static void* HandleNative(const uint8_t* handle) { return TextureHandleRef(handle, g_urp.toRt, g_urp.handleSize); }
+
+// Main thread: a URP TAA pass the bridge saw run (stacked-camera TAA checks that one follows), and the last TAA upscale
+// handed to NGX (UrpOverlayUi switches the UI only while upscaling runs).
+static ULONGLONG g_taaPassStart;  // first stacked-camera TAA grant not yet followed by a TAA pass; 0 = none pending
+static ULONGLONG g_lastUpscaleTick;
+static void NoteTaaPass() { g_taaPassStart = 0; }
+static void NoteUpscale() { g_lastUpscaleTick = GetTickCount64(); }
 
 static bool D3D11Renderer();
 static int UrpRenderer();
@@ -252,7 +260,6 @@ static bool InstallUrpStp() {
 static struct {
     size_t cdScale, cdScaling, cdFilter;  // UniversalCameraData: renderScale, imageScalingMode, upscalingFilter
     size_t cdSharpness;                   // UniversalCameraData.fsrSharpness
-    size_t ownAa, ownPost;                // UniversalAdditionalCameraData.m_Antialiasing / m_RenderPostProcessing
     PassFn origSetup, origFsr;
     bool ready;  // hooks requested (Mono installs them when the game first compiles the passes, i.e. after we enable FSR)
     size_t setupSrc, fsrSrc;  // the passes' sourceTexture
@@ -356,6 +363,7 @@ static struct {
 static void HookedUrpTaaRecord(void* renderGraph, void* material, uint8_t* cd, void* src, void* depth, void* mv, void* dst,
                                const MethodInfo* method) {
     bool upscale = Upscale17(cd);
+    NoteTaaPass();
     g_urpTaa.pending = !g_disabled && g_opt.taa && cd && TaaRenderer(upscale) ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
     if (upscale && g_urpTaa.pending) *reinterpret_cast<float*>(cd + g_up17.cdSharpness) = 0.0f;  // see NoFinalSharpening
     g_rg.retype = g_urpTaa.pending && !D3D11Renderer();
@@ -409,7 +417,7 @@ static void HookedFsrPass(void* self, uint8_t* data, uint8_t* ctx, const MethodI
                 d.Format, g_up17.lastSource ? "scaling setup's source" : "FSR input",
                 bound ? "bound" : f->output ? "render graph pass" : "MISSING", ColorSpaceName());
         }
-        if (cmd && f->color && (bound || f->output)) return IssueNgxEvent(cmd, f);
+        if (cmd && f->color && (bound || f->output)) return NoteUpscale(), IssueNgxEvent(cmd, f);
     }
     g_up17.origFsr(self, data, ctx, method);
 }
@@ -432,8 +440,6 @@ static void InstallUrp17Upscale(void* cameraData) {
     g_up17.cdScaling = FieldOffset(cameraData, "imageScalingMode", false, ok);
     g_up17.cdFilter = FieldOffset(cameraData, "upscalingFilter", false, ok);
     g_up17.cdSharpness = FieldOffset(cameraData, "fsrSharpness", false, ok);
-    g_up17.ownAa = FieldOffset(FindClass(ns, "UniversalAdditionalCameraData"), "m_Antialiasing", false, ok);
-    g_up17.ownPost = FieldOffset(FindClass(ns, "UniversalAdditionalCameraData"), "m_RenderPostProcessing", false, ok);
     ok = ok && Hook(setup, reinterpret_cast<void*>(&HookedSetupPass), &g_up17.origSetup) &&
          Hook(fsr, reinterpret_cast<void*>(&HookedFsrPass), &g_up17.origFsr);
     g_up17.ready = ok;
@@ -489,34 +495,76 @@ static bool CanForceTaa() {
 // unticking reverts at once. Cameras with MSAA keep their mode (TAA cannot run with MSAA). Plain TAA rather than STP:
 // builds that never use STP strip its compute shaders (Timberborn threw in STP.Execute).
 constexpr int kCameraGame = 1, kUrpTaa = 3;
+// CreateCameraData(frameData, camera, additionalData) since Unity 6.1; Unity 6.0 (URP 17.0) adds resolveFinalTarget.
+using CreateCameraData3Fn = uint8_t* (*)(void* frameData, void* camera, void* additionalData, const MethodInfo* method);
+using CreateCameraData4Fn = uint8_t* (*)(void* frameData, void* camera, void* additionalData, bool resolveFinalTarget,
+                                         const MethodInfo* method);
 static struct {
-    uint8_t* (*orig)(void* frameData, void* camera, void* additionalData, const MethodInfo* method);
-    size_t type, aa, msaa;  // UniversalCameraData
+    CreateCameraData3Fn orig3;
+    CreateCameraData4Fn orig4;
+    size_t type, aa, msaa;   // UniversalCameraData
+    size_t ownAa, ownPost;   // UniversalAdditionalCameraData.m_Antialiasing / m_RenderPostProcessing
+    bool fields;             // the offsets above resolved
+    bool hooked;             // hook requested (Mono fills the originals only when the game compiles the method)
 } g_urpForce;
 
-static uint8_t* HookedCreateCameraData(void* frameData, void* camera, void* additionalData, const MethodInfo* method) {
+static bool CompatSeen();
+static void CompatCameraCreated(void* frameData, uint8_t* cd);
+static bool CompatUpscaleReady();
+
+// Around URP's camera setup: the asset swap for TAA upscaling, then Force TAA on the new camera data. `create` runs
+// the original. A camera stack's overlay cameras are created with the base camera and its additional data (URP sizes
+// the whole stack from the base), so they get the same swap and mode.
+template <typename Create>
+static uint8_t* CreateCameraDataBody(void* frameData, void* camera, void* additionalData, Create create) {
     // TAA if the camera runs post-processing (URP's TAA is part of it) and its own mode is TAA or Force TAA switches it.
+    // URP 17 runs the render graph's passes, or in Compatibility Mode (render graph off) the URP 14-16 passes; which
+    // one this game takes is known once Compatibility Mode's TAA pass has run.
+    bool compat = CompatSeen();
+    bool ready = compat ? CompatUpscaleReady() : g_up17.ready;
     AssetSwap swap;
-    if (auto* extra = static_cast<uint8_t*>(additionalData); g_up17.ready && extra && extra[g_up17.ownPost])
-        swap = SwapAsset(camera, g_opt.forceTaa || *reinterpret_cast<int*>(extra + g_up17.ownAa) == kUrpTaa, Up17Attachment());
+    if (auto* extra = static_cast<uint8_t*>(additionalData); ready && extra && extra[g_urpForce.ownPost])
+        swap = SwapAsset(camera, g_opt.forceTaa || *reinterpret_cast<int*>(extra + g_urpForce.ownAa) == kUrpTaa,
+                         compat || Up17Attachment());
     OnExit restore{[&] { RestoreAsset(swap); }};
-    uint8_t* cd = g_urpForce.orig(frameData, camera, additionalData, method);
+    uint8_t* cd = create();
     auto field = [&](size_t offset) { return reinterpret_cast<int*>(cd + offset); };
     if (cd && g_opt.forceTaa && g_opt.taa && !g_disabled && *field(g_urpForce.type) == kCameraGame && CanForceTaa() &&
-        *field(g_urpForce.msaa) <= 1 && *field(g_urpForce.aa) != kUrpTaa && TaaRenderer(false))
+        *field(g_urpForce.msaa) <= 1 && *field(g_urpForce.aa) != kUrpTaa && (compat ? Taa14Renderer() : TaaRenderer(false)))
         *field(g_urpForce.aa) = kUrpTaa;
+    if (cd) CompatCameraCreated(frameData, cd);
     return cd;
 }
 
+static uint8_t* HookedCreateCameraData3(void* frameData, void* camera, void* additionalData, const MethodInfo* method) {
+    return CreateCameraDataBody(frameData, camera, additionalData,
+                                [&] { return g_urpForce.orig3(frameData, camera, additionalData, method); });
+}
+
+static uint8_t* HookedCreateCameraData4(void* frameData, void* camera, void* additionalData, bool resolveFinalTarget,
+                                        const MethodInfo* method) {
+    return CreateCameraDataBody(frameData, camera, additionalData,
+                                [&] { return g_urpForce.orig4(frameData, camera, additionalData, resolveFinalTarget, method); });
+}
+
 static void InstallUrpForceTaa(void* cameraData) {
-    void* pipeline = FindClass("UnityEngine.Rendering.Universal", "UniversalRenderPipeline");
-    const MethodInfo* create = pipeline ? il2cpp.methodFromName(pipeline, "CreateCameraData", 3) : nullptr;
+    const char* ns = "UnityEngine.Rendering.Universal";
+    void* pipeline = FindClass(ns, "UniversalRenderPipeline");
+    const MethodInfo* create3 = pipeline ? il2cpp.methodFromName(pipeline, "CreateCameraData", 3) : nullptr;
+    const MethodInfo* create4 = pipeline && !create3 ? il2cpp.methodFromName(pipeline, "CreateCameraData", 4) : nullptr;
+    const MethodInfo* create = create3 ? create3 : create4;
     bool ok = create && !IsStub(create);
     g_urpForce.type = FieldOffset(cameraData, "cameraType", false, ok);
     g_urpForce.aa = FieldOffset(cameraData, "antialiasing", false, ok);
     g_urpForce.msaa = g_urp.desc + FieldOffset(FieldClass(cameraData, "cameraTargetDescriptor"), "<msaaSamples>k__BackingField", true, ok);
-    Log("URP Force TAA: %s", ok && Hook(create, reinterpret_cast<void*>(&HookedCreateCameraData), &g_urpForce.orig)
-                                 ? "available (ForceTaa)" : "unavailable");
+    void* extra = FindClass(ns, "UniversalAdditionalCameraData");
+    g_urpForce.ownAa = FieldOffset(extra, "m_Antialiasing", false, ok);
+    g_urpForce.ownPost = FieldOffset(extra, "m_RenderPostProcessing", false, ok);
+    g_urpForce.fields = ok;
+    ok = ok && (create3 ? Hook(create3, reinterpret_cast<void*>(&HookedCreateCameraData3), &g_urpForce.orig3)
+                        : Hook(create4, reinterpret_cast<void*>(&HookedCreateCameraData4), &g_urpForce.orig4));
+    g_urpForce.hooked = ok;
+    Log("URP Force TAA: %s", ok ? (create3 ? "available (ForceTaa)" : "available (ForceTaa; Unity 6.0 camera setup)") : "unavailable");
 }
 
 // UniversalCameraData (URP 17, a class) and CameraData (URP 14-16, a struct passed by ref) share these field names.
@@ -592,47 +640,54 @@ static void HookedBlitCameraTexture(void* cmd, uint8_t* source, uint8_t* destina
         if (!logged && (logged = true))
             Log("URP 14-16 TAA upscaling: %ux%u -> %ux%u, color %p output %p (EASU blit replaced), %s color space", f->init.inW,
                 f->init.inH, f->init.outW, f->init.outH, f->color, f->output, ColorSpaceName());
-        if (!g_disabled && f->color && f->output) return IssueNgxEvent(cmd, f);
+        if (!g_disabled && f->color && f->output) return NoteUpscale(), IssueNgxEvent(cmd, f);
     }
     if (g_urpUp.pending) g_urpUp.lastSource = source;
     g_urpUp.origBlit(cmd, source, destination, load, store, material, pass, method);
 }
 
-static void HookedTaa14(void* cmd, void* material, uint8_t* cd, uint8_t* source, uint8_t* destination, void* mv,
-                        const MethodInfo* method) {
+// ExecutePass's work for the bridge, shared by URP 14-16 and URP 17's Compatibility Mode: `cd` is the camera data the
+// g_urp / g_urp14 / g_urpUp offsets were resolved for (URP 14-16's CameraData struct, URP 17's UniversalCameraData).
+// True when NGX (or the upscale's copy) replaces URP's TAA.
+static bool BridgeTaaPass(void* cmd, uint8_t* cd, uint8_t* source, uint8_t* destination, void* mv, const char* label) {
     // URP's own upscale must be FSR 1 for its EASU step to exist (the scale may be the game's own).
     bool upscale = g_urpUp.ready && cd && *reinterpret_cast<int*>(cd + g_urpUp.cdScaling) == kScalingUpscale &&
                    *reinterpret_cast<int*>(cd + g_urpUp.cdFilter) == kCameraFilterFsr &&
                    *reinterpret_cast<float*>(cd + g_urpUp.cdScale) < 0.99f;
     Frame* f = !g_disabled && g_opt.taa && cd && cmd && Taa14Renderer() ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
-    if (f) {
-        auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_urp14.renderer);
-        bool universal = renderer && ObjectClass(renderer) == g_urp14.universalRenderer;
-        void* depth = universal ? RtHandleNative(*reinterpret_cast<uint8_t**>(renderer + g_urp14.depthCopy)) : nullptr;
-        if (!depth && universal) depth = RtHandleNative(*reinterpret_cast<uint8_t**>(renderer + g_urp14.depthAttachment));
-        f->color = RtHandleNative(source);
-        f->depth = depth;
-        f->mv = TextureRef(mv);
-        f->output = RtHandleNative(destination);
-        static bool logged;  // main thread
-        if (!logged && (logged = true))
-        {
-            Log("URP 14-16 TAA: %ux%u, depth from %s", f->init.inW, f->init.inH,
-                !universal ? "no UniversalRenderer" : depth ? "the renderer" : "nowhere (missing)");
-            LogFrameTextures(*f);
-        }
-        if (upscale && f->color && f->depth && f->mv && f->output) {
-            // TAA becomes a copy; NGX gets the post-processed frame at the final pass's EASU blit. The final pass reads
-            // the same CameraData (RenderingData by ref), so its sharpening is off for this frame only.
-            f->init.flags = 0x2 | 0x8;  // low-res motion vectors, inverted depth; LDR input
-            f->exec.preExposure = 1.0f;
-            *reinterpret_cast<float*>(cd + g_urpUp.cdSharpness) = 0.0f;  // see NoFinalSharpening
-            g_urpUp.pending = f, g_urpUp.armed = false, g_urpUp.lastSource = nullptr;
-            return IssueCopyEvent(cmd, f->output, f->color);
-        }
-        if (f->color && f->depth && f->mv && f->output) return IssueNgxEvent(cmd, f);  // NGX replaces URP's TAA
+    if (!f) return false;
+    auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_urp14.renderer);
+    bool universal = renderer && ObjectClass(renderer) == g_urp14.universalRenderer;
+    void* depth = universal ? RtHandleNative(*reinterpret_cast<uint8_t**>(renderer + g_urp14.depthCopy)) : nullptr;
+    if (!depth && universal) depth = RtHandleNative(*reinterpret_cast<uint8_t**>(renderer + g_urp14.depthAttachment));
+    f->color = RtHandleNative(source);
+    f->depth = depth;
+    f->mv = TextureRef(mv);
+    f->output = RtHandleNative(destination);
+    static bool logged;  // main thread
+    if (!logged && (logged = true)) {
+        Log("%s: %ux%u, depth from %s", label, f->init.inW, f->init.inH,
+            !universal ? "no UniversalRenderer" : depth ? "the renderer" : "nowhere (missing)");
+        LogFrameTextures(*f);
     }
-    g_urp14.orig(cmd, material, cd, source, destination, mv, method);
+    if (upscale && f->color && f->depth && f->mv && f->output) {
+        // TAA becomes a copy; NGX gets the post-processed frame at the final pass's EASU blit. The final pass reads
+        // the same camera data unless a camera stack follows (URP 17: CompatCameraCreated), so its sharpening is off
+        // for this frame only.
+        f->init.flags = 0x2 | 0x8;  // low-res motion vectors, inverted depth; LDR input
+        f->exec.preExposure = 1.0f;
+        *reinterpret_cast<float*>(cd + g_urpUp.cdSharpness) = 0.0f;  // see NoFinalSharpening
+        g_urpUp.pending = f, g_urpUp.armed = false, g_urpUp.lastSource = nullptr;
+        IssueCopyEvent(cmd, f->output, f->color);
+        return true;
+    }
+    if (f->color && f->depth && f->mv && f->output) return IssueNgxEvent(cmd, f), true;  // NGX replaces URP's TAA
+    return false;
+}
+
+static void HookedTaa14(void* cmd, void* material, uint8_t* cd, uint8_t* source, uint8_t* destination, void* mv,
+                        const MethodInfo* method) {
+    if (!BridgeTaaPass(cmd, cd, source, destination, mv, "URP 14-16 TAA")) g_urp14.orig(cmd, material, cd, source, destination, mv, method);
 }
 
 static void InstallUrp14ForceTaa(void* cameraData);
@@ -688,7 +743,8 @@ static void HookedInitCamera(void* camera, uint8_t* additional, bool resolveFina
     g_urp14Force.origCamera(camera, additional, resolveFinalTarget, cd, method);
 }
 
-static void InstallUrp14Upscale(void* cameraData) {
+// `isStruct`: URP 14-16's CameraData struct; URP 17's UniversalCameraData class (Compatibility Mode).
+static void InstallUrp14Upscale(void* cameraData, bool isStruct) {
     void* fsr = FindClass("UnityEngine.Rendering", "FSRUtils");
     void* blitter = FindClass("UnityEngine.Rendering", "Blitter");
     const MethodInfo* easu = fsr ? il2cpp.methodFromName(fsr, "SetEasuConstants", 4) : nullptr;
@@ -700,14 +756,14 @@ static void InstallUrp14Upscale(void* cameraData) {
             il2cpp.classFromType(il2cpp.methodGetParam(m, 3)) == loadAction)
             blit = m;
     bool ok = g_asset.ok && easu && !IsStub(easu) && blit && !IsStub(blit);
-    g_urpUp.cdScale = FieldOffset(cameraData, "renderScale", true, ok);
-    g_urpUp.cdScaling = FieldOffset(cameraData, "imageScalingMode", true, ok);
-    g_urpUp.cdFilter = FieldOffset(cameraData, "upscalingFilter", true, ok);
-    g_urpUp.cdSharpness = FieldOffset(cameraData, "fsrSharpness", true, ok);
+    g_urpUp.cdScale = FieldOffset(cameraData, "renderScale", isStruct, ok);
+    g_urpUp.cdScaling = FieldOffset(cameraData, "imageScalingMode", isStruct, ok);
+    g_urpUp.cdFilter = FieldOffset(cameraData, "upscalingFilter", isStruct, ok);
+    g_urpUp.cdSharpness = FieldOffset(cameraData, "fsrSharpness", isStruct, ok);
     ok = ok && Hook(easu, reinterpret_cast<void*>(&HookedEasuConstants), &g_urpUp.origEasu) &&
          Hook(blit, reinterpret_cast<void*>(&HookedBlitCameraTexture), &g_urpUp.origBlit);
     g_urpUp.ready = ok;
-    Log("URP 14-16 TAA upscaling: %s", ok ? "available (UrpRenderScale)" : "unavailable");
+    Log("URP %s TAA upscaling: %s", isStruct ? "14-16" : "17 Compatibility Mode", ok ? "available (UrpRenderScale)" : "unavailable");
 }
 
 static void HookedInitAdditional(void* camera, uint8_t* additional, bool resolveFinalTarget, uint8_t* cd, const MethodInfo* method) {
@@ -742,7 +798,258 @@ static void InstallUrp14ForceTaa(void* cameraData) {
     ok = ok && Hook(additional, reinterpret_cast<void*>(&HookedInitAdditional), &g_urp14Force.origAdditional) &&
          Hook(init, reinterpret_cast<void*>(&HookedInitCamera), &g_urp14Force.origCamera);
     Log("URP 14-16 Force TAA: %s", ok ? "available (ForceTaa)" : "unavailable");
-    if (ok) InstallUrp14Upscale(cameraData);
+    if (ok) InstallUrp14Upscale(cameraData, true);
+}
+
+// --- URP 17 Compatibility Mode (render graph off) ---
+// Unity 6.0's URP can run without the render graph (RenderGraphSettings.enableRenderCompatibilityMode; Shape of
+// Dreams). It then runs its URP 14-16 passes, TemporalAA.ExecutePass and the final pass's FSR 1 setup and EASU blits,
+// so the URP 14-16 TAA path and its upscaling take over, reading UniversalCameraData. ExecutePass's CameraData is a
+// struct holding only the renderer's frame data (ContextContainer); the UniversalCameraData in it is the one
+// CreateCameraData last made for that frame data. A stack's overlay cameras share the base camera's renderer, and each
+// is created only after the camera before it has rendered, so the latest one is the camera being rendered.
+static struct {
+    Taa14Fn orig;
+    bool installed;
+    size_t frameData;  // CameraData.frameData
+    struct Recent {
+        void* frameData;
+        uint8_t* cd;
+    } recent[8];  // main thread
+    unsigned next;
+    bool seen;  // main thread: Compatibility Mode's TAA pass has run, so this game renders without the render graph
+} g_compat;
+
+static bool CompatSeen() { return g_compat.seen; }
+static bool CompatUpscaleReady() { return g_urpUp.ready; }
+
+static void CompatCameraCreated(void* frameData, uint8_t* cd) {
+    if (!g_compat.installed) return;
+    auto* slot = std::find_if(std::begin(g_compat.recent), std::end(g_compat.recent),
+                              [&](const auto& r) { return r.frameData == frameData; });
+    if (slot == std::end(g_compat.recent)) slot = &g_compat.recent[g_compat.next++ % 8];
+    *slot = {frameData, cd};
+    // The overlay cameras after an upscaling base camera run URP's final pass with camera data of their own: no RCAS
+    // on NGX's output there either (NoFinalSharpening).
+    if (g_compat.seen && g_urpUp.pending) *reinterpret_cast<float*>(cd + g_urpUp.cdSharpness) = 0.0f;
+}
+
+static void HookedTaa17Compat(void* cmd, void* material, uint8_t* cameraData, uint8_t* source, uint8_t* destination,
+                              void* mv, const MethodInfo* method) {
+    g_compat.seen = true;
+    NoteTaaPass();
+    void* frameData = cameraData ? *reinterpret_cast<void**>(cameraData + g_compat.frameData) : nullptr;
+    uint8_t* cd = nullptr;
+    for (const auto& r : g_compat.recent)
+        if (frameData && r.frameData == frameData) cd = r.cd;
+    if (!cd || !BridgeTaaPass(cmd, cd, source, destination, mv, "URP 17 Compatibility Mode TAA"))
+        g_compat.orig(cmd, material, cameraData, source, destination, mv, method);
+}
+
+static void InstallUrp17Compat(void* cameraData) {
+    const char* ns = "UnityEngine.Rendering.Universal";
+    void* taa = FindClass(ns, "TemporalAA");
+    const MethodInfo* execute = taa ? il2cpp.methodFromName(taa, "ExecutePass", 6) : nullptr;
+    if (!execute) return;  // a URP 17 without Compatibility Mode
+    // Needs CreateCameraData's hook (Force TAA's) to find the camera data.
+    bool ok = !IsStub(execute) && g_urpForce.hooked;
+    g_compat.frameData = FieldOffset(FindClass(ns, "CameraData"), "frameData", true, ok);
+    g_urp14.rt = FieldOffset(FindClass("UnityEngine.Rendering", "RTHandle"), "m_RT", false, ok);
+    g_urp14.renderer = FieldOffset(cameraData, "renderer", false, ok);
+    g_urp14.universalRenderer = FindClass(ns, "UniversalRenderer");
+    g_urp14.depthCopy = FieldOffset(g_urp14.universalRenderer, "m_DepthTexture", false, ok);
+    g_urp14.depthAttachment = FieldOffset(g_urp14.universalRenderer, "m_CameraDepthAttachment", false, ok);
+    if (!ok || !Hook(execute, reinterpret_cast<void*>(&HookedTaa17Compat), &g_compat.orig))
+        return Log("URP 17 Compatibility Mode TAA: unavailable");
+    g_compat.installed = true;
+    Log("hooked URP 17 Compatibility Mode TAA (TemporalAA.ExecutePass): camera data through CameraData.frameData +0x%zX "
+        "(D3D11 / D3D12 / Vulkan)", g_compat.frameData);
+    InstallUrp14Upscale(cameraData, false);
+}
+
+// --- TAA on stacked cameras, and with dynamic resolution at 100% (UrpStackTaa) ---
+// URP 17's UniversalCameraData.IsTemporalAAEnabled turns TAA off on a base camera with overlay cameras stacked on it,
+// and on any camera with allowDynamicResolution. A stacked base camera runs its post-processing, TAA included, into
+// the stack's color target before the overlays draw on top, so TAA there works in Compatibility Mode and for plain TAA
+// in the render graph. STP stays off: in the render graph it upscales mid-stack into a target the overlays never see.
+// Dynamic resolution only counts while it scales (ScalableBufferManager below 1): a game that leaves it allowed at 100%
+// (Shape of Dreams' DynamicResolution component with its setting off) gets TAA. Every other condition URP checks
+// still holds; this answers yes only where URP said no. IL2CPP could inline the method into some callers, leaving
+// jitter and the TAA pass in disagreement, so a yes that no TAA pass follows within 3 seconds turns this off.
+using CameraDataBoolFn = bool (*)(uint8_t* cd, const MethodInfo* method);
+using ValidateFn = void* (*)(uint8_t* cd, bool stpRequested, const MethodInfo* method);
+constexpr int kRenderTypeBase = 0, kRenderTypeOverlay = 1, kCameraFilterStp = 3;
+static struct {
+    CameraDataBoolFn orig;
+    ValidateFn origValidate;
+    bool installed;
+    std::atomic<bool> broken;
+    size_t post, history, renderType, scaling, filter, renderer;  // UniversalCameraData
+    void* universalRenderer;
+    Managed allowDynamic, widthScale, heightScale;
+    void* baseCamera;    // main thread: camera of the last base camera data asked
+    void* overlays[8];   // main thread: cameras seen as stacked overlays (compared, never dereferenced)
+    unsigned nextOverlay;
+} g_stack;
+
+static void RememberOverlay(void* camera) {
+    if (std::find(std::begin(g_stack.overlays), std::end(g_stack.overlays), camera) != std::end(g_stack.overlays)) return;
+    g_stack.overlays[g_stack.nextOverlay++ % 8] = camera;
+}
+
+static bool IsStackOverlay(void* camera) {
+    return camera && std::find(std::begin(g_stack.overlays), std::end(g_stack.overlays), camera) != std::end(g_stack.overlays);
+}
+
+static bool HookedIsTemporalAAEnabled(uint8_t* cd, const MethodInfo* method) {
+    bool on = g_stack.orig(cd, method);
+    if (!cd) return on;
+    int type = *reinterpret_cast<int*>(cd + g_stack.renderType);
+    void* camera = *reinterpret_cast<void**>(cd + g_urp.camera);
+    // An overlay's camera data first carries the base camera (URP sets its own camera after the first setup step).
+    if (type == kRenderTypeBase) g_stack.baseCamera = camera;
+    else if (camera && camera != g_stack.baseCamera) RememberOverlay(camera);
+    if (on || type != kRenderTypeBase || !g_opt.urpStackTaa || !g_opt.taa || g_stack.broken) return on;
+    if (*reinterpret_cast<int*>(cd + g_urpForce.aa) != kUrpTaa || !cd[g_stack.post] ||
+        !*reinterpret_cast<void**>(cd + g_stack.history) || *reinterpret_cast<int*>(cd + g_urpForce.msaa) > 1)
+        return false;
+    if (*reinterpret_cast<int*>(cd + g_stack.scaling) == kScalingUpscale &&
+        *reinterpret_cast<int*>(cd + g_stack.filter) == kCameraFilterStp)
+        return false;
+    auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_stack.renderer);
+    if (!renderer || ObjectClass(renderer) != g_stack.universalRenderer) return false;  // motion vectors: UniversalRenderer
+    if (camera && CallManaged<bool>(g_stack.allowDynamic, camera)) {
+        float w = g_stack.widthScale.found() ? CallManaged<float>(g_stack.widthScale) : 1.0f;
+        float h = g_stack.heightScale.found() ? CallManaged<float>(g_stack.heightScale) : 1.0f;
+        if (w < 0.999f || h < 0.999f) {
+            static bool logged;  // main thread
+            if (!logged && (logged = true))
+                Log("URP stacked-camera TAA: camera %p's dynamic resolution is scaling (%.2f x %.2f), TAA stays off while it "
+                    "does; turn the game's dynamic resolution off", camera, w, h);
+            return false;
+        }
+    }
+    ULONGLONG now = GetTickCount64();
+    if (!g_taaPassStart) g_taaPassStart = now;
+    else if (now - g_taaPassStart > 3000) {
+        g_stack.broken = true;
+        Log("URP stacked-camera TAA: off, no TAA pass followed for 3 s (IsTemporalAAEnabled inlined into its callers?)");
+        return false;
+    }
+    static bool logged;  // main thread
+    if (!logged && (logged = true))
+        Log("URP stacked-camera TAA: allowed on camera %p (URP turned it off: overlay cameras stacked on it, or dynamic "
+            "resolution allowed at 100%%)", camera);
+    return true;
+}
+
+// Overlay cameras inherit the base camera's antialiasing, so with TAA on the base camera URP warns every 60 frames that
+// the overlay cannot run it. The overlay never needs TAA: the base camera's covers what is under it.
+static void* HookedValidateAndWarn(uint8_t* cd, bool stpRequested, const MethodInfo* method) {
+    if (g_opt.urpStackTaa && cd && *reinterpret_cast<int*>(cd + g_stack.renderType) == kRenderTypeOverlay) return nullptr;
+    return g_stack.origValidate(cd, stpRequested, method);
+}
+
+static void InstallUrpStackTaa(void* cameraData) {
+    const char* ns = "UnityEngine.Rendering.Universal";
+    const MethodInfo* enabled = il2cpp.methodFromName(cameraData, "IsTemporalAAEnabled", 0);
+    bool ok = enabled && !IsStub(enabled);
+    g_stack.post = FieldOffset(cameraData, "postProcessEnabled", false, ok);
+    g_stack.history = FieldOffset(cameraData, "taaHistory", false, ok);
+    g_stack.renderType = FieldOffset(cameraData, "renderType", false, ok);
+    g_stack.scaling = FieldOffset(cameraData, "imageScalingMode", false, ok);
+    g_stack.filter = FieldOffset(cameraData, "upscalingFilter", false, ok);
+    g_stack.renderer = FieldOffset(cameraData, "renderer", false, ok);
+    g_stack.universalRenderer = FindClass(ns, "UniversalRenderer");
+    g_stack.allowDynamic = FindManaged("UnityEngine", "Camera", "get_allowDynamicResolution", 0,
+                                       "UnityEngine.Camera::get_allowDynamicResolution");
+    g_stack.widthScale = FindManaged("UnityEngine", "ScalableBufferManager", "get_widthScaleFactor", 0,
+                                     "UnityEngine.ScalableBufferManager::get_widthScaleFactor");
+    g_stack.heightScale = FindManaged("UnityEngine", "ScalableBufferManager", "get_heightScaleFactor", 0,
+                                      "UnityEngine.ScalableBufferManager::get_heightScaleFactor");
+    ok = ok && g_stack.universalRenderer && g_urpForce.fields &&  // reads Force TAA's antialiasing / MSAA offsets
+         Hook(enabled, reinterpret_cast<void*>(&HookedIsTemporalAAEnabled), &g_stack.orig);
+    g_stack.installed = ok;
+    Log("URP stacked-camera TAA: %s", ok ? "available (UrpStackTaa)" : "unavailable");
+    void* taa = FindClass(ns, "TemporalAA");
+    const MethodInfo* validate = ok && taa ? il2cpp.methodFromName(taa, "ValidateAndWarn", 2) : nullptr;
+    if (validate && !IsStub(validate)) Hook(validate, reinterpret_cast<void*>(&HookedValidateAndWarn), &g_stack.origValidate);
+}
+
+// --- Stacked UI at output resolution (UrpOverlayUi) ---
+// Overlay cameras draw into the base camera's color target, which TAA upscaling renders at render scale, so UI drawn by
+// a stacked UI camera is upscaled with the scene. While upscaling runs, root canvases in Screen Space - Camera mode whose
+// camera is a stacked overlay are switched to Screen Space - Overlay, which URP draws after its final pass, straight to
+// the back buffer at output size. Overlay canvases sort by order alone, so the sorting layer is folded into the order;
+// mode and order go back when upscaling stops or the option is unticked. A switched canvas is kept alive by a GC handle
+// so its entry stays valid. Layout only stays in place when the UI camera maps world units to screen pixels (an
+// orthographic camera centred on the screen with size half its height), hence opt-in and a per-game default. The switch
+// runs before CanvasScaler.Handle, which uGUI calls for every root canvas with a scaler before canvases render.
+static struct {
+    size_t canvas;  // CanvasScaler.m_Canvas
+    Managed isRoot, getMode, setMode, getCamera, getOrder, setOrder, getLayer, layerValue;
+    void* origHandle;
+    bool installed;
+    struct Entry {
+        void* canvas;
+        uintptr_t handle;
+        int order;
+    } entries[64];  // main thread
+} g_ui;
+constexpr int kCanvasOverlay = 0, kCanvasCamera = 1;
+
+static void PreCanvasScalerHandle(void* scaler, void*, void*, void*) {
+    void* canvas = scaler ? *reinterpret_cast<void**>(static_cast<uint8_t*>(scaler) + g_ui.canvas) : nullptr;
+    if (!canvas) return;
+    bool want = g_opt.urpOverlayUi && !g_disabled && g_lastUpscaleTick && GetTickCount64() - g_lastUpscaleTick < 1000;
+    auto* e = std::find_if(std::begin(g_ui.entries), std::end(g_ui.entries), [&](const auto& x) { return x.canvas == canvas; });
+    if (e != std::end(g_ui.entries)) {
+        int mode = CallManaged<int>(g_ui.getMode, canvas);
+        if (want && mode == kCanvasOverlay) return;
+        if (mode == kCanvasOverlay) CallManaged<void>(g_ui.setMode, canvas, kCanvasCamera);
+        CallManaged<void>(g_ui.setOrder, canvas, e->order);
+        il2cpp.gchandleFree(e->handle);
+        *e = {};
+        if (!want) return;  // else the game put it back in camera mode itself: switched again below
+    }
+    if (!want || !CallManaged<bool>(g_ui.isRoot, canvas) || CallManaged<int>(g_ui.getMode, canvas) != kCanvasCamera ||
+        !IsStackOverlay(CallManaged<void*>(g_ui.getCamera, canvas)))
+        return;
+    auto* slot = std::find_if(std::begin(g_ui.entries), std::end(g_ui.entries), [](const auto& x) { return !x.canvas; });
+    if (slot == std::end(g_ui.entries)) return;
+    int order = CallManaged<int>(g_ui.getOrder, canvas);
+    int layer = CallManaged<int>(g_ui.layerValue, CallManaged<int>(g_ui.getLayer, canvas));
+    *slot = {canvas, il2cpp.gchandleNew(canvas, false), order};
+    CallManaged<void>(g_ui.setMode, canvas, kCanvasOverlay);
+    CallManaged<void>(g_ui.setOrder, canvas, std::clamp(layer * 1000 + order, -32768, 32767));
+    static int logged;  // main thread
+    if (logged < 8 && ++logged)
+        Log("URP stacked UI: canvas %p (order %d, sorting layer value %d) drawn at output size as Screen Space - Overlay",
+            canvas, order, layer);
+}
+
+static void InstallUrpOverlayUi() {
+    void* scaler = FindClass("UnityEngine.UI", "CanvasScaler");
+    const MethodInfo* handle = scaler ? il2cpp.methodFromName(scaler, "Handle", 0) : nullptr;
+    if (!handle) return;  // no uGUI in this game
+    bool ok = !IsStub(handle) && g_stack.installed && il2cpp.gchandleNew && il2cpp.gchandleFree;
+    g_ui.canvas = FieldOffset(scaler, "m_Canvas", false, ok);
+    // C# wrappers only: Unity 6's engine bindings behind them take the native object, not the managed one.
+    auto canvasCall = [](const char* name, int params) { return FindManaged("UnityEngine", "Canvas", name, params, nullptr); };
+    g_ui.isRoot = canvasCall("get_isRootCanvas", 0);
+    g_ui.getMode = canvasCall("get_renderMode", 0);
+    g_ui.setMode = canvasCall("set_renderMode", 1);
+    g_ui.getCamera = canvasCall("get_worldCamera", 0);
+    g_ui.getOrder = canvasCall("get_sortingOrder", 0);
+    g_ui.setOrder = canvasCall("set_sortingOrder", 1);
+    g_ui.getLayer = canvasCall("get_sortingLayerID", 0);
+    g_ui.layerValue = FindManaged("UnityEngine", "SortingLayer", "GetLayerValueFromID", 1, nullptr);
+    for (const Managed* m : {&g_ui.isRoot, &g_ui.getMode, &g_ui.setMode, &g_ui.getCamera, &g_ui.getOrder, &g_ui.setOrder,
+                             &g_ui.getLayer, &g_ui.layerValue})
+        ok = ok && m->found();
+    ok = ok && PreHook(handle, &PreCanvasScalerHandle, &g_ui.origHandle);
+    g_ui.installed = ok;
+    Log("URP stacked UI at output size: %s", ok ? "available (UrpOverlayUi)" : "unavailable");
 }
 
 void InstallUrpHooks() {
@@ -766,11 +1073,19 @@ void InstallUrpHooks() {
         return Log("URP found but its camera data / TextureHandle changed (%d bytes), URP paths off", g_urp.handleSize);
     InstallUrpStp();
     ResolveAsset();
-    if (InstallUrpTaa()) InstallUrpForceTaa(cameraData), InstallUrp17Upscale(cameraData);
+    bool graph = InstallUrpTaa();
+    void* taa = FindClass(ns, "TemporalAA");
+    bool compat = taa && il2cpp.methodFromName(taa, "ExecutePass", 6);  // Unity 6.0: Compatibility Mode's TAA pass
+    if (graph || compat) InstallUrpForceTaa(cameraData);
+    if (graph) InstallUrp17Upscale(cameraData);
+    if (compat) InstallUrp17Compat(cameraData);
+    if (graph || g_compat.installed) InstallUrpStackTaa(cameraData), InstallUrpOverlayUi();
 }
 
 bool UrpStpHooked() { return g_stp.origRecord != nullptr; }
-bool UrpTaaHooked() { return g_urpTaa.origRecord != nullptr || g_urp14.orig != nullptr; }
+bool UrpTaaHooked() { return g_urpTaa.origRecord != nullptr || g_urp14.orig != nullptr || g_compat.orig != nullptr; }
+bool UrpStackTaaAvailable() { return g_stack.installed && !g_stack.broken; }
+bool UrpOverlayUiAvailable() { return g_ui.installed; }
 // TAA upscaling: URP 14-16 on D3D11 / D3D12 / Vulkan, URP 17 on D3D11 (D3D12 / Vulkan with the FSR pass's
 // attachment). The same renderer the gates use (SystemInfo under Wine), as the main thread found it; unknown until URP has set up a camera.
 bool UrpUpscaleAvailable() {
@@ -779,4 +1094,4 @@ bool UrpUpscaleAvailable() {
     bool other = renderer == kRendererD3D12 || renderer == kRendererVulkan;
     return (g_urpUp.ready && (d3d11 || other)) || (g_up17.ready && (d3d11 || (other && Up17Attachment())));
 }
-bool UrpForceTaaAvailable() { return g_urpForce.orig != nullptr || g_urp14Force.origCamera != nullptr; }
+bool UrpForceTaaAvailable() { return g_urpForce.hooked || g_urp14Force.origCamera != nullptr; }

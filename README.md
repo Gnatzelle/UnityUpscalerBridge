@@ -17,6 +17,7 @@ cannot handle is left to the game.
 | URP 14-17 | TAA (as DLAA) | yes | yes | yes (URP 17; URP 14-16 untested) |
 | URP 14-16 | TAA upscaling (`UrpRenderScale`) | yes | yes | untested |
 | URP 17 | TAA upscaling (`UrpRenderScale`) | yes | yes | yes |
+| URP 17, Compatibility Mode (render graph off) | TAA (as DLAA), TAA upscaling (`UrpRenderScale`) | yes | untested | untested |
 | Built-in + Post Processing v1 | TAA | yes | yes | yes |
 | Built-in + Post Processing v2 | TAA | yes | yes | no |
 | Built-in, no post-processing stack | TAA of the bridge's own (`ForceTaa`, main camera) | yes | yes | yes |
@@ -24,6 +25,10 @@ cannot handle is left to the game.
 `ForceTaa` turns TAA on in URP 14-17 and PPv2 games that don't offer it, so the bridge has a pass to take over. In
 built-in pipeline games with no post-processing stack it adds TAA of its own to the main camera (jitter, motion vectors,
 the upscaler in place of a TAA shader; untested).
+
+URP turns TAA off on a camera with overlay cameras stacked on it; `UrpStackTaa` lets it run there (URP 17). When TAA
+upscales, stacked overlay cameras render at the render scale too; `UrpOverlayUi` moves their UI canvases to Screen
+Space - Overlay so the UI stays at output resolution (opt-in: it suits games whose UI camera maps world units to pixels).
 
 ## Install
 
@@ -48,6 +53,8 @@ their own defaults.
 | `BridgeStp` | true | Route STP (HDRP, URP 17) |
 | `ForceTaa` | false | Turn TAA on in URP 14-17 / PPv2 games without it, or add TAA to the main camera of built-in games (not with MSAA) |
 | `UrpRenderScale` | 1.0 | URP TAA upscaling: render scale, 0.33 (1/3) - 1.0; 1.0 is off. Values like 0.67 snap to the exact ratio (1/1.5) |
+| `UrpStackTaa` | true | URP 17: TAA also on base cameras with stacked overlay cameras, and with dynamic resolution allowed at 100% (not with STP) |
+| `UrpOverlayUi` | false | URP TAA upscaling: stacked UI cameras' canvases switched to Screen Space - Overlay, drawn at output resolution |
 | `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
 | `ReactiveMask` | false | HDRP 14+: hand HDRP's mask of materials excluded from TAA to OptiScaler (DLSS bias mask, FSR / XeSS reactive mask) |
 | `Fsr1ToTaau` | false | HDRP: replace FSR 1 with a temporal upscale (experimental) |
@@ -64,15 +71,26 @@ any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps it
 ## Tested games
 
 HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising, NEBULOUS: Fleet Command (demo).
-URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse. Post Processing v1/v2: Valheim, R.E.P.O., The Long Dark.
+URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams. Post Processing v1/v2: Valheim, R.E.P.O., The Long Dark.
 Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Build
 
-Visual Studio 2022 (x64 tools): run `build.bat`. It builds and runs `selftest.exe` first (the pure rules in `pure.h`),
+Visual Studio 2022 or later (x64 C++ tools): run `build.bat`. It builds and runs `selftest.exe` first (the pure rules in `pure.h`),
 then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
+
+**0.4.6**
+- URP 17 in Compatibility Mode (render graph off, Unity 6.0): TAA and TAA upscaling through URP's non-render-graph
+  passes (`TemporalAA.ExecutePass`, the final pass's EASU blit), as in URP 14-16 (Shape of Dreams, Mono, D3D11).
+- URP 17 Force TAA: Unity 6.0's four-parameter `CreateCameraData` is hooked too.
+- `UrpStackTaa` (on by default): TAA on a base camera with overlay cameras stacked on it, which URP turns off, and with
+  dynamic resolution allowed while it stays at 100%. Not with STP. Off for the session if no TAA pass follows. URP's
+  warning about the stacked overlay cameras is silenced while it is on.
+- `UrpOverlayUi` (off by default, on for Shape of Dreams): while TAA upscales, UI canvases drawn by a stacked overlay
+  camera are switched to Screen Space - Overlay, so URP draws them at output resolution after the upscale.
+- `build.bat` finds Visual Studio versions other than 2022 through vswhere.
 
 **0.4.5**
 - HDRP 10 (Unity 2020.3) TAA, render-graph path, as DLAA (NEBULOUS: Fleet Command demo, Mono, D3D11).
