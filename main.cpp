@@ -82,6 +82,10 @@ static const PluginLoadFn kCaptures[] = {&CapturePluginLoad<0>, &CapturePluginLo
 
 // Unity asks every native plugin it loads for UnityPluginLoad (steam_api64, EOS, Burst...). One without it gets this
 // entry point instead, so Unity hands us IUnityInterfaces even when no plugin of the game exports UnityPluginLoad.
+// Main thread only: a DllImport resolved on a managed worker thread goes through the same loader, which then reads
+// the gfx device from thread-local storage, null off the main thread, and dereferences it (Unity 2019.4, Life is
+// Strange: Before the Storm Remastered).
+static DWORD g_unityMainThread;
 static void __stdcall AnswerPluginLoad(IUnityInterfaces* interfaces) {
     if (!g_unityInterfaces.exchange(interfaces)) Log("captured IUnityInterfaces %p (Unity loading a plugin)", interfaces);
 }
@@ -97,7 +101,9 @@ static FARPROC WINAPI OriginalGetProcAddress(HMODULE module, LPCSTR name) {
 static FARPROC WINAPI HookedGetProcAddress(HMODULE module, LPCSTR name, void* caller) {
     FARPROC proc = g_origForCaller(module, name, caller);
     if (IS_INTRESOURCE(name) || strcmp(name, "UnityPluginLoad") != 0) return proc;
-    if (!proc) return g_unityInterfaces ? nullptr : reinterpret_cast<FARPROC>(&AnswerPluginLoad);
+    if (!proc)
+        return g_unityInterfaces || GetCurrentThreadId() != g_unityMainThread ? nullptr
+                                                                             : reinterpret_cast<FARPROC>(&AnswerPluginLoad);
     int n = g_pluginLoadCount++;
     if (n >= 8) return proc;
     g_pluginLoads[n] = reinterpret_cast<PluginLoadFn>(proc);
@@ -112,6 +118,7 @@ static DWORD Stop(const char* why) { return g_found.stop = why, 0; }
 static DWORD Install() {
     // First, before Unity loads its native plugins.
     MH_STATUS s = MH_Initialize();
+    g_unityMainThread = FirstThread();
     void* gpa = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "GetProcAddressForCaller"));
     if (s == MH_OK && gpa &&
         (MH_CreateHook(gpa, reinterpret_cast<void*>(&HookedGetProcAddress), reinterpret_cast<void**>(&g_origForCaller)) != MH_OK ||

@@ -24,6 +24,8 @@ static const struct GameDefaults {
     {L"Shape of Dreams.exe", nullptr, nullptr, true, true},
     // Risk of Rain 2: no TAA option
     {L"Risk of Rain 2.exe", nullptr, nullptr, true, false},
+    // Life is Strange: Before the Storm Remastered: PPv1 with its TAA compiled in but never selected
+    {L"Life is Strange - Before the Storm.exe", nullptr, nullptr, true, false},
 };
 static const GameDefaults* g_gameDefaults;
 
@@ -210,6 +212,8 @@ const char* CompatSummary(char* buf, size_t size) {
     bool hdrp = HdrpDlssHooked() || HdrpFsr2Hooked() || HdrpStpHooked() || HdrpTaaHooked() || g_game.origExecute;
     bool urpStp = UrpStpHooked(), urpTaa = UrpTaaHooked(), pp1 = Ppv1Hooked(), pp2 = Ppv2Hooked();
     int urp = g_found.urp;
+    if (pp1 && !hdrp && !urpStp && !urpTaa && !pp2 && (BuiltinTaaHooked() || Ppv1Forceable()) && g_opt.forceTaa && g_opt.taa)
+        return snprintf(buf, size, "Compatible (Post Processing v1), idle: Force TAA is on, waiting for Camera.main"), buf;
     if (hdrp || urpStp || urpTaa || pp1 || pp2) {
         // Paths that are hooked but cannot run on this API.
         if (pp2 && !hdrp && !urpStp && !urpTaa && !pp1 && renderer == kRendererVulkan)
@@ -217,7 +221,7 @@ const char* CompatSummary(char* buf, size_t size) {
         const char* what = hdrp ? (HdrpDlssHooked() ? "DLSS, FSR 2, STP or TAA" : "TAA")
                          : urpStp && urpTaa ? "STP or TAA" : urpStp ? "STP upscaling" : "TAA";
         bool taaOnly = !hdrp && !urpStp;
-        bool force = (ForceTaaAvailable() || UrpForceTaaAvailable()) && !g_opt.forceTaa;
+        bool force = (ForceTaaAvailable() || UrpForceTaaAvailable() || BuiltinTaaHooked() || Ppv1Forceable()) && !g_opt.forceTaa;
         snprintf(buf, size, "Compatible (%s), idle: %s%s%s", hdrp ? "HDRP" : urpStp || urpTaa ? (urp == 17 ? "URP 17" : "URP 14-16")
                                                               : pp1 ? "Post Processing v1" : "Post Processing v2",
                  taaOnly && !g_opt.taa ? "Bridge TAA is unticked" : "turn on ", taaOnly && !g_opt.taa ? "" : what,
@@ -290,8 +294,8 @@ static void DrawStatusTab(void*) {
     toggle("Write log", g_opt.log, "Logging", true,
            "UnityUpscalerBridge.log in the plugins folder,\nalso copied into OptiScaler's log.");
     toggle("Force TAA (games without TAA)", g_opt.forceTaa, "ForceTaa",
-           ForceTaaAvailable() || UrpForceTaaAvailable() || BuiltinTaaHooked(),
-           "Ticked: PPv2, URP and built-in pipeline games without a TAA option\n"
+           ForceTaaAvailable() || UrpForceTaaAvailable() || BuiltinTaaHooked() || Ppv1Forceable(),
+           "Ticked: PPv1, PPv2, URP and built-in pipeline games without a TAA option\n"
            "get TAA, which the bridge hands to OptiScaler (built-in: the main\n"
            "camera, TAA of the bridge's own). Not with MSAA. Changes the game's look.");
     toggle("TAA on stacked cameras (URP 17)", g_opt.urpStackTaa, "UrpStackTaa", UrpStackTaaAvailable(),

@@ -288,6 +288,8 @@ void HookedSetPlayerLoop(void* loop, const MethodInfo* method) {
     if (g_ready && (g_opt.reflex || g_opt.hudless) && GetCurrentThreadId() == g_mainThread && PastStartup()) InstallSteps();
 }
 
+}  // namespace
+
 // Unity's main thread is the process's first thread.
 DWORD FirstThread() {
     DWORD pid = GetCurrentProcessId(), best = 0;
@@ -309,8 +311,6 @@ DWORD FirstThread() {
     CloseHandle(snap);
     return best;
 }
-
-}  // namespace
 
 static void LoadNvapi() {
     HMODULE nvapi = LoadLibraryW(L"nvapi64.dll");

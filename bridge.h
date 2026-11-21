@@ -164,6 +164,7 @@ extern std::atomic<IUnityInterfaces*> g_unityInterfaces;
 using GetProcAddressFn = FARPROC(WINAPI*)(HMODULE, LPCSTR);
 extern GetProcAddressFn g_origGetProcAddress;  // set once our GetProcAddress hook is in
 extern IUnityGraphicsD3D12v2* g_d3d12;          // set before any hook on D3D12, null on D3D11
+DWORD FirstThread();                            // the process's primary thread: Unity's main thread
 
 struct Frame {
     void *color, *depth, *mv, *exposure, *output;  // ID3D11Resource* or ID3D12Resource*
@@ -396,6 +397,7 @@ void InstallPpv2Hooks();
 void InstallPpv1Hooks();
 bool Ppv2Hooked();
 bool Ppv1Hooked();
+bool Ppv1Forceable();  // Force TAA can turn v1's own TAA on
 void InstallBuiltinTaa();  // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)
 bool BuiltinTaaHooked();
 bool ForceTaaAvailable();

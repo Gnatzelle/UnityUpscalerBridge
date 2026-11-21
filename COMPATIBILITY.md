@@ -21,6 +21,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | Touhou Dystopian (demo) | 2022.3 | URP 14 | Mono | TAA, TAA upscaling | D3D11, D3D12 | D3D11 | `ForceTaa` on by default for it |
 | Castlevania: Belmont's Curse | 2022.3 | URP 14 | IL2CPP | TAA, TAA upscaling | D3D11, D3D12 | | Needs `ForceTaa` (the game's own modes are off / SMAA) |
 | Valheim | 6000.0 | Built-in + PPv1 | Mono | TAA | D3D11, D3D12, Vulkan | D3D11, Vulkan | Game's own render scale is not bridged. `Hudless` needs that render scale off and the game at the window's resolution |
+| Life is Strange: Before the Storm Remastered | 2019.4 | Built-in + PPv1 | IL2CPP | TAA (as DLAA, via `ForceTaa`) | D3D11 | | `ForceTaa` on by default for it: turns PPv1's own TAA on (the game has no TAA option) |
 | R.E.P.O. | 6000.3 | Built-in + PPv2 | Mono | TAA (via `ForceTaa`) | D3D11, D3D12 | D3D11, D3D12 | `ForceTaa` on by default for it; the 128-bit screen camera keeps its own pass. The image is darker with TAA on (PPv2's own TAA too, not the bridge). No `Hudless`: the game shows its low-resolution render texture through its own screen camera, together with the HUD |
 | The Long Dark | 6000.0 | Built-in + PPv2 (vendored) | IL2CPP | TAA | D3D11 | D3D11, OpenGL Core | Depth is poor (the TAA camera is a full-screen composite); motion vectors set by default. `Hudless` works (no `Camera.main` in-game; copied flipped from the UI camera's target, `Opti.Hudless.Flip`) |
 

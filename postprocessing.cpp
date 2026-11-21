@@ -22,6 +22,7 @@ static struct {
     const MethodInfo* propertyToId;                       // Shader.PropertyToID(string)
     void* propertyToIdIcall;
     const MethodInfo* getGlobal;                          // Shader.GetGlobalTexture(int)
+    void* getGlobalIcall;  // its native binding, when IL2CPP stripped the managed method
     const MethodInfo* depthBufferPtr;                     // RenderTexture.GetNativeDepthBufferPtr()
     int mvId, depthId;
     bool mvNamed, depthNamed;  // configured names differing from Unity's
@@ -100,6 +101,9 @@ bool ResolveGlobalTextureApi() {
         if (!strcmp(il2cpp.methodGetName(m), "GetGlobalTexture") && il2cpp.methodGetParamCount(m) == 1 &&
             il2cpp.classFromType(il2cpp.methodGetParam(m, 0)) == int32 && !IsStub(m))
             g_pp.getGlobal = m;
+    // Unity 2019.4 IL2CPP builds strip GetGlobalTexture(int) when the game never calls it (Life is Strange: Before the
+    // Storm Remastered); the engine still registers its binding, which returns the Texture object.
+    if (!g_pp.getGlobal && il2cpp.resolveIcall) g_pp.getGlobalIcall = il2cpp.resolveIcall("UnityEngine.Shader::GetGlobalTextureImpl");
     return ok = (g_pp.propertyToId || g_pp.propertyToIdIcall) && il2cpp.stringNew;
 }
 
@@ -123,10 +127,12 @@ static void EnsureGlobalIds() {
         g_opt.ppMotionVectors, g_opt.ppDepth);
 }
 
+static bool HasGlobalTexture() { return g_pp.getGlobal || g_pp.getGlobalIcall; }
+
 // The texture object currently set globally under `id` (null if none).
 static void* GlobalTexture(int id) {
-    return g_pp.getGlobal ? reinterpret_cast<void* (*)(int, const MethodInfo*)>(Code(g_pp.getGlobal))(id, g_pp.getGlobal)
-                          : nullptr;
+    if (g_pp.getGlobal) return reinterpret_cast<void* (*)(int, const MethodInfo*)>(Code(g_pp.getGlobal))(id, g_pp.getGlobal);
+    return g_pp.getGlobalIcall ? reinterpret_cast<void* (*)(int)>(g_pp.getGlobalIcall)(id) : nullptr;
 }
 
 // Native resource of the texture currently set globally under `id` (null if none or not a Texture object).
@@ -563,6 +569,10 @@ static struct {
     const MethodInfo *width, *height, *format;  // RenderTexture getters; all three or none
     void (*origSetProjection)(uint8_t* self, void* jitteredFunc, const MethodInfo* method);
     bool bridged;  // main thread: the last TaaComponent.Render went to NGX (else v1's own TAA ran)
+    ULONGLONG lastRender;  // main thread: tick v1's TAA last ran (or was forced on)
+    bool (*origActive)(uint8_t* self, const MethodInfo* method);  // TaaComponent.active
+    size_t interrupted;  // PostProcessingContext.interrupted (debug views); optional
+    Managed main;        // Camera.main
 } g_pp1;
 
 // TaaComponent.SetProjectionMatrix applies v1's jitter and draws transparents unjittered; while the bridge replaces v1's
@@ -572,6 +582,23 @@ static void HookedPp1SetProjection(uint8_t* self, void* jitteredFunc, const Meth
     uint8_t* context = g_pp1.context != kNoField ? *reinterpret_cast<uint8_t**>(self + g_pp1.context) : nullptr;
     if (context && g_pp1.camera != kNoField && g_pp1.bridged && g_opt.taa && g_opt.jitterTransparents && !g_disabled)
         JitterTransparents(*reinterpret_cast<void**>(context + g_pp1.camera));
+}
+
+// Force TAA on PPv1: games ship v1 with its TAA compiled in but never select it (Life is Strange: Before the Storm
+// Remastered, where IL2CPP also stripped the Camera / RenderTexture methods the bridge's own built-in TAA needs). v1
+// then does all of it from this property: depth + motion vectors requested, the projection jittered, Render called,
+// which the bridge sends to NGX. Camera.main only, as the built-in TAA.
+static bool HookedPp1TaaActive(uint8_t* self, const MethodInfo* method) {
+    if (g_pp1.origActive(self, method)) return true;
+    if (!g_opt.forceTaa || !g_opt.taa || g_disabled || g_pp1.context == kNoField || g_pp1.camera == kNoField) return false;
+    uint8_t* context = *reinterpret_cast<uint8_t**>(self + g_pp1.context);
+    if (!context || (g_pp1.interrupted != kNoField && context[g_pp1.interrupted])) return false;
+    void* camera = *reinterpret_cast<void**>(context + g_pp1.camera);
+    if (!camera || camera != CallManaged<void*>(g_pp1.main)) return false;
+    static bool logged;  // main thread
+    if (!logged && (logged = true)) Log("PPv1 TAA forced on for Camera.main (Force TAA)");
+    g_pp1.lastRender = GetTickCount64();
+    return true;
 }
 
 // A PPv1 input: its reference, size and HDR-ness. A RenderTexture answers from managed state; anything else (a
@@ -601,6 +628,7 @@ void __stdcall OnGlEvent(int eventId) { OnRenderEvent(0, &g_frames[(eventId - kG
 
 static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, const MethodInfo* method) {
     g_pp1.bridged = false;
+    g_pp1.lastRender = GetTickCount64();
     // v1's destination is a plain render target, written through an output twin (ngx.cpp, ngx_vk.cpp).
     if (!g_disabled && g_opt.taa && source && destination &&
         (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12 || Renderer() == kRendererVulkan)) {
@@ -653,7 +681,7 @@ void InstallPpv1Hooks() {
     g_pp1.issue = gl ? il2cpp.methodFromName(gl, "IssuePluginEvent", 2) : nullptr;
     if (g_pp1.issue && IsStub(g_pp1.issue)) g_pp1.issue = nullptr;
     if (!g_pp1.issue && il2cpp.resolveIcall) g_pp1.issueIcall = il2cpp.resolveIcall("UnityEngine.GL::GLIssuePluginEvent");
-    bool ok = render && !IsStub(render) && (g_pp1.issue || g_pp1.issueIcall) && ResolveGlobalTextureApi() && g_pp.getGlobal;
+    bool ok = render && !IsStub(render) && (g_pp1.issue || g_pp1.issueIcall) && ResolveGlobalTextureApi() && HasGlobalTexture();
     g_pp1.jitter = FieldOffset(taa, "<jitterVector>k__BackingField", false, ok);
     g_pp1.reset = FieldOffset(taa, "m_ResetHistory", false, ok);
     g_pp1.context = OptionalOffset(taa, "context", false);
@@ -666,13 +694,25 @@ void InstallPpv1Hooks() {
         g_pp1.width = getter("get_width"), g_pp1.height = getter("get_height"), g_pp1.format = getter("get_format");
         if (!g_pp1.width || !g_pp1.height || !g_pp1.format) g_pp1.width = g_pp1.height = g_pp1.format = nullptr;
     }
-    if (!ok) return Log("PPv1 present but its TAA API changed, PPv1 TAA path off");
+    if (!ok)
+        return Log("PPv1 present but its TAA API changed, PPv1 TAA path off (Render %s, IssuePluginEvent %s, global "
+                   "textures %s, jitter %s, reset %s)",
+                   !render ? "missing" : IsStub(render) ? "stub" : "ok", g_pp1.issue || g_pp1.issueIcall ? "ok" : "missing",
+                   HasGlobalTexture() ? "ok" : "missing",
+                   il2cpp.fieldFromName(taa, "<jitterVector>k__BackingField") ? "ok" : "missing",
+                   il2cpp.fieldFromName(taa, "m_ResetHistory") ? "ok" : "missing");
     if (!Hook(render, reinterpret_cast<void*>(&HookedPp1TaaRender), &g_pp1.orig)) return Log("PPv1 TAA path off");
+    g_pp1.main = FindManaged("UnityEngine", "Camera", "get_main", 0, "UnityEngine.Camera::get_main");
+    g_pp1.interrupted = g_pp1.context != kNoField ? OptionalOffset(FieldClass(taa, "context"), "interrupted", false) : kNoField;
+    const MethodInfo* active = il2cpp.methodFromName(taa, "get_active", 0);
+    bool forceable = g_pp1.camera != kNoField && g_pp1.main.found() && active && !IsStub(active) &&
+                     Hook(active, reinterpret_cast<void*>(&HookedPp1TaaActive), &g_pp1.origActive);
     const MethodInfo* setProjection = il2cpp.methodFromName(taa, "SetProjectionMatrix", 1);
     if (g_pp1.camera != kNoField && setProjection && !IsStub(setProjection))
         Hook(setProjection, reinterpret_cast<void*>(&HookedPp1SetProjection), &g_pp1.origSetProjection);
-    Log("hooked PPv1 TaaComponent.Render: jitter +0x%zX reset +0x%zX, sizes from %s", g_pp1.jitter, g_pp1.reset,
-        g_pp1.width ? "RenderTexture getters" : "native textures");
+    Log("hooked PPv1 TaaComponent.Render: jitter +0x%zX reset +0x%zX, sizes from %s; Force TAA %s", g_pp1.jitter,
+        g_pp1.reset, g_pp1.width ? "RenderTexture getters" : "native textures",
+        forceable ? "turns v1's TAA on" : "unavailable (TaaComponent.active, its camera or Camera.main missing)");
 }
 
 // --- Built-in pipeline without a TAA pass: TAA of our own (ForceTaa) ---
@@ -713,7 +753,9 @@ static float Halton(unsigned i, unsigned base) {
     return r;
 }
 
-static bool BuiltinOnly() { return !g_found.hdrp && !g_found.urp && !g_found.ppv1 && !g_found.ppv2; }
+// PPv1 does not count: games ship it with TAA they never turn on (Life is Strange: Before the Storm Remastered), and
+// its TAA, when on, replaces ours frame by frame (BuiltinTaaOn).
+static bool BuiltinOnly() { return !g_found.hdrp && !g_found.urp && !g_found.ppv2; }
 
 static void GetProjection(void* camera, float m[16]) {
     void* code = Code(g_bt.getProjection);
@@ -742,7 +784,11 @@ static bool EnsureCommandBuffer() {
     return true;
 }
 
-static bool BuiltinTaaOn() { return g_bt.hooked && !g_bt.off && g_opt.forceTaa && g_opt.taa && !g_disabled; }
+// While PPv1's own TAA runs (it jitters the camera itself), ours stays out.
+static bool BuiltinTaaOn() {
+    return g_bt.hooked && !g_bt.off && g_opt.forceTaa && g_opt.taa && !g_disabled &&
+           (!g_pp1.lastRender || GetTickCount64() - g_pp1.lastRender > 1000);
+}
 
 static void PreFireOnPreCull(void* camera, void*, void*, void*) {
     if (BuiltinTaaOn() && camera && camera == CallManaged<void*>(g_bt.main) &&
@@ -817,7 +863,7 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*) {
 }
 
 void InstallBuiltinTaa() {
-    if (!BuiltinOnly()) return;  // HDRP / URP / PPv1 / PPv2 have their own TAA paths
+    if (!BuiltinOnly()) return;  // HDRP / URP / PPv2 have their own TAA paths
     void* camera = FindClass("UnityEngine", "Camera");
     auto cam = [&](const char* name, int params) {
         const MethodInfo* m = camera ? il2cpp.methodFromName(camera, name, params) : nullptr;
@@ -855,7 +901,7 @@ void InstallBuiltinTaa() {
         {"RenderTexture.active", g_bt.active.found()},
         {"CommandBuffer() / Clear", g_bt.cbCtor && g_bt.cbClear},
         {"Graphics.ExecuteCommandBuffer", g_bt.execute != nullptr},
-        {"global textures", ResolveGlobalTextureApi() && g_pp.getGlobal},
+        {"global textures", ResolveGlobalTextureApi() && HasGlobalTexture()},
         {"RenderTexture getters", FindClass("UnityEngine", "RenderTexture") && il2cpp.methodFromName(g_rt.rtClass, "get_width", 0)},
     };
     for (const Need& n : needs)
@@ -868,11 +914,13 @@ void InstallBuiltinTaa() {
     }
     g_bt.hooked = PreHook(preCull, &PreFireOnPreCull, &g_bt.origPreCull) &&
                   PreHook(postRender, &PreFireOnPostRender, &g_bt.origPostRender);
-    Log("built-in TAA (no post-processing stack): %s", g_bt.hooked ? "available (ForceTaa)" : "hooks failed");
+    Log("built-in TAA (%s): %s", g_found.ppv1 ? "alongside PPv1, while its TAA is off" : "no post-processing stack",
+        g_bt.hooked ? "available (ForceTaa)" : "hooks failed");
 }
 
 bool BuiltinTaaHooked() { return g_bt.hooked; }
 
 bool Ppv2Hooked() { return g_pp.orig != nullptr; }
 bool Ppv1Hooked() { return g_pp1.orig != nullptr; }
+bool Ppv1Forceable() { return g_pp1.origActive != nullptr; }
 bool ForceTaaAvailable() { return g_ppForce.orig != nullptr; }
