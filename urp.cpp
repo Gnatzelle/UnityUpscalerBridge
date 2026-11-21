@@ -1057,7 +1057,13 @@ void InstallUrpHooks() {
     void* cameraData = FindClass(ns, "UniversalCameraData");
     void* textureHandle = FindClass("UnityEngine.Rendering.RenderGraphModule", "TextureHandle");
     if (!cameraData || !textureHandle || !il2cpp.classValueSize) {  // no URP render graph (Unity 6)
-        if (!FindClass(ns, "UniversalRenderPipeline")) return Log("URP not present, URP paths off");
+        if (!FindClass(ns, "UniversalRenderPipeline")) {
+            // LWRP (Unity 2018-2019, URP's predecessor): no TAA, jitter or motion vectors, as URP before 14.
+            if (FindClass("UnityEngine.Experimental.Rendering.LightweightPipeline", "LightweightRenderPipeline") ||
+                FindClass("UnityEngine.Rendering.LWRP", "LightweightRenderPipeline"))
+                return g_found.urp = 13, Log("LWRP found: no TAA, jitter or motion vectors to bridge, URP paths off");
+            return Log("URP not present, URP paths off");
+        }
         g_found.urp = 1;
         void* oldCameraData = FindClass(ns, "CameraData");
         if (!oldCameraData) return Log("URP found but without CameraData, URP paths off");

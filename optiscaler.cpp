@@ -216,6 +216,8 @@ const char* CompatSummary(char* buf, size_t size) {
     int urp = g_found.urp;
     if (pp1 && !hdrp && !urpStp && !urpTaa && !pp2 && (BuiltinTaaHooked() || Ppv1Forceable()) && g_opt.forceTaa && g_opt.taa)
         return snprintf(buf, size, "Compatible (Post Processing v1), idle: Force TAA is on, waiting for Camera.main"), buf;
+    // Before the PPv2 check: LWRP games ship PPv2, whose TAA never runs there.
+    if (urp == 13) return snprintf(buf, size, "Not compatible: LWRP / URP before 14 has no TAA, jitter or motion vectors"), buf;
     if (hdrp || urpStp || urpTaa || pp1 || pp2) {
         // Paths that are hooked but cannot run on this API.
         if (pp2 && !hdrp && !urpStp && !urpTaa && !pp1 && renderer == kRendererVulkan)
@@ -230,7 +232,6 @@ const char* CompatSummary(char* buf, size_t size) {
                  taaOnly && !g_opt.taa ? "" : force ? " in the game, or tick Force TAA" : " in the game's settings");
         return buf;
     }
-    if (urp == 13) return snprintf(buf, size, "Not compatible: URP before 14 has no TAA, jitter or motion vectors"), buf;
     bool found = g_found.hdrp || urp || g_found.ppv1 || g_found.ppv2;
     if (found && g_mono)  // Mono hooks go in when the game first runs the method
         return snprintf(buf, size, "Checking: render pipeline found, waiting for the game to use it"), buf;

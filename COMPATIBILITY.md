@@ -34,6 +34,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | Neon White | 2020.3 | URP 10 | URP before 14 has no TAA, jitter or motion vectors |
 | DREDGE | 2021.3 | URP 12 | 32-bit game (OptiScaler and the bridge are 64-bit); URP 12 also has no TAA |
 | Planet Crafter | 6000.3 | URP 17 | MSAA only, no TAA or upscaling to take over |
+| Gunfire Reborn | 2018.4 | LWRP + PPv2 | LWRP has no TAA, jitter or motion vectors; PPv2 ships with it but its TAA never runs under LWRP. |
 
 ## Gaps
 
