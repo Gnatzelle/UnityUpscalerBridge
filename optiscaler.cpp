@@ -28,6 +28,8 @@ static const struct GameDefaults {
     {L"Life is Strange - Before the Storm.exe", nullptr, nullptr, true, false},
     // ATLYSS: built-in pipeline, no TAA option
     {L"ATLYSS.exe", nullptr, nullptr, true, false},
+    // Raft: PPv1 with its TAA off
+    {L"Raft.exe", nullptr, nullptr, true, false},
 };
 static const GameDefaults* g_gameDefaults;
 

@@ -71,7 +71,7 @@ any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps it
 ## Tested games
 
 HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising, NEBULOUS: Fleet Command (demo).
-URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams. Post Processing v1/v2: Valheim, R.E.P.O., The Long Dark. Built-in, no post-processing stack: ATLYSS.
+URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams. Post Processing v1/v2: Valheim, Raft, R.E.P.O., The Long Dark. Built-in, no post-processing stack: ATLYSS.
 Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Build
@@ -93,6 +93,9 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 - Built-in Force TAA on a camera drawing to the screen: the image was upside down, and its colour upside down against
   depth and motion vectors. The copy from the screen into the bridge's texture is flipped, so all three line up.
 - ATLYSS: `ForceTaa` on by default.
+- LWRP (Unity 2018-2019) is reported as not compatible (no TAA, jitter or motion vectors), not as Post Processing v2
+  waiting for TAA (Gunfire Reborn).
+- Raft: `ForceTaa` on by default.
 
 **0.4.6**
 - URP 17 in Compatibility Mode (render graph off, Unity 6.0): TAA and TAA upscaling through URP's non-render-graph
