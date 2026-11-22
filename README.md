@@ -99,6 +99,10 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 - HDRP 17 DLSS on a non-NVIDIA GPU when HDRP built its pipeline before the bridge's hooks: `DLSSPass.Create` ran
   Unity's own NVIDIA check (not through the hooked `SetupFeature`) and returned null, so picking DLSS only jittered the
   image. The bridge now builds the pass itself (Into the Dead: Our Darkest Days).
+- URP 17 TAA upscaling in a camera stack whose last camera's renderer has no post-processing (a UI camera): URP
+  skipped its final pass there, so the low-res frame went out through the plain final blit, without AA. That renderer
+  now borrows the base camera's post-processing for its final pass, while the bridge upscales. The stacked UI goes
+  through the upscaler too (moves with the camera); `UrpOverlayUi` helps only partly (Deep Rock Survivor).
 
 **0.4.6**
 - URP 17 in Compatibility Mode (render graph off, Unity 6.0): TAA and TAA upscaling through URP's non-render-graph

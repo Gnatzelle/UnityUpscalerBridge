@@ -269,6 +269,7 @@ static struct {
     bool attachment;
     Frame* pending;           // main thread: the TAA pass's frame, finished at the FSR pass
     void* lastSource;         // main thread: the scaling setup's (linear) source
+    unsigned setupRuns, fsrRuns;  // main thread: for the log when a TAA frame's FSR pass never comes
 } g_up17;
 constexpr int kCameraFilterFsr = 2;  // ImageUpscalingFilter.FSR
 
@@ -281,11 +282,14 @@ static bool Upscale17(const uint8_t* cd) {
 static bool Up17Attachment() { return g_up17.attachment && GraphRetype(); }
 
 static void HookedSetupPass(void* self, uint8_t* data, uint8_t* ctx, const MethodInfo* method) {
+    g_up17.setupRuns++;
     if (g_up17.pending) g_up17.lastSource = HandleNative(data + g_up17.setupSrc);
     g_up17.origSetup(self, data, ctx, method);
 }
 
 static void HookedFsrPass(void* self, uint8_t* data, uint8_t* ctx, const MethodInfo* method);
+static unsigned OverlaysSeen();
+static void ReturnLentPost();
 
 // --- Render graph: the bridged passes out of native render passes (D3D12 / Vulkan) ---
 // Unity 6's render graph runs every raster pass inside a native render pass (BeginRenderPass). NGX's event flushes
@@ -329,6 +333,7 @@ static void HookedGraphExecute(uint8_t* graph, const MethodInfo* method) {
                 g_rg.items == kNoField || g_rg.data == kNoField ? " (List or pass data layout unknown)" : "");
     }
     g_rg.orig(graph, method);
+    ReturnLentPost();  // LendPost: the borrowing camera's graph has run
 }
 
 static void InstallGraphRetype(void* taaData) {
@@ -385,6 +390,10 @@ static void HookedUrpTaaExecute(void* self, uint8_t* data, uint8_t* ctx, const M
             // Upscaling: TAA becomes a copy; NGX gets the post-processed frame at the FSR pass.
             f->init.flags = 0x2 | 0x8;  // low-res motion vectors, inverted depth; LDR input
             f->exec.preExposure = 1.0f;
+            static bool unfinishedLogged;  // main thread
+            if (g_up17.pending && !unfinishedLogged && (unfinishedLogged = true))
+                Log("URP TAA upscaling: the last frame's FSR pass never ran (scaling setup pass ran %u times, FSR pass %u; "
+                    "%u stacked overlay camera(s) seen)", g_up17.setupRuns, g_up17.fsrRuns, OverlaysSeen());
             g_up17.pending = f, g_up17.lastSource = nullptr;
             return IssueCopyEvent(cmd, f->output, f->color);
         }
@@ -402,6 +411,7 @@ static void* FsrAttachment(const uint8_t* ctx) {
 }
 
 static void HookedFsrPass(void* self, uint8_t* data, uint8_t* ctx, const MethodInfo* method) {
+    g_up17.fsrRuns++;
     Frame* f = g_up17.pending;
     g_up17.pending = nullptr;
     if (f && !g_disabled) {
@@ -885,6 +895,10 @@ static struct {
     bool installed;
     std::atomic<bool> broken;
     size_t post, history, renderType, scaling, filter, renderer;  // UniversalCameraData
+    size_t resolveFinal;  // UniversalCameraData.resolveFinalTarget, optional
+    size_t rendererPost;  // UniversalRenderer.m_PostProcess, optional
+    uint8_t* baseRenderer;  // main thread: renderer of the last base camera data asked
+    uint8_t* lentTo;        // main thread: renderer holding the base renderer's post-processing (LendPost)
     void* universalRenderer;
     Managed allowDynamic, widthScale, heightScale;
     void* baseCamera;    // main thread: camera of the last base camera data asked
@@ -897,6 +911,41 @@ static void RememberOverlay(void* camera) {
     g_stack.overlays[g_stack.nextOverlay++ % 8] = camera;
 }
 
+// TAA upscaling in a camera stack: URP runs its final pass (scaling setup + FSR, which the bridge replaces) on the
+// stack's last camera, and only if that camera's renderer has a post-processing object (UniversalRenderer.m_PostProcess,
+// made only from renderer data with post-processing). A UI camera on a renderer without it sent the low-res frame out
+// through the plain final blit (Deep Rock Survivor). So while a bridged upscale frame waits, that renderer gets the base
+// camera's renderer's object, for its graph only: back once a graph has executed, or when the next frame starts, before
+// anything could dispose it through the borrower. URP only records the final pass with it (from the camera's own data).
+static void LendPost(uint8_t* cd) {
+    if (!g_up17.pending || g_stack.lentTo || g_stack.rendererPost == kNoField || g_stack.resolveFinal == kNoField ||
+        !cd[g_stack.resolveFinal] || !Upscale17(cd) || !il2cpp.wbarrierSetField)
+        return;
+    auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_stack.renderer);
+    uint8_t* base = g_stack.baseRenderer;
+    if (!renderer || !base || renderer == base || ObjectClass(renderer) != g_stack.universalRenderer ||
+        ObjectClass(base) != g_stack.universalRenderer)
+        return;
+    auto** slot = reinterpret_cast<void**>(renderer + g_stack.rendererPost);
+    void* post = *reinterpret_cast<void**>(base + g_stack.rendererPost);
+    if (*slot || !post) return;
+    il2cpp.wbarrierSetField(renderer, slot, post);
+    g_stack.lentTo = renderer;
+    *reinterpret_cast<float*>(cd + g_up17.cdSharpness) = 0.0f;  // its own data, from the asset; see NoFinalSharpening
+    static bool logged;  // main thread
+    if (!logged && (logged = true))
+        Log("URP TAA upscaling: the stack's last camera %p has no post-processing on its renderer, lent the base camera's "
+            "for its final pass", *reinterpret_cast<void**>(cd + g_urp.camera));
+}
+
+static void ReturnLentPost() {
+    if (!g_stack.lentTo) return;
+    *reinterpret_cast<void**>(g_stack.lentTo + g_stack.rendererPost) = nullptr;
+    g_stack.lentTo = nullptr;
+}
+
+static unsigned OverlaysSeen() { return static_cast<unsigned>(std::min<size_t>(g_stack.nextOverlay, std::size(g_stack.overlays))); }
+
 static bool IsStackOverlay(void* camera) {
     return camera && std::find(std::begin(g_stack.overlays), std::end(g_stack.overlays), camera) != std::end(g_stack.overlays);
 }
@@ -907,8 +956,13 @@ static bool HookedIsTemporalAAEnabled(uint8_t* cd, const MethodInfo* method) {
     int type = *reinterpret_cast<int*>(cd + g_stack.renderType);
     void* camera = *reinterpret_cast<void**>(cd + g_urp.camera);
     // An overlay's camera data first carries the base camera (URP sets its own camera after the first setup step).
-    if (type == kRenderTypeBase) g_stack.baseCamera = camera;
-    else if (camera && camera != g_stack.baseCamera) RememberOverlay(camera);
+    if (type == kRenderTypeBase) {
+        g_stack.baseCamera = camera, g_stack.baseRenderer = *reinterpret_cast<uint8_t**>(cd + g_stack.renderer);
+        ReturnLentPost();  // the stack's graphs are done when the next frame starts
+    } else if (camera && camera != g_stack.baseCamera) {
+        RememberOverlay(camera);
+        LendPost(cd);
+    }
     if (on || type != kRenderTypeBase || !g_opt.urpStackTaa || !g_opt.taa || g_stack.broken) return on;
     if (*reinterpret_cast<int*>(cd + g_urpForce.aa) != kUrpTaa || !cd[g_stack.post] ||
         !*reinterpret_cast<void**>(cd + g_stack.history) || *reinterpret_cast<int*>(cd + g_urpForce.msaa) > 1)
@@ -960,7 +1014,9 @@ static void InstallUrpStackTaa(void* cameraData) {
     g_stack.scaling = FieldOffset(cameraData, "imageScalingMode", false, ok);
     g_stack.filter = FieldOffset(cameraData, "upscalingFilter", false, ok);
     g_stack.renderer = FieldOffset(cameraData, "renderer", false, ok);
+    g_stack.resolveFinal = OptionalOffset(cameraData, "resolveFinalTarget", false);
     g_stack.universalRenderer = FindClass(ns, "UniversalRenderer");
+    g_stack.rendererPost = g_stack.universalRenderer ? OptionalOffset(g_stack.universalRenderer, "m_PostProcess", false) : kNoField;
     g_stack.allowDynamic = FindManaged("UnityEngine", "Camera", "get_allowDynamicResolution", 0,
                                        "UnityEngine.Camera::get_allowDynamicResolution");
     g_stack.widthScale = FindManaged("UnityEngine", "ScalableBufferManager", "get_widthScaleFactor", 0,
