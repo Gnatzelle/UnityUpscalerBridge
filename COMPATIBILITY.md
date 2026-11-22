@@ -12,6 +12,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | Pools | 6000.0 | HDRP 17 | IL2CPP | DLSS, TND FSR, TAA | D3D11 | | |
 | LEGO Builder's Journey | 2021.2 | HDRP 12 | IL2CPP | DLSS (presets listed), TAA | D3D12 | D3D12, D3D11 | The game's "FSR" is FSR 1 after TAA |
 | Sons of the Forest | 2022.2 | HDRP 14 | IL2CPP | DLSS, TAA | D3D11 | | Two HDRP cameras; FSR 3 option is the game's own and is not bridged; Hudless works (0.4.3) |
+| Into the Dead: Our Darkest Days | 6000.5 | HDRP 17 | IL2CPP | DLSS | D3D11, D3D12 | | HDRP builds its pipeline before the bridge loads; the bridge then builds the DLSS pass itself (0.4.7) |
 | Cities: Skylines II | 2022.3 | HDRP 14 (forked) | Mono | DLSS | D3D11 | | No TAA option; DLSS at ratio 1.0 in OptiScaler gives DLAA |
 | NEBULOUS: Fleet Command (demo) | 2020.3 | HDRP 10 | Mono | TAA (as DLAA) | D3D11 | D3D11 | Reflex and Hudless work (0.4.5). No D3D12: `-force-d3d12` leaves HDRP without its compute kernels (`KSampleCopy4_1_x_8` not found) |
 | V Rising | 2022.3 | HDRP 14 | IL2CPP | TAA (as DLAA) | D3D11 | | DLSS compiled out of the game. `Fsr1ToTaau` upscales but blurs the game's edge effects; Reflex works (0.4.4) |

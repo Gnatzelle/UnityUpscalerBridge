@@ -310,6 +310,8 @@ static bool HookedSetupFeature(void* a0, void* a1) {
 static struct {
     void (*orig)(uint8_t* self, void* cmd, void* camera, void* hdInstance, const MethodInfo* method);
     const MethodInfo* create;  // DLSSPass.Create(HDRenderPipelineGlobalSettings) on HDRP 12/14, Create() on 17
+    const MethodInfo* ctor;    // DLSSPass's private constructor, same parameters as Create (optional)
+    void* klass;
     size_t dlssPass, globalSettings;
     bool tried;
 } g_late;
@@ -318,13 +320,28 @@ static void HookedBeginPostProcessFrame(uint8_t* self, void* cmd, void* camera, 
     void** slot = reinterpret_cast<void**>(self + g_late.dlssPass);
     if (!*slot && !g_late.tried && !g_disabled) {
         g_late.tried = true;  // main thread
+        void* settings = g_late.globalSettings != kNoField ? *reinterpret_cast<void**>(self + g_late.globalSettings) : nullptr;
         void* fn = Code(g_late.create);
         void* pass = g_late.globalSettings != kNoField
-                         ? reinterpret_cast<void* (*)(void*, const MethodInfo*)>(fn)(
-                               *reinterpret_cast<void**>(self + g_late.globalSettings), g_late.create)
+                         ? reinterpret_cast<void* (*)(void*, const MethodInfo*)>(fn)(settings, g_late.create)
                          : reinterpret_cast<void* (*)(const MethodInfo*)>(fn)(g_late.create);
+        const char* how = pass ? "created now" : "Create returned null";
+        // Create can run Unity's real check without our SetupFeature hook (inlined, HDRP 17): on a non-NVIDIA GPU it
+        // then returns null, so build the pass as Create does after a passed check.
+        if (!pass && !g_late.ctor) how = "Create returned null, no DLSSPass constructor found";
+        if (!pass && g_late.ctor && (pass = il2cpp.objectNew(g_late.klass))) {
+            void* ctor = Code(g_late.ctor);
+            if (IsStub(g_late.ctor))  // an empty constructor is a bare ret: the zeroed object is already constructed
+                ;
+            else if (g_late.globalSettings != kNoField)
+                reinterpret_cast<void (*)(void*, void*, const MethodInfo*)>(ctor)(pass, settings, g_late.ctor);
+            else
+                reinterpret_cast<void (*)(void*, const MethodInfo*)>(ctor)(pass, g_late.ctor);
+            how = IsStub(g_late.ctor) ? "Create returned null, constructed directly (empty constructor)"
+                                      : "Create returned null, constructed directly";
+        }
         if (pass) il2cpp.wbarrierSetField(self, slot, pass);
-        Log("HDRP's DLSSPass was null (pipeline built before our hooks): %s", pass ? "created now" : "Create returned null");
+        Log("HDRP's DLSSPass was null (pipeline built before our hooks): %s", how);
     }
     g_late.orig(self, cmd, camera, hdInstance, method);
 }
@@ -428,6 +445,9 @@ static bool InstallLateDlssPass(void* hdrp, void* dlssPass) {
     bool ok = true;
     g_late.dlssPass = FieldOffset(hdrp, "m_DLSSPass", false, ok);
     g_late.globalSettings = il2cpp.methodGetParamCount(g_late.create) == 1 ? FieldOffset(hdrp, "m_GlobalSettings", false, ok) : kNoField;
+    g_late.klass = dlssPass;
+    g_late.ctor = il2cpp.methodFromName(dlssPass, ".ctor", static_cast<int>(il2cpp.methodGetParamCount(g_late.create)));
+    if (g_late.ctor && (!g_late.ctor->methodPointer || !il2cpp.objectNew)) g_late.ctor = nullptr;
     return ok && Hook(begin, reinterpret_cast<void*>(&HookedBeginPostProcessFrame), &g_late.orig);
 }
 

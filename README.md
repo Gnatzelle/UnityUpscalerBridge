@@ -96,6 +96,9 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 - LWRP (Unity 2018-2019) is reported as not compatible (no TAA, jitter or motion vectors), not as Post Processing v2
   waiting for TAA (Gunfire Reborn).
 - Raft: `ForceTaa` on by default.
+- HDRP 17 DLSS on a non-NVIDIA GPU when HDRP built its pipeline before the bridge's hooks: `DLSSPass.Create` ran
+  Unity's own NVIDIA check (not through the hooked `SetupFeature`) and returned null, so picking DLSS only jittered the
+  image. The bridge now builds the pass itself (Into the Dead: Our Darkest Days).
 
 **0.4.6**
 - URP 17 in Compatibility Mode (render graph off, Unity 6.0): TAA and TAA upscaling through URP's non-render-graph
