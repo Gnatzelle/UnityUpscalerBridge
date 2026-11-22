@@ -83,7 +83,7 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
 
-**Unreleased**
+**0.4.7**
 - Built-in Force TAA: a scene change could crash the game (Kerbal Space Program, main menu after Settings).
   `Resources.UnloadUnusedAssets` destroyed the bridge's own textures, which only a GC handle held; reading one then
   threw through the bridge. They are now kept (`HideFlags.DontUnloadUnusedAsset`), and textures, globals and cameras
