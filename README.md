@@ -103,6 +103,9 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
   skipped its final pass there, so the low-res frame went out through the plain final blit, without AA. That renderer
   now borrows the base camera's post-processing for its final pass, while the bridge upscales. The stacked UI goes
   through the upscaler too (moves with the camera); `UrpOverlayUi` helps only partly (Deep Rock Survivor).
+- PPv2 TAA when the build stripped `CommandBuffer.SetRenderTarget(RenderTargetIdentifier)`: the path was off; it now
+  calls `SetRenderTargetSingle_Internal` (what that overload runs) instead (Outward). The "PPv2 TAA API changed" log line
+  names what is missing.
 
 **0.4.6**
 - URP 17 in Compatibility Mode (render graph off, Unity 6.0): TAA and TAA upscaling through URP's non-render-graph

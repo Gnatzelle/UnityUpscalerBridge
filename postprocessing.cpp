@@ -15,10 +15,15 @@
 // Unity's camera motion vectors and depth only (PpMotionVectors / PpDepth names are D3D11 only).
 constexpr int kCaptureEvent = 0x48463250;  // + 0: source bound by us, + 1: after PPv2's TAA draw
 using SetRtFn = void (*)(void* cmd, const void* rt, const MethodInfo* method);
+// CommandBuffer.SetRenderTargetSingle_Internal(rt, colorLoad, colorStore, depthLoad, depthStore), what SetRenderTarget(rt)
+// calls with Load / Store (0 / 0); used when the overload itself was stripped (Outward).
+using SetRtSingleFn = void (*)(void* cmd, const void* rt, int colorLoad, int colorStore, int depthLoad, int depthStore,
+                               const MethodInfo* method);
 
 static struct {
     void (*orig)(uint8_t* self, uint8_t* ctx, const MethodInfo* method);
     const MethodInfo *setRt, *whiteTexture;               // CommandBuffer.SetRenderTarget(rt), Texture2D.whiteTexture
+    const MethodInfo* setRtSingle;                        // CommandBuffer.SetRenderTargetSingle_Internal, if setRt is stripped
     const MethodInfo* propertyToId;                       // Shader.PropertyToID(string)
     void* propertyToIdIcall;
     const MethodInfo* getGlobal;                          // Shader.GetGlobalTexture(int)
@@ -446,7 +451,8 @@ static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* met
     }
     uint8_t source[64];  // RenderTargetIdentifier copy (callee-owned)
     memcpy(source, ctx + g_pp.source, static_cast<size_t>(g_pp.rtiSize));
-    reinterpret_cast<SetRtFn>(Code(g_pp.setRt))(cmd, source, g_pp.setRt);
+    if (g_pp.setRt) reinterpret_cast<SetRtFn>(Code(g_pp.setRt))(cmd, source, g_pp.setRt);
+    else reinterpret_cast<SetRtSingleFn>(Code(g_pp.setRtSingle))(cmd, source, 0, 0, 0, 0, g_pp.setRtSingle);
     IssueEvent(cmd, &OnCaptureEvent, kCaptureEvent, &f);
     g_pp.orig(self, ctx, method);  // PPv2's own TAA: kept when NGX cannot run, and it binds every input we need
     IssueEvent(cmd, &OnCaptureEvent, kCaptureEvent + 1, &f);
@@ -543,6 +549,9 @@ void InstallPpv2Hooks() {
     uint32_t align = 0;
     g_pp.rtiSize = ok ? il2cpp.classValueSize(rti, &align) : 0;
     g_pp.setRt = ok ? FindSetRenderTarget(commandBuffer, rti, 1) : nullptr;
+    if (const MethodInfo* m = ok && !g_pp.setRt ? il2cpp.methodFromName(commandBuffer, "SetRenderTargetSingle_Internal", 5) : nullptr;
+        m && m->methodPointer && !IsStub(m) && il2cpp.classFromType(il2cpp.methodGetParam(m, 0)) == rti)
+        g_pp.setRtSingle = m;
     g_pp.whiteTexture = ok ? il2cpp.methodFromName(texture2d, "get_whiteTexture", 0) : nullptr;
     if (!ResolveGlobalTextureApi()) ok = false;
     if (!g_pp.whiteTexture && il2cpp.resolveIcall) g_pp.whiteIcall = il2cpp.resolveIcall("UnityEngine.Texture2D::get_whiteTexture");
@@ -555,15 +564,25 @@ void InstallPpv2Hooks() {
     g_pp.destination = OptionalOffset(ctx, "<destination>k__BackingField", false);
     g_pp.jitter = FieldOffset(taa, "<jitter>k__BackingField", false, ok);
     g_pp.reset = FieldOffset(taa, "m_ResetHistory", false, ok);
-    if (!ok || !g_pp.setRt || (!g_pp.whiteTexture && !g_pp.whiteIcall) ||
+    if (!ok || (!g_pp.setRt && !g_pp.setRtSingle) || (!g_pp.whiteTexture && !g_pp.whiteIcall) ||
         g_pp.rtiSize <= 0 ||
-        g_pp.rtiSize > 64)
-        return Log("PPv2 present but its TAA / CommandBuffer API changed, PPv2 TAA path off");
+        g_pp.rtiSize > 64) {
+        char missing[256] = "";
+        for (auto [klass, name] : {std::pair<void*, const char*>{ctx, "<command>k__BackingField"}, {ctx, "<source>k__BackingField"},
+                                   {ctx, "<width>k__BackingField"}, {ctx, "<height>k__BackingField"}, {ctx, "m_Camera"},
+                                   {ctx, "<sourceFormat>k__BackingField"}, {taa, "<jitter>k__BackingField"}, {taa, "m_ResetHistory"}})
+            if (!il2cpp.fieldFromName(klass, name)) strcat_s(missing, " "), strcat_s(missing, name);
+        return Log("PPv2 present but its TAA / CommandBuffer API changed, PPv2 TAA path off (Render %s, "
+                   "SetRenderTarget(RenderTargetIdentifier) %s, whiteTexture %s, PropertyToID %s, RenderTargetIdentifier %d "
+                   "bytes, missing fields:%s)", !render ? "missing" : IsStub(render) ? "stub" : "ok", g_pp.setRt ? "ok" : g_pp.setRtSingle ? "internal" : "missing",
+                   g_pp.whiteTexture || g_pp.whiteIcall ? "ok" : "missing", ResolveGlobalTextureApi() ? "ok" : "missing",
+                   g_pp.rtiSize, *missing ? missing : " none");
+    }
     if (!Hook(render, reinterpret_cast<void*>(&HookedPpTaaRender), &g_pp.orig)) return Log("PPv2 TAA path off");
     InstallPpv2ForceTaa();
     Log("hooked PPv2 TemporalAntialiasing.Render: context cmd +0x%zX src +0x%zX size +0x%zX/+0x%zX, "
-        "jitter +0x%zX, RenderTargetIdentifier %d bytes", g_pp.cmd, g_pp.source, g_pp.width, g_pp.height,
-        g_pp.jitter, g_pp.rtiSize);
+        "jitter +0x%zX, RenderTargetIdentifier %d bytes%s", g_pp.cmd, g_pp.source, g_pp.width, g_pp.height,
+        g_pp.jitter, g_pp.rtiSize, g_pp.setRt ? "" : ", SetRenderTarget through SetRenderTargetSingle_Internal");
 }
 
 // --- Post Processing Stack v1 (built-in pipeline): TaaComponent.Render(RenderTexture source, RenderTexture destination) ---
