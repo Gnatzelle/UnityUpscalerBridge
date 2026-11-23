@@ -14,29 +14,33 @@ static const struct GameDefaults {
     bool urpOverlayUi;
     bool cameraMotionVectors;
     bool instanceMotionVectors;
+    bool groundBodyMotion;
 } kGames[] = {
     // The Long Dark: own merged world + weapon motion vectors and depth (CameraGlobalRT)
-    {L"tld.exe", "_MergedMotionVectorsTexture", "_MergedDepthTexture", false, false, false, false},
+    {L"tld.exe", "_MergedMotionVectorsTexture", "_MergedDepthTexture", false, false, false, false, false},
     // R.E.P.O.: PPv2 without a TAA option
-    {L"REPO.exe", nullptr, nullptr, true, false, false, false},
+    {L"REPO.exe", nullptr, nullptr, true, false, false, false, false},
     // Touhou Dystopian (and its demo): URP 14 with FXAA on the main camera, no TAA option
-    {L"Touhou Dystopian.exe", nullptr, nullptr, true, false, false, false},
+    {L"Touhou Dystopian.exe", nullptr, nullptr, true, false, false, false, false},
     // Shape of Dreams: URP 17 in Compatibility Mode, TAA only in its developer console, the whole UI through a
     // stacked overlay camera whose orthographic layout maps world units to screen pixels
-    {L"Shape of Dreams.exe", nullptr, nullptr, true, true, false, false},
+    {L"Shape of Dreams.exe", nullptr, nullptr, true, true, false, false, false},
     // Risk of Rain 2: no TAA option
-    {L"Risk of Rain 2.exe", nullptr, nullptr, true, false, false, false},
+    {L"Risk of Rain 2.exe", nullptr, nullptr, true, false, false, false, false},
     // Life is Strange: Before the Storm Remastered: PPv1 with its TAA compiled in but never selected
-    {L"Life is Strange - Before the Storm.exe", nullptr, nullptr, true, false, false, false},
+    {L"Life is Strange - Before the Storm.exe", nullptr, nullptr, true, false, false, false, false},
     // ATLYSS: built-in pipeline, no TAA option
-    {L"ATLYSS.exe", nullptr, nullptr, true, false, false, false},
+    {L"ATLYSS.exe", nullptr, nullptr, true, false, false, false, false},
     // Raft: PPv1 with its TAA off
-    {L"Raft.exe", nullptr, nullptr, true, false, false, false},
+    {L"Raft.exe", nullptr, nullptr, true, false, false, false, false},
     // Kerbal Space Program: built-in pipeline, MSAA only
-    {L"KSP_x64.exe", nullptr, nullptr, true, false, false, false},
+    {L"KSP_x64.exe", nullptr, nullptr, true, false, false, false, false},
     // shapez 2: URP 17 with off / SMAA / MSAA only (MSAA 4x by default, dropped on the forced camera); URP's motion
     // vectors are wrong on distant and decorative geometry while nothing in it has object motion of its own
-    {L"shapez 2.exe", nullptr, nullptr, true, false, true, true},
+    {L"shapez 2.exe", nullptr, nullptr, true, false, true, true, false},
+    // Outer Wilds: built-in + PPv1 (old, its TAA not reachable), no TAA option, no motion vectors from Unity: the
+    // rebuild follows the planet the player stands on
+    {L"OuterWilds.exe", nullptr, nullptr, true, false, false, false, true},
 };
 static const GameDefaults* g_gameDefaults;
 
@@ -55,6 +59,7 @@ void ApplyGameDefaults() {
             if (g.urpOverlayUi) g_opt.urpOverlayUi = true;
             if (g.cameraMotionVectors) g_opt.cameraMotionVectors = true;
             if (g.instanceMotionVectors) g_opt.instanceMotionVectors = true;
+            if (g.groundBodyMotion) g_opt.groundBodyMotion = true;
         }
 }
 
@@ -80,11 +85,11 @@ static void LoadOwnIni() {
     PluginSection(section);
     ReadOptions(ini, section);
     Log("options from %ls (over OptiScaler's): BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, "
-        "JitterTransparents %d, UrpRenderScale %.2f, UrpStackTaa %d, UrpOverlayUi %d, CameraMotionVectors %d, ReactiveMask %d, "
-        "Reflex %d, Hudless %d",
+        "JitterTransparents %d, UrpRenderScale %.2f, UrpStackTaa %d, UrpOverlayUi %d, CameraMotionVectors %d, "
+        "GroundBodyMotion %d, ReactiveMask %d, Reflex %d, Hudless %d",
         ini, g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load(),
         g_opt.jitterTransparents.load(), g_opt.urpRenderScale.load(), g_opt.urpStackTaa.load(), g_opt.urpOverlayUi.load(),
-        g_opt.cameraMotionVectors.load(),
+        g_opt.cameraMotionVectors.load(), g_opt.groundBodyMotion.load(),
         g_opt.reactiveMask.load(), g_opt.reflex.load(), g_opt.hudless.load());
 }
 
@@ -94,12 +99,13 @@ void LoadOptions() {
     if (!own && (own = true)) LoadOwnIni();
     static bool logged;
     if (g_gameDefaults && !logged && (logged = true))
-        Log("game defaults for %ls: PpMotionVectors %s, PpDepth %s, ForceTaa %d, UrpOverlayUi %d, CameraMotionVectors %d "
-            "(now %s, %s, %d, %d, %d)",
+        Log("game defaults for %ls: PpMotionVectors %s, PpDepth %s, ForceTaa %d, UrpOverlayUi %d, CameraMotionVectors %d, "
+            "GroundBodyMotion %d (now %s, %s, %d, %d, %d, %d)",
             g_gameDefaults->exe, g_gameDefaults->ppMotionVectors ? g_gameDefaults->ppMotionVectors : "Unity's",
             g_gameDefaults->ppDepth ? g_gameDefaults->ppDepth : "Unity's", g_gameDefaults->forceTaa,
-            g_gameDefaults->urpOverlayUi, g_gameDefaults->cameraMotionVectors, g_opt.ppMotionVectors, g_opt.ppDepth,
-            g_opt.forceTaa.load(), g_opt.urpOverlayUi.load(), g_opt.cameraMotionVectors.load());
+            g_gameDefaults->urpOverlayUi, g_gameDefaults->cameraMotionVectors, g_gameDefaults->groundBodyMotion,
+            g_opt.ppMotionVectors, g_opt.ppDepth, g_opt.forceTaa.load(), g_opt.urpOverlayUi.load(),
+            g_opt.cameraMotionVectors.load(), g_opt.groundBodyMotion.load());
 }
 
 // The bridge's keys from one ini section; a missing key or "auto" leaves the option as it is.
@@ -121,6 +127,7 @@ static void ReadOptions(const wchar_t* ini, const wchar_t* section) {
     get(L"UrpOverlayUi", g_opt.urpOverlayUi);
     get(L"CameraMotionVectors", g_opt.cameraMotionVectors);
     get(L"InstanceMotionVectors", g_opt.instanceMotionVectors);
+    get(L"GroundBodyMotion", g_opt.groundBodyMotion);
     get(L"ReactiveMask", g_opt.reactiveMask);
     get(L"Reflex", g_opt.reflex);
     get(L"Hudless", g_opt.hudless);
@@ -266,26 +273,52 @@ void LogCompatSummary() {
     if (strcmp(now, last) != 0) strcpy_s(last, now), Log("summary: %s", now);
 }
 
+// The render pipeline as the install thread found it, for the menu tab's working line.
+static const char* PipelineName() {
+    int urp = g_found.urp;
+    if (g_found.hdrp) return "HDRP";
+    if (urp == 17) return "URP 17";
+    if (urp == 14) return "URP 14-16";
+    if (urp == 13) return "LWRP";
+    if (urp) return "URP";
+    return g_found.ppv2 ? "built-in + PPv2" : g_found.ppv1 ? "built-in + PPv1" : "built-in";
+}
+
 // OptiScaler menu tab (plugin API, OptiScaler's plugin-api branch): what the bridge feeds NGX. Runs on the present
 // thread while the menu is open; it only reads render-thread state, so a value may be a frame old.
 static void DrawStatusTab(void*) {
     const OptiPluginApi& a = *g_opti;
     char line[512];
-    a.Section("Bridge");
-    a.TextDisabled("UnityUpscalerBridge " UUB_VERSION_STR);
+    a.Section("Unity Upscaler Bridge v" UUB_VERSION_STR);
     CompatSummary(line, sizeof line);
+    // "Compatible, working: <pass> <in> -> <out> on <API>": the pass on one line, sizes and API on the next.
+    char* sizes = nullptr;
+    if (!strncmp(line, "Compatible, working", 19))
+        if (char* arrow = strstr(line, " -> "))
+            for (char* p = arrow; p > line; --p)
+                if (p[-1] == ' ') { sizes = p, p[-1] = 0; break; }
     if (!strncmp(line, "Off", 3) || !strncmp(line, "Not", 3)) a.TextColored(1.0f, 0.4f, 0.4f, 1.0f, line);
     else if (!strncmp(line, "Compatible, working", 19)) a.TextColored(0.4f, 1.0f, 0.4f, 1.0f, line);
     else a.Text(line);
+    if (sizes) {
+        char second[160];
+        sprintf_s(second, "%s, %s", sizes, PipelineName());
+        a.TextColored(0.4f, 1.0f, 0.4f, 1.0f, second);
+    }
     if (g_disabled) sprintf_s(line, "Result 0x%08X", g_disabledResult), a.TextDisabled(line);
-    sprintf_s(line, "Graphics API: %s", RendererName(CurrentRenderer()));
-    a.Text(line);
+    if (!sizes) {  // the working line already names it
+        sprintf_s(line, "Graphics API: %s", RendererName(CurrentRenderer()));
+        a.Text(line);
+    }
     if (const char* note = ScattererNote()) a.TextDisabled(note);
 
     a.Section("Passes");
+    // Only what this game has: passes it does not hook, and options it cannot use, are left out.
+    bool anyHooked = false;
     auto hooked = [&](const char* name, bool on) {
-        sprintf_s(line, "%s: %s", name, on ? "hooked" : "not hooked");
-        on ? a.Text(line) : a.TextDisabled(line);
+        if (!on) return;
+        sprintf_s(line, "%s: hooked", name);
+        a.Text(line), anyHooked = true;
     };
     hooked("HDRP DLSS", HdrpDlssHooked());
     hooked("URP STP", UrpStpHooked());
@@ -293,13 +326,14 @@ static void DrawStatusTab(void*) {
     hooked("PPv2 TAA (built-in pipeline, D3D11 / D3D12)", Ppv2Hooked());
     hooked("PPv1 TAA (built-in pipeline)", Ppv1Hooked());
     hooked("TND DLSSContext (fallback)", g_game.origExecute != nullptr);
+    hooked("Built-in TAA (Force TAA)", BuiltinTaaHooked());
+    if (!anyHooked) a.TextDisabled("No pass hooked");
     // Unticked: the engine's own pass runs again from the next frame, for A/B comparison.
     auto toggle = [&](const char* label, std::atomic<bool>& opt, const char* key, bool present, const char* tip) {
-        a.Disabled(!present);
+        if (!present) return;
         bool v = opt;
         if (a.Checkbox(label, &v)) opt = v, a.SetBool(g_optiPlugin, key, v);
-        a.ItemTooltip(present ? tip : "This pass is not hooked in this game");
-        a.Disabled(false);
+        a.ItemTooltip(tip);
     };
     toggle("Bridge TAA (HDRP / URP / PPv1 / PPv2)", g_opt.taa, "BridgeTaa",
            HdrpTaaHooked() || Ppv2Hooked() || Ppv1Hooked() || UrpTaaHooked(),
@@ -343,6 +377,12 @@ static void DrawStatusTab(void*) {
                "position, motion and shape), so URP draws their own motion. For\n"
                "games whose moving things carry camera motion only and ghost.");
     }
+    toggle("Motion relative to the player's ground", g_opt.groundBodyMotion, "GroundBodyMotion",
+           BuiltinTaaHooked() && GroundBodyAvailable(),
+           "Ticked: built-in TAA's motion rebuilt from depth is measured on the\n"
+           "body the player stands on (planet, ship), which moves through the\n"
+           "world: standing still then reads as still.\n"
+           "Unticked: measured in world space (the moving ground reads as motion).");
     toggle("Jitter transparents (PPv1 / PPv2)", g_opt.jitterTransparents, "JitterTransparents", Ppv2Hooked() || Ppv1Hooked(),
            "Ticked: particles, water and glass are drawn with TAA jitter too,\n"
            "so the upscaler resolves their edges.\n"
@@ -352,24 +392,23 @@ static void DrawStatusTab(void*) {
            "Ticked: HDRP's mask of materials excluded from TAA (DLSS / FSR2\n"
            "passes) goes to OptiScaler: DLSS's bias mask, FSR / XeSS's reactive\n"
            "mask. Empty unless the game's materials use that flag.");
-    a.Disabled(!UrpUpscaleAvailable());
-    // Applied on release (or when Ctrl+click typing ends): every new render size recreates the upscaler, so not on
-    // each frame of a drag.
-    static float pending = -1.0f;  // render thread (draw callback); < 0 = not being edited
-    float renderScale = pending >= 0.0f ? pending : g_opt.urpRenderScale.load();
-    if (a.SliderFloat("URP render scale (TAA upscaling)", &renderScale, kMinRenderScale, 1.0f, "%.2f"))
-        pending = renderScale;
-    bool released = OPTI_API_HAS(g_opti, ItemDeactivatedAfterEdit) ? a.ItemDeactivatedAfterEdit() : pending >= 0.0f;
-    if (pending >= 0.0f && released) {
-        renderScale = ClampRenderScale(pending);  // typed values can be anything ("0." is 0)
-        g_opt.urpRenderScale = renderScale, a.SetFloat(g_optiPlugin, "UrpRenderScale", renderScale);
-        pending = -1.0f;
+    if (UrpUpscaleAvailable()) {
+        // Applied on release (or when Ctrl+click typing ends): every new render size recreates the upscaler, so not on
+        // each frame of a drag.
+        static float pending = -1.0f;  // render thread (draw callback); < 0 = not being edited
+        float renderScale = pending >= 0.0f ? pending : g_opt.urpRenderScale.load();
+        if (a.SliderFloat("URP render scale (TAA upscaling)", &renderScale, kMinRenderScale, 1.0f, "%.2f"))
+            pending = renderScale;
+        bool released = OPTI_API_HAS(g_opti, ItemDeactivatedAfterEdit) ? a.ItemDeactivatedAfterEdit() : pending >= 0.0f;
+        if (pending >= 0.0f && released) {
+            renderScale = ClampRenderScale(pending);  // typed values can be anything ("0." is 0)
+            g_opt.urpRenderScale = renderScale, a.SetFloat(g_optiPlugin, "UrpRenderScale", renderScale);
+            pending = -1.0f;
+        }
+        a.ItemTooltip("Below 1.00: URP renders at this scale and the TAA frame is\n"
+                      "upscaled to the output by OptiScaler\n"
+                      "(needs TAA, the game's or Force TAA).\n1.00: off.");
     }
-    a.ItemTooltip(UrpUpscaleAvailable() ? "Below 1.00: URP renders at this scale and the TAA frame is\n"
-                                          "upscaled to the output by OptiScaler\n"
-                                          "(needs TAA, the game's or Force TAA).\n1.00: off."
-                                        : "Needs URP TAA (URP 17 on D3D12 / Vulkan: the render graph pass fields)");
-    a.Disabled(false);
     toggle("HDRP FSR 1 -> TAAU (experimental)", g_opt.fsr1Taau, "Fsr1ToTaau", Fsr1SwapAvailable(),
            "Ticked: when the game uses HDRP's FSR 1 with TAA, TAA upscales to\n"
            "output size through OptiScaler and FSR 1 is skipped.\n"
@@ -390,7 +429,6 @@ static void DrawStatusTab(void*) {
            "Unticked: no copy.");
     HudlessStatus(line, sizeof line);
     a.TextDisabled(line);
-    a.TextDisabled("Use Save Settings to keep the settings above.");
 
     a.Section("Cameras");
     static const char* kQuality[] = {"Performance", "Balanced", "Quality", "Ultra Performance", "DLAA"};
@@ -435,6 +473,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
     g_opt.urpOverlayUi = api->GetBool(plugin, "UrpOverlayUi", g_opt.urpOverlayUi);  // a per-game default may have set it
     g_opt.cameraMotionVectors = api->GetBool(plugin, "CameraMotionVectors", g_opt.cameraMotionVectors);
     g_opt.instanceMotionVectors = api->GetBool(plugin, "InstanceMotionVectors", g_opt.instanceMotionVectors);
+    g_opt.groundBodyMotion = api->GetBool(plugin, "GroundBodyMotion", g_opt.groundBodyMotion);
     for (auto [key, out] : {std::pair<const char*, char*>{"PpMotionVectors", g_opt.ppMotionVectors}, {"PpDepth", g_opt.ppDepth}}) {
         char v[64];
         if (api->GetString(plugin, key, v, sizeof v, "auto") && _stricmp(v, "auto") != 0 && v[0]) strcpy_s(out, 64, v);
@@ -444,6 +483,6 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
     Log("UnityUpscalerBridge " UUB_VERSION_STR " loaded, OptiScaler plugin API v%u: BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, Reflex %d, Hudless %d", api->version,
         g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load(),
         g_opt.reflex.load(), g_opt.hudless.load());
-    return api->RegisterTab(plugin, "Unity Bridge", "Routes HDRP upscaling and TAA to DLSS",
+    return api->RegisterTab(plugin, "Unity Bridge", "Unity's TAA and upscalers to OptiScaler, plus Reflex and Hudless",
                             DrawStatusTab, nullptr);
 }

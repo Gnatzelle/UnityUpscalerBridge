@@ -379,41 +379,8 @@ static void RememberAdditional(void* camera, void* additional) {
     g_mvData.seen[g_mvData.next++ % 8] = {camera, additional};
 }
 
-using Mat = double[4][4];
-static void Mul(const Mat a, const Mat b, Mat out) {
-    Mat r{};
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 4; j++)
-            for (int k = 0; k < 4; k++) r[i][j] += a[i][k] * b[k][j];
-    memcpy(out, r, sizeof r);
-}
-// Gauss-Jordan with partial pivoting; false if singular.
-static bool Invert(const Mat m, Mat out) {
-    double a[4][8];
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 8; j++) a[i][j] = j < 4 ? m[i][j] : (j - 4 == i ? 1.0 : 0.0);
-    for (int c = 0; c < 4; c++) {
-        int p = c;
-        for (int r = c + 1; r < 4; r++)
-            if (fabs(a[r][c]) > fabs(a[p][c])) p = r;
-        if (fabs(a[p][c]) < 1e-30) return false;
-        if (p != c)
-            for (int j = 0; j < 8; j++) std::swap(a[p][j], a[c][j]);
-        double d = a[c][c];
-        for (int j = 0; j < 8; j++) a[c][j] /= d;
-        for (int r = 0; r < 4; r++)
-            if (r != c && a[r][c] != 0.0) {
-                double k = a[r][c];
-                for (int j = 0; j < 8; j++) a[r][j] -= k * a[c][j];
-            }
-    }
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 4; j++) out[i][j] = a[i][j + 4];
-    return true;
-}
-
 // Element 0 of a Matrix4x4[] (fields m00 m10 m20 m30 m01 ...: column by column) as rows and columns.
-static bool ReadMatrix(const uint8_t* persistent, size_t field, Mat out) {
+static bool ReadMatrix(const uint8_t* persistent, size_t field, Mat4 out) {
     auto* array = *reinterpret_cast<uint8_t* const*>(persistent + field);
     if (!array || *reinterpret_cast<const uintptr_t*>(array + kArrayLength) < 1) return false;
     auto* m = reinterpret_cast<const float*>(array + kArrayData);
@@ -422,25 +389,19 @@ static bool ReadMatrix(const uint8_t* persistent, size_t field, Mat out) {
     return true;
 }
 
-static void FillRebuild(Frame& f, void* camera) {
+static void FillUrpRebuild(Frame& f, void* camera) {
     bool all = g_opt.cameraMotionVectors, distant = f.nearPlane > 0.0f && f.farPlane >= f.nearPlane * kRebuildPlaneRatio;
     if (!g_mvData.ok || !(all || distant)) return;
     void* additional = nullptr;
     for (const auto& s : g_mvData.seen)
         if (s.camera == camera) additional = s.additional;
     auto* persistent = additional ? *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(additional) + g_mvData.persistent) : nullptr;
-    Mat p, v, pp, pv, invV, rel;
+    Mat4 p, v, pp, pv;
     if (!persistent || !ReadMatrix(persistent, g_mvData.proj, p) || !ReadMatrix(persistent, g_mvData.view, v) ||
-        !ReadMatrix(persistent, g_mvData.prevProj, pp) || !ReadMatrix(persistent, g_mvData.prevView, pv) || !Invert(v, invV))
+        !ReadMatrix(persistent, g_mvData.prevProj, pp) || !ReadMatrix(persistent, g_mvData.prevView, pv) ||
+        !FillRebuild(f.rebuild, p, v, pp, pv, all ? 2.0f : kRebuildDepth))
         return;
-    Mul(pv, invV, rel);  // current view -> previous view: the camera's own motion, small numbers
     MvRebuild& r = f.rebuild;
-    float p0[4] = {float(p[0][0]), float(p[0][2]), float(p[1][1]), float(p[1][2])};
-    float p1[4] = {float(p[2][2]), float(p[2][3]), float(p[3][2]), all ? 2.0f : kRebuildDepth};
-    memcpy(r.p0, p0, sizeof p0), memcpy(r.p1, p1, sizeof p1);
-    for (int i = 0; i < 3; i++)
-        for (int c = 0; c < 4; c++) r.m[i * 4 + c] = float(rel[i][c]), r.q[i * 4 + c] = float(pp[i == 2 ? 3 : i][c]);
-    r.on = true;
     r.keepObjects = g_opt.instanceMotionVectors && InstanceMotionAvailable();
     static bool logged;  // main thread
     if (!logged && (logged = true))
@@ -479,7 +440,7 @@ static void HookedUrpTaaRecord(void* renderGraph, void* material, uint8_t* cd, v
     bool upscale = Upscale17(cd);
     NoteTaaPass();
     g_urpTaa.pending = !g_disabled && g_opt.taa && cd && TaaRenderer(upscale) ? CameraFrame(cd, upscale, upscale ? "URP TAA upscale" : "URP TAA") : nullptr;
-    if (g_urpTaa.pending) FillRebuild(*g_urpTaa.pending, *reinterpret_cast<void**>(cd + g_urp.camera));
+    if (g_urpTaa.pending) FillUrpRebuild(*g_urpTaa.pending, *reinterpret_cast<void**>(cd + g_urp.camera));
     if (upscale && g_urpTaa.pending) *reinterpret_cast<float*>(cd + g_up17.cdSharpness) = 0.0f;  // see NoFinalSharpening
     g_rg.retype = g_urpTaa.pending && !D3D11Renderer();
     g_urpTaa.origRecord(renderGraph, material, cd, src, depth, mv, dst, method);

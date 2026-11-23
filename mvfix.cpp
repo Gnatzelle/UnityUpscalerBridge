@@ -306,6 +306,50 @@ bool Rebuild12(Frame& f, ID3D12Resource* depth, ID3D12Resource* mv, const Consta
 
 }  // namespace
 
+void MatMul(const Mat4 a, const Mat4 b, Mat4 out) {
+    Mat4 r{};
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++)
+            for (int k = 0; k < 4; k++) r[i][j] += a[i][k] * b[k][j];
+    memcpy(out, r, sizeof r);
+}
+// Gauss-Jordan with partial pivoting; false if singular.
+static bool Invert(const Mat4 m, Mat4 out) {
+    double a[4][8];
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 8; j++) a[i][j] = j < 4 ? m[i][j] : (j - 4 == i ? 1.0 : 0.0);
+    for (int c = 0; c < 4; c++) {
+        int p = c;
+        for (int r = c + 1; r < 4; r++)
+            if (fabs(a[r][c]) > fabs(a[p][c])) p = r;
+        if (fabs(a[p][c]) < 1e-30) return false;
+        if (p != c)
+            for (int j = 0; j < 8; j++) std::swap(a[p][j], a[c][j]);
+        double d = a[c][c];
+        for (int j = 0; j < 8; j++) a[c][j] /= d;
+        for (int r = 0; r < 4; r++)
+            if (r != c && a[r][c] != 0.0) {
+                double k = a[r][c];
+                for (int j = 0; j < 8; j++) a[r][j] -= k * a[c][j];
+            }
+    }
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) out[i][j] = a[i][j + 4];
+    return true;
+}
+
+bool FillRebuild(MvRebuild& r, const Mat4 p, const Mat4 v, const Mat4 pp, const Mat4 pv, float threshold) {
+    Mat4 invV, rel;
+    if (!Invert(v, invV)) return false;
+    MatMul(pv, invV, rel);  // current view -> previous view: the camera's own motion, small numbers
+    float p0[4] = {float(p[0][0]), float(p[0][2]), float(p[1][1]), float(p[1][2])};
+    float p1[4] = {float(p[2][2]), float(p[2][3]), float(p[3][2]), threshold};
+    memcpy(r.p0, p0, sizeof p0), memcpy(r.p1, p1, sizeof p1);
+    for (int i = 0; i < 3; i++)
+        for (int c = 0; c < 4; c++) r.m[i * 4 + c] = float(rel[i][c]), r.q[i * 4 + c] = float(pp[i == 2 ? 3 : i][c]);
+    return r.on = true;
+}
+
 bool IsRebuiltInput(const void* native) {
     if (!native) return false;
     for (const auto& slot : g_ownList)

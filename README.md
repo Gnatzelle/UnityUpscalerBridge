@@ -57,6 +57,7 @@ their own defaults.
 | `UrpOverlayUi` | false | URP TAA upscaling: stacked UI cameras' canvases switched to Screen Space - Overlay, drawn at output resolution (only canvases whose UI camera maps world units to pixels) |
 | `CameraMotionVectors` | false | URP 17, D3D11 / D3D12: every pixel's motion vectors rebuilt from depth and the camera's movement, for games whose own are wrong (object motion is kept with `InstanceMotionVectors`, else dropped) |
 | `InstanceMotionVectors` | false | URP 17: objects drawn with `Graphics.RenderMeshInstanced` and no previous transform get last frame's (matched instance by instance), so URP draws their own motion; materials need a MotionVectors pass |
+| `GroundBodyMotion` | false | Built-in Force TAA without motion vectors from Unity: the camera motion rebuilt from depth is measured on the body the player stands on (planet, ship), which moves through the world. Outer Wilds only (its player controller's ground body); on by default there |
 | `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
 | `ReactiveMask` | false | HDRP 14+: hand HDRP's mask of materials excluded from TAA to OptiScaler (DLSS bias mask, FSR / XeSS reactive mask) |
 | `Fsr1ToTaau` | false | HDRP: replace FSR 1 with a temporal upscale (experimental) |
@@ -82,6 +83,22 @@ Visual Studio 2022 or later (x64 C++ tools): run `build.bat`. It builds and runs
 then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
+
+**0.4.8**
+- Built-in Force TAA in a game whose cameras never get Unity's motion vectors (Outer Wilds, Unity 2019.4: the global
+  stays on a destroyed texture even with `depthTextureMode` asking for them): camera motion is rebuilt from depth, as
+  URP's `CameraMotionVectors` (shared `FillRebuild`, D3D11 / D3D12). Depth was rendered jittered, so positions come back
+  through the jittered projection and last frame's projection gets the same jitter (a still camera got the jitter as
+  motion). Objects moving on their own (NPCs, foliage, particles) get none.
+- `GroundBodyMotion` (on by default for Outer Wilds, with `ForceTaa`): that rebuilt motion is measured on the body the
+  player stands on (`Locator.GetPlayerController().GetGroundBody()`, in the air the last one). The planet moves through
+  Unity's world, so standing still read as motion of every pixel, changing with the physics step (flicker).
+- Built-in Force TAA turns itself off per camera, not for the session: a menu camera without motion vectors no longer
+  keeps it off for the gameplay camera. The log names the camera.
+- The log lists, once per source, the textures as OptiScaler gets them (format, size, bind flags), resolved on the
+  render thread.
+- OptiScaler tab: options and passes a game cannot use are left out instead of greyed out; the working status
+  line is split in two (pass, then sizes, API and pipeline); the first box is captioned with the version.
 
 **0.4.7**
 - Built-in Force TAA: a scene change could crash the game (Kerbal Space Program, main menu after Settings).

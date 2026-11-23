@@ -611,6 +611,10 @@ void __stdcall OnRenderEvent(int, void* data) {
         if (!logged && (logged = true)) Log("%s: a render buffer had no texture on the render thread, frame skipped", queued.source);
         return;
     }
+    static const char* described[8];  // render thread: each source's textures once, as NGX gets them
+    for (const char*& d : described)
+        if (d == queued.source) break;
+        else if (!d) { d = queued.source, Log("%s, textures as resolved:", d), LogFrameTextures(queued); break; }
     Frame bound = queued;  // with the raster pass's attachment, bound right now (D3D11), as its output
     if (queued.boundOutput && !queued.output && queued.color) {
         ID3D11Device* device = nullptr;

@@ -216,6 +216,7 @@ struct Options {
     std::atomic<bool> urpOverlayUi{false};  // URP TAA upscaling: stacked UI cameras' canvases drawn at output size
     std::atomic<bool> cameraMotionVectors{false};  // URP 17: every pixel's motion rebuilt from depth and the camera
     std::atomic<bool> instanceMotionVectors{false};  // instanced draws get previous matrices, URP draws their motion
+    std::atomic<bool> groundBodyMotion{false};  // built-in TAA's rebuilt motion relative to the player's ground body (Outer Wilds)
     std::atomic<bool> log{true};        // UnityUpscalerBridge.log and its copy in OptiScaler's log
     std::atomic<bool> reflex{false};    // Reflex markers + sleep from Unity's player loop (D3D11 / D3D12)
     std::atomic<bool> reactiveMask{false};  // opt-in: HDRP's DLSS bias colour mask handed on as the reactive mask
@@ -345,6 +346,10 @@ void D3D12SubmitList(int slot, UnityD3D12ResourceState* states, int count);
 void InstallInstanceMotion();
 bool InstanceMotionAvailable();
 // mvfix.cpp
+using Mat4 = double[4][4];  // rows and columns
+void MatMul(const Mat4 a, const Mat4 b, Mat4 out);  // out = a b (out may be a or b)
+// The shader's constants from a camera's GPU projection (no jitter) and view, this frame and last; false if singular.
+bool FillRebuild(MvRebuild& r, const Mat4 proj, const Mat4 view, const Mat4 prevProj, const Mat4 prevView, float threshold);
 void IssueRebuildEvent(void* cmd, Frame* f);  // f's depth / motion vectors into textures of ours, camera motion rebuilt
 bool IsRebuiltInput(const void* native);
 bool D3D12CopyToOwn(ID3D12Resource* own, ID3D12Resource* src);  // render thread; own stays in COPY_SOURCE
@@ -421,6 +426,7 @@ bool Ppv1Hooked();
 bool Ppv1Forceable();  // Force TAA can turn v1's own TAA on
 void InstallBuiltinTaa();  // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)
 bool BuiltinTaaHooked();
+bool GroundBodyAvailable();  // the game has the ground body API built-in TAA's motion rebuild can follow (Outer Wilds)
 const char* ScattererNote();  // KSP's Scatterer mod: its TAA / SMAA state for the menu, null without it
 void BuiltinTaaOnMainThread(const MethodInfo* invoked);  // from runtime_invoke: Force TAA's MSAA change
 bool ForceTaaAvailable();

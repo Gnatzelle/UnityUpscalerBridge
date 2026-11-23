@@ -784,6 +784,19 @@ static struct {
     void *view, *best;
     int bestLayers, viewFrame;
     const MethodInfo* getProjection;  // returns Matrix4x4: hidden return pointer, runtime-specific order
+    const MethodInfo* getView;        // Camera.worldToCameraMatrix, the same way; optional (motion rebuilt from depth)
+    // main thread: the TAA camera's GPU projection (no jitter) and view, this frame (PreCull) and its last one
+    Mat4 camProj, camView, prevProj, prevView;
+    Mat4 camProjJittered;  // what Unity rendered the depth with
+    void* prevCamera;  // whose last frame prevProj / prevView are
+    // GroundBodyMotion (Outer Wilds): the player stands on a planet moving through Unity's world, so camera motion is
+    // measured in the frame of the body the player is on (Locator.GetPlayerController().GetGroundBody(), in the air the
+    // last one), else the moving ground read as motion everywhere (flicker while standing still). Off: world space.
+    Managed getPlayerController, getGroundBody, getLastGroundBody, getTransform;
+    const MethodInfo* getLocalToWorld;  // Transform.localToWorldMatrix
+    void *body, *prevBody;              // main thread: this frame's ground body, the one prevView is relative to
+    void* mvDummy;     // the rebuild's motion input when the game has none (never read: every pixel is rebuilt)
+    uintptr_t mvDummyHandle;
     Managed active;                   // RenderTexture.active: the camera's target in OnPostRender (null: backbuffer)
     const MethodInfo *cbCtor, *cbClear, *execute;  // CommandBuffer() / Clear, Graphics.ExecuteCommandBuffer
     // main thread
@@ -794,7 +807,9 @@ static struct {
     void *in, *out, *cmd;
     uintptr_t inHandle, outHandle, cmdHandle;
     uint32_t texW, texH;
-    bool hooked, off;
+    bool hooked;
+    void* offCamera;   // main thread: the camera that never got motion vectors / depth (identity only)
+    void* missCamera;  // main thread: the camera `misses` counts for
     // QualitySettings.antiAliasing (MSAA) is set to 0 while built-in TAA runs, and the game's value put back after.
     // Changed from a MonoBehaviour Update, outside rendering, as the game's own setting changes it.
     bool msaaOffWanted;  // the TAA camera was skipped for MSAA
@@ -812,10 +827,21 @@ static float Halton(unsigned i, unsigned base) {
 // its TAA, when on, replaces ours frame by frame (BuiltinTaaOn).
 static bool BuiltinOnly() { return !g_found.hdrp && !g_found.urp && !g_found.ppv2; }
 
-static void GetProjection(void* camera, float m[16]) {
-    void* code = Code(g_bt.getProjection);
-    if (g_mono) reinterpret_cast<void (*)(void*, float*, const MethodInfo*)>(code)(camera, m, g_bt.getProjection);
-    else reinterpret_cast<void (*)(float*, void*, const MethodInfo*)>(code)(m, camera, g_bt.getProjection);
+static void GetMatrix(const MethodInfo* getter, void* camera, float m[16]) {
+    void* code = Code(getter);
+    if (g_mono) reinterpret_cast<void (*)(void*, float*, const MethodInfo*)>(code)(camera, m, getter);
+    else reinterpret_cast<void (*)(float*, void*, const MethodInfo*)>(code)(m, camera, getter);
+}
+static void GetProjection(void* camera, float m[16]) { GetMatrix(g_bt.getProjection, camera, m); }
+
+// Unity's Matrix4x4 (column by column) as rows and columns; `gpu`: a projection as the GPU gets it on D3D when the
+// camera renders into a texture (GL.GetGPUProjectionMatrix(p, true)): Y flipped, Z reversed into [0, 1]. That is the
+// space Unity's depth texture holds (bottom row first), which the rebuild shader reads.
+static void ToMat(const float m[16], Mat4 out, bool gpu) {
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) out[r][c] = m[c * 4 + r];
+    if (!gpu) return;
+    for (int c = 0; c < 4; c++) out[1][c] = -out[1][c], out[2][c] = -0.5 * out[2][c] + 0.5 * out[3][c];
 }
 
 static bool EnsureTextures(uint32_t w, uint32_t h) {
@@ -841,7 +867,7 @@ static bool EnsureCommandBuffer() {
 
 // While PPv1's own TAA runs (it jitters the camera itself), ours stays out.
 static bool BuiltinTaaOn() {
-    return g_bt.hooked && !g_bt.off && g_opt.forceTaa && g_opt.taa && !g_disabled &&
+    return g_bt.hooked && g_opt.forceTaa && g_opt.taa && !g_disabled &&
            (!g_pp1.lastRender || GetTickCount64() - g_pp1.lastRender > 1000);
 }
 
@@ -908,6 +934,9 @@ static bool BuiltinTaaCamera(void* camera) {
     };
     void* main = CallManaged<void*>(g_bt.main);
     if (main ? camera != main : !IsViewCamera(camera)) return false;
+    // A menu camera without motion vectors no longer turns it off for the gameplay one (Outer Wilds).
+    // shortcut: by address, so a later camera at a dead one's address stays off too; rare enough (Mono, IL2CPP don't move objects)
+    if (camera == g_bt.offCamera) return false;
     if (CallManaged<void*>(g_bt.targetTexture, camera)) return skip("its camera renders into a texture, not to the screen");
     if (CallManaged<bool>(g_bt.allowMsaa, camera) && CallManaged<int>(g_bt.msaa) > 1) {
         g_bt.mainThread = GetCurrentThreadId();
@@ -930,6 +959,25 @@ static void PreFireOnPreCull(void* camera, void*, void*, void*) {
             float p[16];
             GetProjection(camera, p);
             CallManaged<void>(g_bt.setNonJittered, camera, p);
+            if (g_bt.getView) {  // for a motion rebuild: the frame as rendered, before our jitter
+                float v[16];
+                GetMatrix(g_bt.getView, camera, v);
+                ToMat(p, g_bt.camProj, true), ToMat(v, g_bt.camView, false);
+                g_bt.body = nullptr;
+                void* controller = g_opt.groundBodyMotion && GroundBodyAvailable() ? CallManaged<void*>(g_bt.getPlayerController) : nullptr;
+                void* body = Alive(controller) ? CallManaged<void*>(g_bt.getGroundBody, controller) : nullptr;
+                // _lastGroundBody is only set on leaving the ground: standing still from the start it is null
+                if (!Alive(body) && Alive(controller)) body = CallManaged<void*>(g_bt.getLastGroundBody, controller);
+                void* transform = Alive(body) ? CallManaged<void*>(g_bt.getTransform, body) : nullptr;
+                if (Alive(transform)) {
+                    float b[16];
+                    Mat4 bodyToWorld;
+                    GetMatrix(g_bt.getLocalToWorld, transform, b);
+                    ToMat(b, bodyToWorld, false);
+                    MatMul(g_bt.camView, bodyToWorld, g_bt.camView);  // body space -> camera space
+                    g_bt.body = body;
+                }
+            }
             unsigned i = ++g_bt.index % 16 + 1;
             float jx = Halton(i, 2) - 0.5f, jy = Halton(i, 3) - 0.5f;  // pixels
             if (CallManaged<bool>(g_bt.orthographic, camera))
@@ -937,6 +985,7 @@ static void PreFireOnPreCull(void* camera, void*, void*, void*) {
             else
                 p[8] += 2.0f * jx / static_cast<float>(w), p[9] += 2.0f * jy / static_cast<float>(h);  // m02, m12
             CallManaged<void>(g_bt.setProjection, camera, p);
+            if (g_bt.getView) ToMat(p, g_bt.camProjJittered, true);
             if (g_opt.jitterTransparents) JitterTransparents(camera);
             g_bt.camera = camera, g_bt.jitterX = jx, g_bt.jitterY = jy, g_bt.w = w, g_bt.h = h;
         }
@@ -955,6 +1004,15 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*) {
     void* output = Pp1Input(g_bt.out, ow, oh, unused);
     void* mv = Pp1Input(GlobalTexture(g_pp.mvId), mw, mh, unused);
     void* depth = Pp1Input(GlobalTexture(g_pp.depthId), dw, dh, unused, true);
+    // A game whose cameras never get Unity's motion vectors (Outer Wilds, Unity 2019.4: the global stays on a destroyed
+    // texture) gets camera motion rebuilt from depth (mvfix.cpp, as URP's CameraMotionVectors): objects moving on
+    // their own get none. D3D11 / D3D12.
+    bool rebuild = !mv && depth && g_bt.getView && (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12);
+    if (rebuild && !Alive(g_bt.mvDummy)) {
+        FreeTexture(g_bt.mvDummy, g_bt.mvDummyHandle);
+        g_bt.mvDummy = NewTexture(16, 16, kRgHalf, false, g_bt.mvDummyHandle);
+    }
+    if (rebuild && g_bt.mvDummy) mv = TextureRef(g_bt.mvDummy), mw = w, mh = h;
     bool ok = color && output && mv && depth && mw >= w && mh >= h && dw >= w && dh >= h;
     static bool logged;  // main thread
     if (!logged && (logged = true))
@@ -962,7 +1020,14 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*) {
             depth ? "found" : "MISSING", dw, dh);
     if (!ok) {
         // The first frame after requesting them has none yet; a camera that never gets them stops being jittered.
-        if (++g_bt.misses == 60) g_bt.off = true, Log("built-in TAA off: no motion vectors / depth for 60 frames");
+        if (camera != g_bt.missCamera) g_bt.missCamera = camera, g_bt.misses = 0;
+        if (++g_bt.misses == 60) {
+            char name[64];
+            Ascii(g_bt.name.found() ? CallManaged<void*>(g_bt.name, camera) : nullptr, name, sizeof name);
+            g_bt.offCamera = camera;
+            Log("built-in TAA off for camera '%s': no motion vectors / depth for 60 frames (depthTextureMode %d)", name,
+                CallManaged<int>(g_bt.getDepthMode, camera));
+        }
         return;
     }
     g_bt.misses = 0;
@@ -977,6 +1042,21 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*) {
     // As PPv1: the image is shifted by -offset (pixels), NGX gets -offset.
     f.exec = {0, 0.0f, -static_cast<float>(w), -static_cast<float>(h), -g_bt.jitterX, -g_bt.jitterY, 1.0f, 0, 0, w, h,
               0, 0, 0};
+    if (g_bt.prevCamera != camera || g_bt.prevBody != g_bt.body)  // a new camera or ground body: no motion this frame
+        memcpy(g_bt.prevProj, g_bt.camProj, sizeof(Mat4)), memcpy(g_bt.prevView, g_bt.camView, sizeof(Mat4));
+    // Depth was rendered jittered: positions come back through the jittered projection, and last frame's projection
+    // gets this frame's jitter too, so it cancels out of the motion (else a still camera got the jitter as motion).
+    Mat4 prevShifted;
+    memcpy(prevShifted, g_bt.prevProj, sizeof(Mat4));
+    for (int r = 0; r < 2; r++)
+        for (int c = 0; c < 4; c++) prevShifted[r][c] += g_bt.camProjJittered[r][c] - g_bt.camProj[r][c];
+    if (rebuild && FillRebuild(f.rebuild, g_bt.camProjJittered, g_bt.camView, prevShifted, g_bt.prevView, 2.0f)) {
+        static bool told, toldBody;  // main thread
+        if (!told && (told = true)) Log("built-in TAA: no motion vectors from Unity, camera motion rebuilt from depth");
+        if (g_bt.body && !toldBody && (toldBody = true)) Log("built-in TAA: rebuilt motion relative to the player's ground body (GroundBodyMotion)");
+    }
+    memcpy(g_bt.prevProj, g_bt.camProj, sizeof(Mat4)), memcpy(g_bt.prevView, g_bt.camView, sizeof(Mat4)), g_bt.prevCamera = camera;
+    g_bt.prevBody = g_bt.body;
     void* cmd = g_bt.cmd;
     // The camera's target as it is now: an intermediate texture (image effects) or the backbuffer.
     void* active = CallManaged<void*>(g_bt.active);
@@ -989,6 +1069,7 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*) {
     // gameplay camera into a texture).
     if (active) Blit(cmd, target, in);
     else Blit(cmd, target, RtiOf(0, g_bt.out)), BlitTextureFlipped(cmd, g_bt.out, in);
+    if (f.rebuild.on) IssueRebuildEvent(cmd, &f);  // f's depth / motion vectors become ours, rebuilt
     IssueNgxEvent(cmd, &f);
     target = RtiOf(kCameraTarget, active);
     BlitTexture(cmd, g_bt.out, target);
@@ -1035,6 +1116,15 @@ void InstallBuiltinTaa() {
     g_bt.allowHdr = cam("get_allowHDR", 0), g_bt.allowMsaa = cam("get_allowMSAA", 0);
     g_bt.orthographic = cam("get_orthographic", 0);
     g_bt.getProjection = cam("get_projectionMatrix", 0).method;
+    g_bt.getView = cam("get_worldToCameraMatrix", 0).method;
+    g_bt.getPlayerController = FindManaged("", "Locator", "GetPlayerController", 0, nullptr);  // Outer Wilds only
+    g_bt.getGroundBody = FindManaged("", "PlayerCharacterController", "GetGroundBody", 0, nullptr);
+    g_bt.getLastGroundBody = FindManaged("", "PlayerCharacterController", "GetLastGroundBody", 0, nullptr);
+    if (!g_bt.getGroundBody.found()) g_bt.getLastGroundBody = {};
+    g_bt.getTransform = FindManaged("UnityEngine", "Component", "get_transform", 0, "UnityEngine.Component::get_transform");
+    void* transformClass = FindClass("UnityEngine", "Transform");
+    g_bt.getLocalToWorld = transformClass ? il2cpp.methodFromName(transformClass, "get_localToWorldMatrix", 0) : nullptr;
+    if (!g_bt.getPlayerController.found() || !g_bt.getTransform.found() || !g_bt.getLocalToWorld) g_bt.getLastGroundBody = {};
     g_bt.depth = cam("get_depth", 0), g_bt.clearFlags = cam("get_clearFlags", 0), g_bt.cullingMask = cam("get_cullingMask", 0);
     g_bt.frameCount = FindManaged("UnityEngine", "Time", "get_frameCount", 0, "UnityEngine.Time::get_frameCount");
     if (void* object = FindClass("UnityEngine", "Object")) {
@@ -1089,6 +1179,7 @@ void InstallBuiltinTaa() {
 }
 
 bool BuiltinTaaHooked() { return g_bt.hooked; }
+bool GroundBodyAvailable() { return g_bt.getLastGroundBody.found(); }
 
 // --- Kerbal Space Program's Scatterer mod: its own TAA and SMAA off while built-in Force TAA runs ---
 // Scatterer ships a TAA of its own (PPv2's, jittering the same camera) and SMAA. Under ours the image jitters (the
