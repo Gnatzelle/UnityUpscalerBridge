@@ -166,6 +166,15 @@ extern GetProcAddressFn g_origGetProcAddress;  // set once our GetProcAddress ho
 extern IUnityGraphicsD3D12v2* g_d3d12;          // set before any hook on D3D12, null on D3D11
 DWORD FirstThread();                            // the process's primary thread: Unity's main thread
 
+// Camera motion rebuilt from depth (mvfix.cpp / mvrebuild.hlsl), in the shader's constant layout.
+struct MvRebuild {
+    float p0[4], p1[4];  // current GPU projection: P00 P02 P11 P12, P22 P23 P32 threshold
+    float m[12];         // current view -> previous view, rows 0-2
+    float q[12];         // previous GPU projection, rows 0, 1, 3
+    bool on;             // rebuild where depth < threshold (else a plain copy)
+    bool keepObjects;    // keep URP's value where it differs from camera motion by a plausible object motion
+};
+
 struct Frame {
     void *color, *depth, *mv, *exposure, *output;  // ID3D11Resource* or ID3D12Resource*
     DLSSInit init;
@@ -176,6 +185,7 @@ struct Frame {
     float nearPlane, farPlane, fovY;  // the Unity camera's, for OptiScaler's FSR depth handling; 0 = unknown (TND)
     bool boundOutput;  // D3D11: output is the render target bound when the event runs (a render graph raster pass's)
     void* mask;        // optional: HDRP's DLSS bias colour mask (OptiScaler's reactive mask for FSR / XeSS)
+    MvRebuild rebuild;  // URP 17: set at record time, used by the rebuild event (mvfix.cpp)
 };
 
 // One NGX feature per camera: games render several HDRP cameras per frame (Sons of the Forest: the DLSS camera plus
@@ -204,6 +214,8 @@ struct Options {
     std::atomic<float> urpRenderScale{1.0f};      // URP TAA games: below 1, render smaller and NGX upscales (TAAU)
     std::atomic<bool> urpStackTaa{true};   // URP 17: TAA on base cameras with overlay cameras stacked (URP refuses it)
     std::atomic<bool> urpOverlayUi{false};  // URP TAA upscaling: stacked UI cameras' canvases drawn at output size
+    std::atomic<bool> cameraMotionVectors{false};  // URP 17: every pixel's motion rebuilt from depth and the camera
+    std::atomic<bool> instanceMotionVectors{false};  // instanced draws get previous matrices, URP draws their motion
     std::atomic<bool> log{true};        // UnityUpscalerBridge.log and its copy in OptiScaler's log
     std::atomic<bool> reflex{false};    // Reflex markers + sleep from Unity's player loop (D3D11 / D3D12)
     std::atomic<bool> reactiveMask{false};  // opt-in: HDRP's DLSS bias colour mask handed on as the reactive mask
@@ -326,6 +338,15 @@ void Pause(const char* why, int result, unsigned ms);  // off for `ms`, unless a
 void SetCamera(Frame& f, void* camera);  // main thread: near/far/FOV from a UnityEngine.Camera
 void JitterTransparents(void* camera);   // main thread: Camera.useJitteredProjectionMatrixForTransparentRendering
 void IssueCopyEvent(void* cmd, void* dst, void* src);
+int RenderThreadApi(void* native);  // render thread: 11, 12, 1 (Vulkan), -1 unusable
+int D3D12OpenList(ID3D12GraphicsCommandList** list);  // render thread: slot, or -1
+void D3D12SubmitList(int slot, UnityD3D12ResourceState* states, int count);
+// instancemv.cpp
+void InstallInstanceMotion();
+bool InstanceMotionAvailable();
+// mvfix.cpp
+void IssueRebuildEvent(void* cmd, Frame* f);  // f's depth / motion vectors into textures of ours, camera motion rebuilt
+bool IsRebuiltInput(const void* native);
 bool D3D12CopyToOwn(ID3D12Resource* own, ID3D12Resource* src);  // render thread; own stays in COPY_SOURCE
 UINT64 D3D12Submitted();  // our last ExecuteCommandList's frame fence value
 UINT64 D3D12NextFence();  // the value the frame being recorded signals
@@ -407,6 +428,7 @@ bool ForceTaaAvailable();
 void InstallUrpHooks();
 bool UrpStpHooked();
 bool UrpTaaHooked();
+bool Urp17TaaHooked();  // URP 17's render-graph TAA (the motion vector options)
 bool UrpForceTaaAvailable();
 bool UrpUpscaleAvailable();
 bool UrpStackTaaAvailable();

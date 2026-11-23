@@ -354,8 +354,8 @@ static void SubmitD3D12(int slot, const Frame& f, bool copiedIntoOutput) {
     constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     UnityD3D12ResourceState states[6];
     int n = 0;
-    for (void* input : {f.color, f.depth, f.mv, f.exposure, f.mask})
-        if (input) states[n++] = {static_cast<ID3D12Resource*>(input), kRead, kRead};
+    for (void* input : {f.color, f.depth, f.mv, f.exposure, f.mask})  // ours (mvfix.cpp) are in kRead already
+        if (input && !IsRebuiltInput(input)) states[n++] = {static_cast<ID3D12Resource*>(input), kRead, kRead};
     constexpr auto kOut = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     const auto out = copiedIntoOutput ? D3D12_RESOURCE_STATE_COPY_DEST : kOut;
     states[n++] = {static_cast<ID3D12Resource*>(f.output), out, out};
@@ -983,26 +983,48 @@ static struct CopyJob {
 } g_copies[16];
 static unsigned g_copyIndex;  // main thread
 
+// Render thread: the API behind a native texture, 11, 12, 1 for Vulkan (a VkImage* cannot be probed with
+// QueryInterface), -1 when unusable; D3D12's interfaces are set up on the way. An event can come before the frame's
+// first NGX event, so the API is found from the texture itself (Unity's renderer query is -1 under Wine, and rescans
+// modules there).
+int RenderThreadApi(void* native) {
+    static int api;  // render thread: 0 unknown
+    if (!api && !g_unityInterfaces) g_unityInterfaces = InterfacesFromLoadedPlugin();
+    if (!api && UnityRenderer() == kRendererVulkan) api = DetectApi(native) ? 1 : -1;
+    if (!api) {
+        ID3D12Resource* probe = nullptr;
+        api = SUCCEEDED(static_cast<IUnknown*>(native)->QueryInterface(IID_PPV_ARGS(&probe))) ? 12 : 11;
+        if (probe) probe->Release();
+    }
+    return api == 12 && !g_d3d12 && !DetectApi(native) ? -1 : api;
+}
+
+// Render thread, D3D12: one of our command lists, open; submitted through Unity with the states its resources need.
+int D3D12OpenList(ID3D12GraphicsCommandList** list) {
+    if (!g_d3d12) return -1;
+    ReleaseRetired(false);
+    int slot = AcquireList();
+    if (slot < 0) return -1;
+    g_d12.alloc[slot]->Reset();
+    g_d12.list[slot]->Reset(g_d12.alloc[slot], nullptr);
+    *list = g_d12.list[slot];
+    return slot;
+}
+void D3D12SubmitList(int slot, UnityD3D12ResourceState* states, int count) {
+    g_d12.list[slot]->Close();
+    g_d12.done[slot] = g_d12.lastSubmit = g_d3d12->executeCommandList(g_d12.list[slot], count, states);
+}
+
 static void __stdcall OnCopyEvent(int, void* data) {
     auto* job = static_cast<CopyJob*>(data);
     void* dstNative = ResolveTexture(job->dst);
     void* srcNative = ResolveTexture(job->src);
     if (g_disabled || !dstNative || !srcNative) return;
-    // D3D12: recorded in our own list, Unity putting the two textures into copy states first. The copy can come
-    // before the frame's first NGX event, so the API is found here from the texture itself (Unity's renderer query
-    // is -1 under Wine, and rescans modules there).
-    static int api;  // render thread: 0 unknown, 11, 12, 1 Vulkan (a VkImage* cannot be probed with QueryInterface)
-    if (!api && !g_unityInterfaces) g_unityInterfaces = InterfacesFromLoadedPlugin();
-    if (!api && UnityRenderer() == kRendererVulkan) api = DetectApi(dstNative) ? 1 : -1;
+    // D3D12: recorded in our own list, Unity putting the two textures into copy states first.
+    int api = RenderThreadApi(dstNative);
     if (api == 1) return VulkanCopy(dstNative, srcNative);
     if (api < 0) return;
-    if (!api) {
-        ID3D12Resource* probe = nullptr;
-        api = SUCCEEDED(static_cast<IUnknown*>(dstNative)->QueryInterface(IID_PPV_ARGS(&probe))) ? 12 : 11;
-        if (probe) probe->Release();
-    }
     if (api == 12) {
-        if (!g_d3d12 && !DetectApi(dstNative)) return;
         auto dst = static_cast<ID3D12Resource*>(dstNative), src = static_cast<ID3D12Resource*>(srcNative);
         // D3D11 ignores a copy between mismatched textures; on D3D12 it is invalid, so check first.
         D3D12_RESOURCE_DESC dd = dst->GetDesc(), sd = src->GetDesc();

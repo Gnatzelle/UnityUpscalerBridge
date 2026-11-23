@@ -56,12 +56,24 @@ void Pause(const char* why, int result, unsigned ms) {
 // earlier il2cpp calls from another thread race the init (il2cpp_domain_get crashed right after corlib was set).
 using RuntimeInvokeFn = void* (*)(const MethodInfo*, void*, void**, void**);
 static RuntimeInvokeFn g_origRuntimeInvoke;
+// How runtime_invoke is watched: Unity's GetProcAddress lookup of it answered with ours (when our hook is in before
+// Unity looks it up), else an inline hook on its code. The lookup needs no trampoline: MinHook needs free memory
+// within 1 GB of the code it hooks, and some launches have none near Mono's module (shapez 2: MH_ERROR_MEMORY_ALLOC
+// at startup).
+enum : int { kInvokeUnknown, kInvokeLookup, kInvokeInline };
+static std::atomic<int> g_invokeRoute{kInvokeUnknown};  // decided once; inline leaves later lookups alone
 static std::atomic<bool> g_runtimeReady{false};
 // It stays hooked: Unity calls it on the main thread every frame (MonoBehaviour messages), the one place a plugin
 // reaches the main thread without game-specific hooks (Reflex sets the player loop from there).
+// First MonoBehaviour Update invoke (GetTickCount64): the player loop runs, so Unity is rendering frames and a scriptable
+// render pipeline has been created, its assembly loaded (Mono loads assemblies as they are first used).
+static std::atomic<ULONGLONG> g_firstUpdate;
+
 static void* HookedRuntimeInvoke(const MethodInfo* method, void* obj, void** params, void** exc) {
     if (!g_runtimeReady.load(std::memory_order_relaxed)) g_runtimeReady = true;
     else ReflexOnMainThread(method), BuiltinTaaOnMainThread(method);
+    if (!g_firstUpdate.load(std::memory_order_relaxed))
+        if (const char* n = InvokedMethodName(method); n && !strcmp(n, "Update")) g_firstUpdate = GetTickCount64();
     return g_origRuntimeInvoke(method, obj, params, exc);
 }
 
@@ -100,7 +112,16 @@ static FARPROC WINAPI OriginalGetProcAddress(HMODULE module, LPCSTR name) {
 
 static FARPROC WINAPI HookedGetProcAddress(HMODULE module, LPCSTR name, void* caller) {
     FARPROC proc = g_origForCaller(module, name, caller);
-    if (IS_INTRESOURCE(name) || strcmp(name, "UnityPluginLoad") != 0) return proc;
+    if (IS_INTRESOURCE(name)) return proc;
+    if (proc && (!strcmp(name, "mono_runtime_invoke") || !strcmp(name, "il2cpp_runtime_invoke"))) {
+        int route = kInvokeUnknown;
+        if (g_invokeRoute.compare_exchange_strong(route, kInvokeLookup))
+            g_origRuntimeInvoke = reinterpret_cast<RuntimeInvokeFn>(proc);
+        else if (route == kInvokeInline)
+            return proc;
+        return reinterpret_cast<FARPROC>(&HookedRuntimeInvoke);
+    }
+    if (strcmp(name, "UnityPluginLoad") != 0) return proc;
     if (!proc)
         return g_unityInterfaces || GetCurrentThreadId() != g_unityMainThread ? nullptr
                                                                              : reinterpret_cast<FARPROC>(&AnswerPluginLoad);
@@ -145,13 +166,21 @@ static DWORD Install() {
 
     // Touch nothing until Unity starts invoking managed code (runtime init done), then register this thread
     // with the runtime/GC; an unattached caller aborts with "Collecting from unknown thread".
-    void* invoke = reinterpret_cast<void*>(GetProcAddress(runtime, g_mono ? "mono_runtime_invoke" : "il2cpp_runtime_invoke"));
-    if (s == MH_OK) s = invoke ? MH_CreateHook(invoke, reinterpret_cast<void*>(&HookedRuntimeInvoke),
-                                               reinterpret_cast<void**>(&g_origRuntimeInvoke))
-                               : MH_ERROR_FUNCTION_NOT_FOUND;
-    if (s == MH_OK) s = MH_EnableHook(invoke);
-    if (s != MH_OK)
-        return Log("cannot watch runtime_invoke (%s), not hooking", MH_StatusToString(s)), Stop("hooking failed (see log)");
+    // Unity looks it up right after loading the runtime; give that a moment before hooking the code itself.
+    for (int i = 0; i < 40 && g_invokeRoute == kInvokeUnknown; i++) Sleep(50);
+    int route = kInvokeUnknown;
+    if (!g_invokeRoute.compare_exchange_strong(route, kInvokeInline)) {
+        Log("runtime_invoke: Unity's lookup answered with ours (no inline hook)");
+    } else {
+        const char* export_ = g_mono ? "mono_runtime_invoke" : "il2cpp_runtime_invoke";
+        void* invoke = reinterpret_cast<void*>(g_origForCaller ? OriginalGetProcAddress(runtime, export_) : GetProcAddress(runtime, export_));
+        if (s == MH_OK) s = invoke ? MH_CreateHook(invoke, reinterpret_cast<void*>(&HookedRuntimeInvoke),
+                                                   reinterpret_cast<void**>(&g_origRuntimeInvoke))
+                                   : MH_ERROR_FUNCTION_NOT_FOUND;
+        if (s == MH_OK) s = MH_EnableHook(invoke);
+        if (s != MH_OK)
+            return Log("cannot watch runtime_invoke (%s), not hooking", MH_StatusToString(s)), Stop("hooking failed (see log)");
+    }
     for (int i = 0; i < 2400 && !g_runtimeReady; i++) Sleep(50);
     if (!g_runtimeReady)
         return Log("runtime never started invoking managed code, not hooking"), Stop("the game's scripts never started");
@@ -173,8 +202,13 @@ static DWORD Install() {
     }
     InstallReflex();
     for (int i = 0; i < 6000 && !(hdrpTried && (slot || tndOff)); i++, Sleep(100)) {
-        // Mono loads assemblies as they are first used: wait (up to ~30 s) for a render pipeline to show up.
-        if (!hdrpTried && (!g_mono || i >= 300 || FindClass("UnityEngine.Rendering.HighDefinition", "HDRenderPipeline") ||
+        // Mono loads assemblies as they are first used: wait for a render pipeline to show up. Without one, at least
+        // 30 s and until frames have run for 3 s (shapez 2 preloads shaders for over 30 s before its first frame, and
+        // URP loads only then), at most 3 minutes.
+        ULONGLONG update = g_firstUpdate;
+        bool rendering = update && GetTickCount64() - update > 3000;
+        if (!hdrpTried && (!g_mono || (i >= 300 && rendering) || i >= 1800 ||
+                           FindClass("UnityEngine.Rendering.HighDefinition", "HDRenderPipeline") ||
                            FindClass("UnityEngine.Rendering.Universal", "UniversalRenderPipeline"))) {
             InstallHdrpHooks(), InstallUrpHooks(), InstallPpv2Hooks(), InstallPpv1Hooks(), hdrpTried = true;
             InstallHudless();  // Mono: needs the pipeline assemblies loaded (URP UI pass, PPv1)

@@ -51,10 +51,12 @@ their own defaults.
 | `BridgeTaa` | true | Route TAA (HDRP, URP 14-17, PPv1, PPv2) |
 | `BridgeFsr2` | true | Route HDRP's FSR 2 pass |
 | `BridgeStp` | true | Route STP (HDRP, URP 17) |
-| `ForceTaa` | false | Turn TAA on in URP 14-17 / PPv2 games without it, or add TAA to the main camera of built-in games (not with MSAA) |
+| `ForceTaa` | false | Turn TAA on in URP 14-17 / PPv2 games without it (URP: MSAA off on the forced camera), or add TAA to the main camera of built-in games (not with MSAA) |
 | `UrpRenderScale` | 1.0 | URP TAA upscaling: render scale, 0.33 (1/3) - 1.0; 1.0 is off. Values like 0.67 snap to the exact ratio (1/1.5) |
 | `UrpStackTaa` | true | URP 17: TAA also on base cameras with stacked overlay cameras, and with dynamic resolution allowed at 100% (not with STP) |
-| `UrpOverlayUi` | false | URP TAA upscaling: stacked UI cameras' canvases switched to Screen Space - Overlay, drawn at output resolution |
+| `UrpOverlayUi` | false | URP TAA upscaling: stacked UI cameras' canvases switched to Screen Space - Overlay, drawn at output resolution (only canvases whose UI camera maps world units to pixels) |
+| `CameraMotionVectors` | false | URP 17, D3D11 / D3D12: every pixel's motion vectors rebuilt from depth and the camera's movement, for games whose own are wrong (object motion is kept with `InstanceMotionVectors`, else dropped) |
+| `InstanceMotionVectors` | false | URP 17: objects drawn with `Graphics.RenderMeshInstanced` and no previous transform get last frame's (matched instance by instance), so URP draws their own motion; materials need a MotionVectors pass |
 | `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
 | `ReactiveMask` | false | HDRP 14+: hand HDRP's mask of materials excluded from TAA to OptiScaler (DLSS bias mask, FSR / XeSS reactive mask) |
 | `Fsr1ToTaau` | false | HDRP: replace FSR 1 with a temporal upscale (experimental) |
@@ -71,7 +73,7 @@ any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps it
 ## Tested games
 
 HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising, NEBULOUS: Fleet Command (demo).
-URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams. Post Processing v1/v2: Valheim, Raft, R.E.P.O., The Long Dark. Built-in, no post-processing stack: ATLYSS, Kerbal Space Program.
+URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams, shapez 2. Post Processing v1/v2: Valheim, Raft, R.E.P.O., The Long Dark. Built-in, no post-processing stack: ATLYSS, Kerbal Space Program.
 Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Build
@@ -106,7 +108,8 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 - URP 17 TAA upscaling in a camera stack whose last camera's renderer has no post-processing (a UI camera): URP
   skipped its final pass there, so the low-res frame went out through the plain final blit, without AA. That renderer
   now borrows the base camera's post-processing for its final pass, while the bridge upscales. The stacked UI goes
-  through the upscaler too (moves with the camera); `UrpOverlayUi` helps only partly (Deep Rock Survivor).
+  through the upscaler too (moves with the camera); `UrpOverlayUi` helps only partly (Deep Rock Survivor). Also with
+  Unity 6.3's URP, whose renderer keeps it as `m_PostProcessPassRenderGraph` (shapez 2).
 - PPv2 TAA when the build stripped `CommandBuffer.SetRenderTarget(RenderTargetIdentifier)`: the path was off; it now
   calls `SetRenderTargetSingle_Internal` (what that overload runs) instead (Outward). The "PPv2 TAA API changed" log line
   names what is missing.
@@ -114,6 +117,37 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
   scene while Force TAA runs: its TAA jitters the same camera, so the image jittered and blurred under the upscaler and
   its motion vectors went stale in the sky. Its settings file is not changed (the values it was loaded with are back
   before Scatterer compares them with the file). The menu tab says which state applies.
+- URP Force TAA turns MSAA off on the cameras it forces (TAA cannot run with it); before, a camera with MSAA kept its
+  own mode, so games that default to MSAA needed it turned off by hand.
+- URP 17 stacked-camera TAA: the TAA history no longer resets every frame on a stack with two or more overlay cameras
+  (they advanced the base camera's history, and URP freed it).
+- Mono: with no render pipeline found after 30 s, the bridge waits until the game has run frames for 3 s (up to 3
+  minutes) before settling on the built-in pipeline; a slow first load (shapez 2's shader preload) loaded URP too late.
+- URP 17 stacked-camera TAA: its check that a TAA pass follows also counts about 60 frames, not only 3 s, so a long
+  stall on the first upscaled frame no longer turns it off for the session (shapez 2 on D3D12).
+- URP 17, D3D11 / D3D12: NGX gets the TAA pass's depth and motion vectors from textures of the bridge's own, copied
+  while they are current. An upscaling stack reaches NGX only in its last camera, after the render graph has handed
+  those pooled textures to the overlay cameras, which cleared the depth (shapez 2: all 0).
+- URP 17, D3D11 / D3D12: camera motion vectors rebuilt from depth (`mvrebuild.hlsl`, compiled by `build.bat` with
+  `fxc`). URP reconstructs a pixel's position through the inverse of the whole view-projection, which falls apart when
+  the far plane is millions of times the near one: a still camera got motion of thousands of pixels on distant
+  geometry. The rebuild takes the view position from depth, the camera's own motion between the two frames (in
+  double) and the previous projection. For the most distant pixels (depth below 1e-6) of cameras whose far plane is
+  1e5 times the near one, or for every pixel with `CameraMotionVectors`. Not on Vulkan.
+- `UrpOverlayUi` leaves a canvas alone when its UI camera does not map world units to pixels (an orthographic size of
+  half the screen height): shapez 2's HUD, built for a size-5 camera, disappeared as Screen Space - Overlay.
+- `runtime_invoke` is watched by answering Unity's own `GetProcAddress` lookup of it, so no trampoline is needed near
+  the scripting runtime; MinHook found no free memory within reach of Mono's module on some shapez 2 launches and the
+  bridge stood down. The inline hook stays for runtimes looked up before the bridge loads.
+- `InstanceMotionVectors` (off by default): object motion for instanced draws that carry no previous transform.
+  `Graphics.Internal_RenderMeshInstanced` gets {objectToWorld, prevObjectToWorld} pairs and Object motion mode, the
+  previous matrix from last frame's instance of the same mesh, material and submesh: the one nearest to where its last
+  motion puts it (within 1.5 units, also closest in rotation and scale, the same index on a tie), else where it is now
+  less its camera's movement (backdrops that travel with the camera), else the one at the same index (within 12).
+  Anything that stood still last frame may move at most 0.25 units (a new belt piece took its neighbour's position).
+  Only materials with a MotionVectors pass. With `CameraMotionVectors` the rebuild keeps URP's value where it differs
+  from the camera motion by 0.05-256 pixels (an object moving).
+- shapez 2: `ForceTaa`, `CameraMotionVectors` and `InstanceMotionVectors` on by default.
 
 **0.4.6**
 - URP 17 in Compatibility Mode (render graph off, Unity 6.0): TAA and TAA upscaling through URP's non-render-graph
