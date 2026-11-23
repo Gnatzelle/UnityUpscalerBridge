@@ -130,7 +130,9 @@ struct GameApi {
     const MethodInfo* execute;
     const MethodInfo* issueEvent;  // C# wrappers, null when IL2CPP stripped them;
     const MethodInfo* nativePtr;   // then the engine bindings below are called directly
-    void* issueIcall;              // CommandBuffer::IssuePluginEventAndDataInternal(this, callback, id, data)
+    void* issueIcall;              // CommandBuffer::IssuePluginEventAndDataInternal(this, callback, id, data), or ..._Injected(m_Ptr, ...)
+    bool issueInjected;
+    size_t cmdPtr;                 // CommandBuffer.m_Ptr
     void* nativePtrIcall;          // Texture::GetNativeTexturePtr(this), or ..._Injected(m_CachedPtr)
     bool nativePtrInjected;
     size_t cachedPtr;              // UnityEngine.Object.m_CachedPtr

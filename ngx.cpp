@@ -976,7 +976,8 @@ void IssueEvent(void* cmd, void (__stdcall* callback)(int, void*), int eventId, 
     if (g_game.issueEvent)
         reinterpret_cast<IssueEventFn>(Code(g_game.issueEvent))(cmd, fn, eventId, data, g_game.issueEvent);
     else
-        reinterpret_cast<void (*)(void*, void*, int, void*)>(g_game.issueIcall)(cmd, fn, eventId, data);
+        reinterpret_cast<void (*)(void*, void*, int, void*)>(g_game.issueIcall)(
+            g_game.issueInjected ? *reinterpret_cast<void**>(static_cast<uint8_t*>(cmd) + g_game.cmdPtr) : cmd, fn, eventId, data);
 }
 
 void IssueNgxEvent(void* cmd, Frame* frame) { IssueEvent(cmd, &OnRenderEvent, kNgxEvent, frame); }

@@ -339,8 +339,13 @@ bool ResolveCommon() {
     // IL2CPP strips C# wrappers no game code calls (LEGO Builder's Journey: GetNativeTexturePtr), but the engine
     // still registers the native bindings behind them.
     auto icall = [](const char* name) { return il2cpp.resolveIcall ? il2cpp.resolveIcall(name) : nullptr; };
-    if (!g_game.issueEvent)
-        g_game.issueIcall = icall("UnityEngine.Rendering.CommandBuffer::IssuePluginEventAndDataInternal");
+    if (!g_game.issueEvent && !(g_game.issueIcall = icall("UnityEngine.Rendering.CommandBuffer::IssuePluginEventAndDataInternal")) &&
+        (g_game.issueIcall = icall("UnityEngine.Rendering.CommandBuffer::IssuePluginEventAndDataInternal_Injected"))) {  // Unity 6 (Blue Prince)
+        bool ok = true;
+        g_game.cmdPtr = FieldOffset(commandBuffer, "m_Ptr", false, ok);
+        g_game.issueInjected = ok;
+        if (!ok) g_game.issueIcall = nullptr;
+    }
     if (!g_game.nativePtr && !(g_game.nativePtrIcall = icall("UnityEngine.Texture::GetNativeTexturePtr")) &&
         (g_game.nativePtrIcall = icall("UnityEngine.Texture::GetNativeTexturePtr_Injected"))) {  // Unity 6 binding
         bool ok = true;

@@ -84,6 +84,15 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
 
+**0.4.9**
+- Unity 6 IL2CPP with `CommandBuffer.IssuePluginEventAndData` stripped: the engine binding is
+  `IssuePluginEventAndDataInternal_Injected`, called with the command buffer's `m_Ptr` (Blue Prince).
+- Hudless, built-in pipeline: each camera gets its own capture buffer, and only the chosen camera's capture runs. A
+  camera that lost the role (a menu camera drawn after the HUD) no longer overwrote the chosen one's copy.
+- Hudless, built-in pipeline: when other screen cameras draw after the scene camera, the copy is taken from the bound
+  target (the cameras' shared intermediate; the screen still holds the previous frame), MSAA resolved. In gamma space a
+  float target is converted to the screen's 8-bit format (`hudless.hlsl`, D3D11). The log lists the screen cameras.
+
 **0.4.8**
 - Built-in Force TAA in a game whose cameras never get Unity's motion vectors (Outer Wilds, Unity 2019.4: the global
   stays on a destroyed texture even with `depthTextureMode` asking for them): camera motion is rebuilt from depth, as

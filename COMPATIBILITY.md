@@ -33,6 +33,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | Outward: Definitive Edition | 2020.3 | Built-in + PPv2 | IL2CPP | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11 | `SetRenderTarget(RenderTargetIdentifier)` stripped: the bridge goes through `SetRenderTargetSingle_Internal` (0.4.7). The game's render scale only stretches the TAA'd image (no upscaling). `Hudless` at full render scale only: below it the main camera draws into a texture that no screen camera shows |
 | Outer Wilds | 2019.4 | Built-in + PPv1 (old) | Mono | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11 | Unity renders no motion vectors here: camera motion rebuilt from depth, relative to the planet the player stands on (`GroundBodyMotion`; both on by default for it, 0.4.8). NPCs, foliage and particles get no motion. PPv1's own TAA is too old to take over. Reflex works |
 | Bendy and the Dark Revival | 2022.3 | Built-in + PPv2 | IL2CPP | TAA (as DLAA) | D3D11 | D3D11 | `SetRenderTarget(RenderTargetIdentifier)` stripped, as in Outward (0.4.7). Hudless and Reflex work. Tested with `ForceTaa` on |
+| Blue Prince | 6000.0 | Built-in + PPv2 | IL2CPP | TAA | D3D11 | | Unity 6's `CommandBuffer.IssuePluginEventAndDataInternal_Injected` (C# wrapper stripped). No `Hudless`: the last camera (`Brightness cam`) runs Beautify's grading over the whole screen after the HUD is drawn, so no graded frame without UI exists; the copy after the scene camera is UI-free but ungraded (washed out) |
 
 ## Doesn't work
 
