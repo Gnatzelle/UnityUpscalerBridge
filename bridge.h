@@ -400,6 +400,7 @@ bool Ppv1Hooked();
 bool Ppv1Forceable();  // Force TAA can turn v1's own TAA on
 void InstallBuiltinTaa();  // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)
 bool BuiltinTaaHooked();
+const char* ScattererNote();  // KSP's Scatterer mod: its TAA / SMAA state for the menu, null without it
 void BuiltinTaaOnMainThread(const MethodInfo* invoked);  // from runtime_invoke: Force TAA's MSAA change
 bool ForceTaaAvailable();
 // urp.cpp

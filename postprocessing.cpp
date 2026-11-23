@@ -201,6 +201,7 @@ bool TextureSize(void* native, uint32_t& w, uint32_t& h, bool& hdr) {
 static struct {
     void *rtClass, *cbClass;
     const MethodInfo *rtCtor, *rtRandomWrite, *rtCreate, *destroy, *blitIds, *blitTexture, *blitTextureScaled, *copyIds, *rtiFromType, *rtiFromTexture;
+    const MethodInfo* setHideFlags;  // Object.hideFlags: optional, keeps our textures through UnloadUnusedAssets
     int32_t rtiSize;
     bool ok;
 } g_rt;
@@ -235,6 +236,7 @@ static bool ResolveRtApi() {
     g_rt.rtRandomWrite = MethodWithParams(g_rt.rtClass, "set_enableRandomWrite", {FindClass("System", "Boolean")});
     g_rt.rtCreate = MethodWithParams(g_rt.rtClass, "Create", {});
     g_rt.destroy = MethodWithParams(FindClass("UnityEngine", "Object"), "Destroy", {FindClass("UnityEngine", "Object")});
+    g_rt.setHideFlags = MethodWithParams(FindClass("UnityEngine", "Object"), "set_hideFlags", {FindClass("UnityEngine", "HideFlags")});
     g_rt.blitIds = MethodWithParams(g_rt.cbClass, "Blit", {rti, rti});
     g_rt.blitTexture = MethodWithParams(g_rt.cbClass, "Blit", {texture, rti});
     void* vector2 = FindClass("UnityEngine", "Vector2");
@@ -288,21 +290,32 @@ static void BlitTextureFlipped(void* cmd, void* texture, Rti to) {
         cmd, texture, &to, vec2(1.0f, -1.0f), vec2(0.0f, 1.0f), g_rt.blitTextureScaled);
 }
 
+// Whether a UnityEngine.Object's engine object still exists (C#'s `obj != null`). A destroyed one keeps its managed
+// wrapper, and its engine bindings throw NullReferenceException, which crashes through a frame of ours.
+static bool Alive(void* object) {
+    static size_t cachedPtr = OptionalOffset(FindClass("UnityEngine", "Object"), "m_CachedPtr", false);  // metadata only
+    return object && (cachedPtr == kNoField || *reinterpret_cast<void**>(static_cast<uint8_t*>(object) + cachedPtr));
+}
+
 // A RenderTexture of ours (no depth buffer), kept alive by a GC handle. ARGBHalf has no sRGB variant, so an output in
-// it can take random writes.
+// it can take random writes. A GC handle is no root for Resources.UnloadUnusedAssets, which destroys a texture only
+// our handle holds (KSP runs it on every scene change): DontUnloadUnusedAsset keeps it.
 static void* NewTexture(uint32_t w, uint32_t h, int format, bool randomWrite, uintptr_t& handle) {
     void* rt = il2cpp.objectNew(g_rt.rtClass);
     if (!rt) return nullptr;
     constexpr int kLinear = 1;  // RenderTextureReadWrite: no sRGB view, so 8-bit data stays as stored (and takes UAVs)
+    constexpr int kDontUnloadUnusedAsset = 32;  // HideFlags
     reinterpret_cast<void (*)(void*, int, int, int, int, int, const MethodInfo*)>(Code(g_rt.rtCtor))(
         rt, static_cast<int>(w), static_cast<int>(h), 0, format, kLinear, g_rt.rtCtor);
+    if (g_rt.setHideFlags)
+        reinterpret_cast<void (*)(void*, int, const MethodInfo*)>(Code(g_rt.setHideFlags))(rt, kDontUnloadUnusedAsset, g_rt.setHideFlags);
     if (randomWrite) reinterpret_cast<void (*)(void*, bool, const MethodInfo*)>(Code(g_rt.rtRandomWrite))(rt, true, g_rt.rtRandomWrite);
     if (!reinterpret_cast<bool (*)(void*, const MethodInfo*)>(Code(g_rt.rtCreate))(rt, g_rt.rtCreate)) return nullptr;
     handle = il2cpp.gchandleNew(rt, false);
     return rt;
 }
 static void FreeTexture(void*& rt, uintptr_t& handle) {
-    if (rt) reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_rt.destroy))(rt, g_rt.destroy);
+    if (Alive(rt)) reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_rt.destroy))(rt, g_rt.destroy);
     if (handle && il2cpp.gchandleFree) il2cpp.gchandleFree(handle);
     rt = nullptr, handle = 0;
 }
@@ -643,6 +656,7 @@ static void* Pp1Input(void* texture, uint32_t& w, uint32_t& h, bool& hdr, bool d
         void* native = NativeTexture(texture);
         return native && TextureSize(native, w, h, hdr) ? native : nullptr;
     }
+    if (!Alive(texture)) return nullptr;  // a global still naming a texture since destroyed, or ours unloaded
     auto get = [&](const MethodInfo* m) { return reinterpret_cast<int (*)(void*, const MethodInfo*)>(Code(m))(texture, m); };
     int format = get(g_pp1.format);
     w = static_cast<uint32_t>(get(g_pp1.width)), h = static_cast<uint32_t>(get(g_pp1.height));
@@ -805,7 +819,7 @@ static void GetProjection(void* camera, float m[16]) {
 }
 
 static bool EnsureTextures(uint32_t w, uint32_t h) {
-    if (g_bt.in && g_bt.out && g_bt.texW == w && g_bt.texH == h) return true;
+    if (Alive(g_bt.in) && Alive(g_bt.out) && g_bt.texW == w && g_bt.texH == h) return true;
     FreeTexture(g_bt.in, g_bt.inHandle), FreeTexture(g_bt.out, g_bt.outHandle);
     g_bt.in = NewTexture(w, h, kArgbHalf, false, g_bt.inHandle);
     g_bt.out = NewTexture(w, h, kArgbHalf, true, g_bt.outHandle);
@@ -864,7 +878,7 @@ static void LogCamera(void* camera) {
 static bool IsViewCamera(void* camera) {
     int frame = CallManaged<int>(g_bt.frameCount);
     if (frame != g_bt.viewFrame) {
-        if (g_bt.best != g_bt.view && g_bt.best) {
+        if (g_bt.best != g_bt.view && Alive(g_bt.best)) {  // last frame's: gone after a scene change
             static unsigned logged;
             char name[64];
             Ascii(g_bt.name.found() ? CallManaged<void*>(g_bt.name, g_bt.best) : nullptr, name, sizeof name);
@@ -909,7 +923,9 @@ static void PreFireOnPreCull(void* camera, void*, void*, void*) {
         uint32_t h = static_cast<uint32_t>(CallManaged<int>(g_bt.height, camera));
         if (w && h) {
             // A frame whose PostRender never came left our jittered matrix in place: jittering it again would drift.
-            if (g_bt.camera) CallManaged<void>(g_bt.reset, g_bt.camera), g_bt.camera = nullptr;
+            // The camera may be gone since (a scene change).
+            if (Alive(g_bt.camera)) CallManaged<void>(g_bt.reset, g_bt.camera);
+            g_bt.camera = nullptr;
             CallManaged<void>(g_bt.setDepthMode, camera, CallManaged<int>(g_bt.getDepthMode, camera) | 1 | 4);  // Depth | MotionVectors
             float p[16];
             GetProjection(camera, p);
@@ -1003,6 +1019,8 @@ void BuiltinTaaOnMainThread(const MethodInfo* invoked) {
     g_bt.msaaOffWanted = false;
 }
 
+static void InstallScatterer();
+
 void InstallBuiltinTaa() {
     if (!BuiltinOnly()) return;  // HDRP / URP / PPv2 have their own TAA paths
     void* camera = FindClass("UnityEngine", "Camera");
@@ -1067,9 +1085,75 @@ void InstallBuiltinTaa() {
                   PreHook(postRender, &PreFireOnPostRender, &g_bt.origPostRender);
     Log("built-in TAA (%s): %s", g_found.ppv1 ? "alongside PPv1, while its TAA is off" : "no post-processing stack",
         g_bt.hooked ? "available (ForceTaa)" : "hooks failed");
+    if (g_bt.hooked) InstallScatterer();
 }
 
 bool BuiltinTaaHooked() { return g_bt.hooked; }
+
+// --- Kerbal Space Program's Scatterer mod: its own TAA and SMAA off while built-in Force TAA runs ---
+// Scatterer ships a TAA of its own (PPv2's, jittering the same camera) and SMAA. Under ours the image jitters (the
+// upscaler is told only our offset), blurs (two temporal resolves), and Scatterer's motion-vector shader keeps old
+// vectors in the sky. Scatterer.Init sets both up from its MainSettingsReadWrite in every scene: they are turned off
+// in memory just before it. On each scene change Scatterer writes its settings file when those values differ from the
+// file (saveMainSettingsIfChanged); just before that the file's values go back, so the file stays as the user left it.
+// Main thread.
+static struct {
+    size_t settings, taa, smaa;  // Scatterer.mainSettings; MainSettingsReadWrite's two bools
+    void *origInit, *origSave;   // PreHook trampolines
+    uint8_t* object;             // the settings object changed for this scene
+    bool taaWas, smaaWas;        // its values before
+    bool found, hooked, active;
+    bool handled;                // an Init ran while Force TAA ran (both off from then on)
+} g_scatterer;
+
+static void PreScattererInit(void* self, void*, void*, void*) {
+    if (!self || !BuiltinTaaOn()) return;
+    g_scatterer.handled = true;
+    uint8_t* s = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(self) + g_scatterer.settings);
+    if (!s || (!s[g_scatterer.taa] && !s[g_scatterer.smaa])) return;
+    if (s != g_scatterer.object || !g_scatterer.active)
+        g_scatterer.taaWas = s[g_scatterer.taa] != 0, g_scatterer.smaaWas = s[g_scatterer.smaa] != 0;
+    Log("Scatterer: its TAA (%s) and SMAA (%s) off for this scene, Force TAA runs (its settings file unchanged)",
+        s[g_scatterer.taa] ? "was on" : "off", s[g_scatterer.smaa] ? "was on" : "off");
+    s[g_scatterer.taa] = s[g_scatterer.smaa] = 0;
+    g_scatterer.object = s, g_scatterer.active = true;
+}
+
+// The values the file had, unless Scatterer's own menu turned one on meanwhile (the user's choice then stands).
+static void PreScattererSave(void* self, void*, void*, void*) {
+    uint8_t* s = static_cast<uint8_t*>(self);
+    if (!g_scatterer.active || s != g_scatterer.object) return;
+    if (!s[g_scatterer.taa]) s[g_scatterer.taa] = g_scatterer.taaWas;
+    if (!s[g_scatterer.smaa]) s[g_scatterer.smaa] = g_scatterer.smaaWas;
+    g_scatterer.active = false;
+}
+
+static void InstallScatterer() {
+    void* scatterer = FindClass("Scatterer", "Scatterer");
+    void* settings = FindClass("Scatterer", "MainSettingsReadWrite");
+    if (!scatterer || !settings) return;
+    g_scatterer.found = true;
+    bool ok = true;
+    g_scatterer.settings = FieldOffset(scatterer, "mainSettings", false, ok);
+    g_scatterer.taa = FieldOffset(settings, "useTemporalAntiAliasing", false, ok);
+    g_scatterer.smaa = FieldOffset(settings, "useSubpixelMorphologicalAntialiasing", false, ok);
+    const MethodInfo* init = il2cpp.methodFromName(scatterer, "Init", 0);
+    const MethodInfo* save = il2cpp.methodFromName(settings, "saveMainSettingsIfChanged", 0);
+    // Both or neither: without the save hook Scatterer would write its file.
+    g_scatterer.hooked = ok && init && save && PreHook(save, &PreScattererSave, &g_scatterer.origSave) &&
+                         PreHook(init, &PreScattererInit, &g_scatterer.origInit);
+    Log("Scatterer found: %s", g_scatterer.hooked ? "its TAA and SMAA go off while Force TAA runs"
+                                                  : "its settings API changed, turn its TAA and SMAA off in its menu");
+}
+
+// The menu's line on Scatterer; null without it.
+const char* ScattererNote() {
+    if (!g_scatterer.found) return nullptr;
+    if (!g_scatterer.hooked) return "Scatterer: turn its TAA and SMAA off in its menu (the bridge could not)";
+    if (!g_opt.forceTaa) return "Scatterer: its TAA and SMAA as set in its menu (Force TAA is off)";
+    return g_scatterer.handled ? "Scatterer: its TAA and SMAA are off while Force TAA runs (its settings file unchanged)"
+                               : "Scatterer: its TAA and SMAA go off from the next scene while Force TAA runs";
+}
 
 bool Ppv2Hooked() { return g_pp.orig != nullptr; }
 bool Ppv1Hooked() { return g_pp1.orig != nullptr; }

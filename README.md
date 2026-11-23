@@ -71,7 +71,7 @@ any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps it
 ## Tested games
 
 HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising, NEBULOUS: Fleet Command (demo).
-URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams. Post Processing v1/v2: Valheim, Raft, R.E.P.O., The Long Dark. Built-in, no post-processing stack: ATLYSS.
+URP: PEAK, Timberborn, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams. Post Processing v1/v2: Valheim, Raft, R.E.P.O., The Long Dark. Built-in, no post-processing stack: ATLYSS, Kerbal Space Program.
 Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Build
@@ -82,6 +82,10 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 ## Changelog
 
 **Unreleased**
+- Built-in Force TAA: a scene change could crash the game (Kerbal Space Program, main menu after Settings).
+  `Resources.UnloadUnusedAssets` destroyed the bridge's own textures, which only a GC handle held; reading one then
+  threw through the bridge. They are now kept (`HideFlags.DontUnloadUnusedAsset`), and textures, globals and cameras
+  destroyed since the last frame are checked before use.
 - Mono: a game froze at startup on some launches (ATLYSS). The bridge looks for free memory near each method Mono
   compiles, to keep for a hook's trampoline; when there was none (JIT code inside the GC heap), it searched again for
   every method compiled, on the game's main thread. A search that finds nothing is now remembered.
@@ -106,6 +110,10 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 - PPv2 TAA when the build stripped `CommandBuffer.SetRenderTarget(RenderTargetIdentifier)`: the path was off; it now
   calls `SetRenderTargetSingle_Internal` (what that overload runs) instead (Outward). The "PPv2 TAA API changed" log line
   names what is missing.
+- Kerbal Space Program: `ForceTaa` on by default. With the Scatterer mod, its own TAA and SMAA are turned off for each
+  scene while Force TAA runs: its TAA jitters the same camera, so the image jittered and blurred under the upscaler and
+  its motion vectors went stale in the sky. Its settings file is not changed (the values it was loaded with are back
+  before Scatterer compares them with the file). The menu tab says which state applies.
 
 **0.4.6**
 - URP 17 in Compatibility Mode (render graph off, Unity 6.0): TAA and TAA upscaling through URP's non-render-graph

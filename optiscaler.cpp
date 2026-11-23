@@ -30,6 +30,8 @@ static const struct GameDefaults {
     {L"ATLYSS.exe", nullptr, nullptr, true, false},
     // Raft: PPv1 with its TAA off
     {L"Raft.exe", nullptr, nullptr, true, false},
+    // Kerbal Space Program: built-in pipeline, MSAA only
+    {L"KSP_x64.exe", nullptr, nullptr, true, false},
 };
 static const GameDefaults* g_gameDefaults;
 
@@ -266,6 +268,7 @@ static void DrawStatusTab(void*) {
     if (g_disabled) sprintf_s(line, "Result 0x%08X", g_disabledResult), a.TextDisabled(line);
     sprintf_s(line, "Graphics API: %s", RendererName(CurrentRenderer()));
     a.Text(line);
+    if (const char* note = ScattererNote()) a.TextDisabled(note);
 
     a.Section("Passes");
     auto hooked = [&](const char* name, bool on) {
