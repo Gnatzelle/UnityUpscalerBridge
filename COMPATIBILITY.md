@@ -45,6 +45,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | DREDGE | 2021.3 | URP 12 | 32-bit game (OptiScaler and the bridge are 64-bit); URP 12 also has no TAA |
 | Planet Crafter | 6000.3 | URP 17 | MSAA only, no TAA or upscaling to take over |
 | Gunfire Reborn | 2018.4 | LWRP + PPv2 | LWRP has no TAA, jitter or motion vectors; PPv2 ships with it but its TAA never runs under LWRP. |
+| Ori and the Will of the Wisps | 2018.4 | Custom SRP (Moon Studios) | Its own pipeline draws the 2.5D scene as up to 8 layers ("slices"), each with its own render target, dynamic resolution, TAA, motion vectors, FXAA and blur, then blends them into the scene: an upscaler per layer would lose the alpha the blend needs. Camera command buffers (built-in `ForceTaa`) are ignored by an SRP. Unity 2018.4 has no `GetCurrentPlayerLoopInternal` and no `RenderPipelineManager.DoRenderLoop_Internal`, so no Reflex or Hudless either |
 
 ## Gaps
 
