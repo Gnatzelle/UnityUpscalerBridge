@@ -47,6 +47,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | Planet Crafter | 6000.3 | URP 17 | MSAA only, no TAA or upscaling to take over |
 | Gunfire Reborn | 2018.4 | LWRP + PPv2 | LWRP has no TAA, jitter or motion vectors; PPv2 ships with it but its TAA never runs under LWRP. |
 | Ori and the Will of the Wisps | 2018.4 | Custom SRP (Moon Studios) | Its own pipeline draws the 2.5D scene as up to 8 layers ("slices"), each with its own render target, dynamic resolution, TAA, motion vectors, FXAA and blur, then blends them into the scene: an upscaler per layer would lose the alpha the blend needs. Camera command buffers (built-in `ForceTaa`) are ignored by an SRP. Unity 2018.4 has no `GetCurrentPlayerLoopInternal` and no `RenderPipelineManager.DoRenderLoop_Internal`, so no Reflex or Hudless either |
+| Solo Leveling: ARISE OVERDRIVE | 2021.3 | URP 12 (Netmarble's, URP 14 TAA backported) | The game runs MSAA, never TAA. Forced, its own `TemporalAA.ExecutePass` (called from its `NeoPostProcessPass`) throws a NullReferenceException every frame: black screen. Force TAA stays off there (no `Hidden/Universal Render Pipeline/CameraMotionVectors`; URP 12 names it `Hidden/kMotion/...`). Its `ExecutePass` takes RenderTargetIdentifiers, not RTHandles, so the URP 14-16 path could not read its textures even with TAA running. `boot.config` has `nolog=` (remove it for a Unity log) |
 
 ## Gaps
 
