@@ -24,6 +24,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | Dinkum | 6000.0 | URP 17 (Compatibility Mode) | Mono | TAA, TAA upscaling (`ForceTaa`, `UrpRenderScale`) | D3D11 | D3D11 | Tested with `ForceTaa`; Reflex and Hudless run. The intro's zeppelin flight (cutscene cameras at render scale 1.25, DLAA) shows hard, tile-aligned dark blocks around the zeppelin's moving shadow with OptiScaler's FSR 3.1, not with URP's own TAA (Bridge TAA unticked). Likely FSR holding the moving shadow in its history on the still ground; XeSS not tried yet. Fine after the intro |
 | Neptunia Riders VS Dogoos | ? | URP 14-16 | IL2CPP | TAA (as DLAA, via `ForceTaa`) | D3D11 | | The game offers SMAA and MSAA only. Force TAA turns MSAA off before URP computes the jitter (0.4.8): dropped after it, TAA ran with no jitter. Reflex works |
 | Nunholy | ? | URP 14-16 | ? | TAA (as DLAA, via `ForceTaa`) | ? | | As Neptunia Riders VS Dogoos: Force TAA on a camera with MSAA ran with no jitter until 0.4.8 turned MSAA off before URP computes it |
+| Neon White | 2020.3 | URP 10 | Mono | TAA (as DLAA, the bridge's own via `ForceTaa`) | D3D11 | D3D11 | URP 10 has no TAA, jitter or motion vectors: the bridge jitters the main camera, URP renders its depth texture, camera motion is rebuilt from depth and NGX runs before URP's post-processing (0.4.8). Things moving on their own get camera motion only |
 | Touhou Dystopian (demo) | 2022.3 | URP 14 | Mono | TAA, TAA upscaling | D3D11, D3D12 | D3D11 | `ForceTaa` on by default for it |
 | Castlevania: Belmont's Curse | 2022.3 | URP 14 | IL2CPP | TAA, TAA upscaling | D3D11, D3D12 | | Needs `ForceTaa` (the game's own modes are off / SMAA) |
 | ATLYSS | 2022.3 | Built-in | Mono | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11 | `ForceTaa` on by default for it (no TAA option). No camera is tagged MainCamera: the bridge picks the screen camera drawing the most layers (main menu, character screen and gameplay). The game's MSAA is turned off while it runs |
@@ -46,8 +47,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | Game | Unity | Pipeline | Why |
 |---|---|---|---|
 | Viewfinder | 2022.3 | URP 14 (modified) | No TAA option and post-processing is off on every camera; `ForceTaa` cannot help: the build has no URP camera motion-vector shader |
-| Neon White | 2020.3 | URP 10 | URP before 14 has no TAA, jitter or motion vectors |
-| Golden Light | 2021.2 | URP 12 | URP before 14 has no TAA (FXAA / SMAA only) |
+| Golden Light | 2021.2 | URP 12 | URP before 14 has no TAA (FXAA / SMAA only). Not tried with 0.4.8's URP 10-13 Force TAA (as Neon White), which may change that |
 | DREDGE | 2021.3 | URP 12 | 32-bit game (OptiScaler and the bridge are 64-bit); URP 12 also has no TAA |
 | Planet Crafter | 6000.3 | URP 17 | MSAA only, no TAA or upscaling to take over |
 | Gunfire Reborn | 2018.4 | LWRP + PPv2 | LWRP has no TAA, jitter or motion vectors; PPv2 ships with it but its TAA never runs under LWRP. |
@@ -64,11 +64,26 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 ## Checking a game
 
 Before downloading a game for a test, the Unity version and pipeline are often on its PCGamingWiki or SteamDB page.
-Once installed, this prints the graphics APIs it was built with:
+Once installed, this tells what it is built with, without running it: Unity version, 32/64-bit, Mono / IL2CPP,
+render pipeline, post-processing stack, which TAA the bridge can take over, graphics APIs, known troublemakers
+(Beautify, `nolog=` in `boot.config`) and a verdict in the bridge's terms:
 
 ```
-python tools/graphics_apis.py "<game folder>"
+python tools/unity_probe.py "<game folder>"
 ```
+
+It reads names from the game's files only: whether a hook really fires (a stripped method, an inlined call) shows in
+the bridge's log. For a remote report, run the game once with the bridge, then:
+
+```
+python tools/unity_probe.py --report "<game folder>" [--find <name> ...]
+```
+
+That writes `<game>_bridge_report.txt` (a few hundred lines) to send: the above, which engine bindings `UnityPlayer.dll`
+has (renamed or stripped ones show), the bridge's and OptiScaler's last session with repeats dropped, the game's own
+`Player.log` header and errors (with stack traces), and the settings changed from `auto`. `--find` lists every shipped
+name containing a word (and, on Mono, which DLLs have it). User profile paths are replaced by `%USERPROFILE%`. Both
+scripts need only Python 3 and sit together (`unity_probe.py` imports `graphics_apis.py`).
 
 The bridge's log (`UnityUpscalerBridge.log` in the plugins folder) names the pipeline, runtime, graphics API and every
 pass it hooked or skipped.

@@ -794,7 +794,10 @@ static void InstallUrp14Taa(void* cameraData) {
     void* taa = FindClass(ns, "TemporalAA");
     const MethodInfo* execute = taa ? il2cpp.methodFromName(taa, "ExecutePass", 6) : nullptr;
     g_found.urp = execute ? 14 : 13;
-    if (!execute) return Log("URP before 14 (no TAA, jitter or motion vectors): nothing to bridge, URP paths off");
+    if (!execute) {  // the bridge's own TAA instead (postprocessing.cpp)
+        Log("URP before 14: no TAA, jitter or motion vectors of its own");
+        return InstallUrp10Taa(cameraData);
+    }
     bool ok = !IsStub(execute) && ResolveCameraData(cameraData, true);
     g_urp14.rt = FieldOffset(FindClass("UnityEngine.Rendering", "RTHandle"), "m_RT", false, ok);
     g_urp14.renderer = FieldOffset(cameraData, "renderer", true, ok);

@@ -22,7 +22,7 @@ static struct {
     void *captured, *prevCamera;  // the camera this frame's matrices are for (until its frame is filled), last frame's
 } g_ppMv;
 static void PpCaptureMatrices(void* camera);  // after ToMat below
-static void PpFillRebuild(Frame& f, void* camera, const char* label);
+static void PpFillRebuild(Frame& f, void* camera, const char* label, bool always = false);
 static void ResolvePpMatrices();
 
 constexpr int kCaptureEvent = 0x48463250;  // + 0: source bound by us, + 1: after PPv2's TAA draw
@@ -880,9 +880,10 @@ static void PpCaptureMatrices(void* camera) {
     g_ppMv.captured = camera;
 }
 
-// As built-in TAA's rebuild: every pixel gets camera motion only (objects moving on their own get none).
-static void PpFillRebuild(Frame& f, void* camera, const char* label) {
-    if (!camera || camera != g_ppMv.captured || !g_opt.cameraMotionVectors ||
+// As built-in TAA's rebuild: every pixel gets camera motion only (objects moving on their own get none). `always`: the
+// path has no motion vectors of its own (URP 10-13), so the option does not decide.
+static void PpFillRebuild(Frame& f, void* camera, const char* label, bool always) {
+    if (!camera || camera != g_ppMv.captured || !(g_opt.cameraMotionVectors || always) ||
         (Renderer() != kRendererD3D11 && Renderer() != kRendererD3D12)) {
         if (camera != g_ppMv.captured) g_ppMv.prevCamera = nullptr;  // no matrices this frame: the next starts over
         return;
@@ -898,7 +899,7 @@ static void PpFillRebuild(Frame& f, void* camera, const char* label) {
         static const char* told[2];  // main thread: once per label
         if (told[0] != label && told[1] != label) {
             (told[0] ? told[1] : told[0]) = label;
-            Log("%s TAA: camera motion rebuilt from depth (CameraMotionVectors)", label);
+            Log("%s TAA: camera motion rebuilt from depth%s", label, always ? "" : " (CameraMotionVectors)");
         }
     }
     memcpy(g_ppMv.prevProj, g_ppMv.proj, sizeof(Mat4)), memcpy(g_ppMv.prevView, g_ppMv.view, sizeof(Mat4));
@@ -1326,3 +1327,193 @@ bool Ppv1RebuildAvailable() { return g_pp1.orig && g_pp1.origSetProjection && g_
 bool Ppv2RebuildAvailable() { return g_pp.orig && g_ppMv.getProj; }
 bool Ppv1Forceable() { return g_pp1.origActive != nullptr; }
 bool ForceTaaAvailable() { return g_ppForce.orig != nullptr; }
+
+// --- URP 10-13 Force TAA (Neon White, URP 10): no TAA, jitter or motion vectors of URP's own ---
+// The bridge's own TAA as on the built-in pipeline. InitializeCameraData reads camera.projectionMatrix into the camera
+// data, so the main camera is jittered right before it and given back at EndCameraRendering (FOV changes by the game
+// keep working); after it, the camera data asks for a depth texture and the game's own AA (FXAA / SMAA) is off. Before
+// URP's post-processing (PostProcessPass.Execute), its source and the depth texture are blitted into textures of ours,
+// camera motion is rebuilt from depth (objects moving on their own get none), NGX runs, and its result is blitted back,
+// so bloom and grading follow as before. Cameras with post-processing only (the hook point); D3D11 / D3D12 (the rebuild).
+static struct {
+    void (*origInit)(void* camera, uint8_t* additional, bool resolve, uint8_t* cd, const MethodInfo* method);
+    void (*origExecute)(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method);
+    void* origEnd;  // PreHook trampoline
+    size_t cdPost, cdDepth, cdAa, cdHdr, cdProj, rdCamera, addPost, source, srcId, srcRtid, ppDesc, descW, descH;
+    const MethodInfo *execute, *rtiFromId;
+    Managed main, setProj, setNonJittered, reset, pixelW, pixelH;
+    int depthId;
+    bool hooked;
+    // main thread
+    void* camera;  // jittered by InitializeCameraData, given back at EndCameraRendering
+    float jx, jy;  // pixels at the camera's own size (jw x jh)
+    uint32_t jw, jh;
+    unsigned index;
+    bool hdr;
+    void *in, *out, *depth, *mvDummy, *cmd;
+    uintptr_t inHandle, outHandle, depthHandle, mvHandle, cmdHandle;
+    uint32_t texW, texH;
+} g_u10;
+
+static Rti RtiOfId(int nameId) {
+    Rti r{};
+    reinterpret_cast<void (*)(Rti*, int, const MethodInfo*)>(Code(g_u10.rtiFromId))(&r, nameId, g_u10.rtiFromId);
+    return r;
+}
+
+static void U10GiveBack() {  // the camera's own projection again
+    if (Alive(g_u10.camera)) CallManaged<void>(g_u10.reset, g_u10.camera);
+    g_u10.camera = nullptr;
+}
+
+static void PreU10End(void*, void* camera, void*, void*) {
+    if (camera && camera == g_u10.camera) U10GiveBack();
+}
+
+static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8_t* cd, const MethodInfo* method) {
+    if (g_u10.camera) U10GiveBack();  // an EndCameraRendering that never came
+    bool want = camera && additional && additional[g_u10.addPost] && g_opt.forceTaa && g_opt.taa && !g_disabled &&
+                (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12) && camera == CallManaged<void*>(g_u10.main);
+    float p[16] = {};
+    if (want) {
+        g_u10.jw = static_cast<uint32_t>(CallManaged<int>(g_u10.pixelW, camera));
+        g_u10.jh = static_cast<uint32_t>(CallManaged<int>(g_u10.pixelH, camera));
+        want = g_u10.jw && g_u10.jh;
+    }
+    if (want) {
+        GetMatrix(g_ppMv.getProj, camera, p);
+        CallManaged<void>(g_u10.setNonJittered, camera, p);
+        unsigned i = ++g_u10.index % 16 + 1;
+        g_u10.jx = Halton(i, 2) - 0.5f, g_u10.jy = Halton(i, 3) - 0.5f;
+        float jittered[16];
+        memcpy(jittered, p, sizeof p);
+        jittered[8] += 2.0f * g_u10.jx / static_cast<float>(g_u10.jw);  // m02, m12
+        jittered[9] += 2.0f * g_u10.jy / static_cast<float>(g_u10.jh);
+        CallManaged<void>(g_u10.setProj, camera, jittered);
+        PpCaptureMatrices(camera);  // jittered and not, and the view: the rebuild's
+        g_u10.camera = camera;
+    }
+    g_u10.origInit(camera, additional, resolve, cd, method);
+    if (!want || !cd) return;
+    if (!cd[g_u10.cdPost]) {  // no post-processing, so no PostProcessPass to run NGX in: not this camera
+        memcpy(cd + g_u10.cdProj, p, sizeof p);  // the camera data took the jittered one
+        return U10GiveBack();
+    }
+    cd[g_u10.cdDepth] = 1;                         // _CameraDepthTexture, for the rebuild
+    *reinterpret_cast<int*>(cd + g_u10.cdAa) = 0;  // AntialiasingMode.None: NGX instead
+    g_u10.hdr = cd[g_u10.cdHdr];
+}
+
+static bool U10Textures(uint32_t w, uint32_t h) {
+    if (Alive(g_u10.in) && Alive(g_u10.out) && Alive(g_u10.depth) && Alive(g_u10.mvDummy) && g_u10.texW == w && g_u10.texH == h)
+        return true;
+    FreeTexture(g_u10.in, g_u10.inHandle), FreeTexture(g_u10.out, g_u10.outHandle);
+    FreeTexture(g_u10.depth, g_u10.depthHandle), FreeTexture(g_u10.mvDummy, g_u10.mvHandle);
+    g_u10.in = NewTexture(w, h, kArgbHalf, false, g_u10.inHandle);
+    g_u10.out = NewTexture(w, h, kArgbHalf, true, g_u10.outHandle);
+    g_u10.depth = NewTexture(w, h, kRFloat, false, g_u10.depthHandle);
+    g_u10.mvDummy = NewTexture(16, 16, kRgHalf, false, g_u10.mvHandle);  // never read: every pixel is rebuilt
+    g_u10.texW = w, g_u10.texH = h;
+    bool ok = g_u10.in && g_u10.out && g_u10.depth && g_u10.mvDummy;
+    Log("URP 10-13 TAA: %ux%u textures %s", w, h, ok ? "created" : "FAILED");
+    return ok;
+}
+
+static void U10Upscale(uint8_t* self, uint64_t context, void* camera) {
+    uint32_t w = *reinterpret_cast<uint32_t*>(self + g_u10.ppDesc + g_u10.descW);
+    uint32_t h = *reinterpret_cast<uint32_t*>(self + g_u10.ppDesc + g_u10.descH);
+    int id = *reinterpret_cast<int*>(self + g_u10.source + g_u10.srcId);
+    static bool logged;  // main thread
+    if (!logged && (logged = true))
+        Log("URP 10-13 TAA %ux%u (camera %ux%u): post-processing source %s", w, h, g_u10.jw, g_u10.jh,
+            id == -1 ? "is the camera target: not supported" : id == -2 ? "by identifier" : "by name");
+    if (id == -1 || !w || !h || !U10Textures(w, h)) return;
+    Rti src{};
+    if (id == -2) memcpy(src.bytes, self + g_u10.source + g_u10.srcRtid, static_cast<size_t>(g_rt.rtiSize));
+    else src = RtiOfId(id);
+    if (!g_u10.cmd) {
+        void* cmd = il2cpp.objectNew(g_rt.cbClass);
+        if (!cmd) return;
+        reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.cbCtor))(cmd, g_bt.cbCtor);
+        g_u10.cmdHandle = il2cpp.gchandleNew(cmd, false);
+        g_u10.cmd = cmd;
+    }
+    unsigned slot = g_frameIndex++ % 16;
+    Frame& f = g_frames[slot];
+    f = {TextureRef(g_u10.in), TextureRef(g_u10.depth), TextureRef(g_u10.mvDummy), nullptr, TextureRef(g_u10.out)};
+    f.key = camera;
+    SetCamera(f, camera);
+    f.source = "URP 10-13 TAA (Force TAA)";
+    f.init = {w, h, w, h, QualityFor(w, w), {}, 0x2 | 0x8 | (g_u10.hdr ? 0x1u | kAutoExposure : 0u), 0};
+    // The jitter went in at the camera's size; at a render scale that is the same fraction of a render pixel.
+    float jx = g_u10.jx * static_cast<float>(w) / static_cast<float>(g_u10.jw);
+    float jy = g_u10.jy * static_cast<float>(h) / static_cast<float>(g_u10.jh);
+    f.exec = {0, 0.0f, -static_cast<float>(w), -static_cast<float>(h), -jx, -jy, 1.0f, 0, 0, w, h, 0, 0, 0};
+    PpFillRebuild(f, camera, "URP 10-13", true);
+    if (!f.rebuild.on) return;  // no camera matrices this frame: URP's frame as it is
+    void* cmd = g_u10.cmd;
+    reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.cbClear))(cmd, g_bt.cbClear);
+    Blit(cmd, src, RtiOf(0, g_u10.in));
+    Blit(cmd, RtiOfId(g_u10.depthId), RtiOf(0, g_u10.depth));
+    IssueRebuildEvent(cmd, &f);
+    IssueNgxEvent(cmd, &f);
+    Blit(cmd, RtiOf(0, g_u10.out), src);
+    reinterpret_cast<void (*)(uint64_t*, void*, const MethodInfo*)>(Code(g_u10.execute))(&context, cmd, g_u10.execute);
+}
+
+static void HookedU10Execute(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method) {
+    void* camera = renderingData ? *reinterpret_cast<void**>(renderingData + g_u10.rdCamera) : nullptr;
+    if (self && camera && camera == g_u10.camera && !g_disabled && g_opt.taa) U10Upscale(self, context, camera);
+    g_u10.origExecute(self, context, renderingData, method);
+}
+
+void InstallUrp10Taa(void* cameraData) {
+    const char* ns = "UnityEngine.Rendering.Universal";
+    void* pipeline = FindClass(ns, "UniversalRenderPipeline");
+    void* post = FindClass("UnityEngine.Rendering.Universal.Internal", "PostProcessPass");
+    void* handle = FindClass(ns, "RenderTargetHandle");
+    void* renderingData = FindClass(ns, "RenderingData");
+    void* descriptor = FindClass("UnityEngine", "RenderTextureDescriptor");
+    void* manager = FindClass("UnityEngine.Rendering", "RenderPipelineManager");
+    const MethodInfo* init = pipeline ? il2cpp.methodFromName(pipeline, "InitializeCameraData", 4) : nullptr;
+    const MethodInfo* execute = post ? il2cpp.methodFromName(post, "Execute", 2) : nullptr;
+    const MethodInfo* end = manager ? il2cpp.methodFromName(manager, "EndCameraRendering", 2) : nullptr;
+    bool ok = init && execute && end && !IsStub(init) && !IsStub(execute) && !IsStub(end) && ResolveRtApi();
+    g_u10.cdPost = FieldOffset(cameraData, "postProcessEnabled", true, ok);
+    g_u10.cdDepth = FieldOffset(cameraData, "requiresDepthTexture", true, ok);
+    g_u10.cdAa = FieldOffset(cameraData, "antialiasing", true, ok);
+    g_u10.cdHdr = FieldOffset(cameraData, "isHdrEnabled", true, ok);
+    g_u10.cdProj = FieldOffset(cameraData, "m_ProjectionMatrix", true, ok);
+    g_u10.rdCamera = FieldOffset(renderingData, "cameraData", true, ok) + FieldOffset(cameraData, "camera", true, ok);
+    g_u10.addPost = FieldOffset(FindClass(ns, "UniversalAdditionalCameraData"), "m_RenderPostProcessing", false, ok);
+    g_u10.source = FieldOffset(post, "m_Source", false, ok);
+    g_u10.ppDesc = FieldOffset(post, "m_Descriptor", false, ok);
+    g_u10.srcId = FieldOffset(handle, "<id>k__BackingField", true, ok);
+    g_u10.srcRtid = FieldOffset(handle, "<rtid>k__BackingField", true, ok);
+    g_u10.descW = FieldOffset(descriptor, "<width>k__BackingField", true, ok);
+    g_u10.descH = FieldOffset(descriptor, "<height>k__BackingField", true, ok);
+    g_u10.rtiFromId = MethodWithParams(FindClass("UnityEngine.Rendering", "RenderTargetIdentifier"), ".ctor", {FindClass("System", "Int32")});
+    g_u10.execute = MethodWithParams(FindClass("UnityEngine.Rendering", "ScriptableRenderContext"), "ExecuteCommandBuffer", {g_rt.cbClass});
+    g_bt.cbCtor = MethodWithParams(g_rt.cbClass, ".ctor", {});
+    g_bt.cbClear = MethodWithParams(g_rt.cbClass, "Clear", {});
+    g_u10.main = FindManaged("UnityEngine", "Camera", "get_main", 0, "UnityEngine.Camera::get_main");
+    g_u10.setProj = FindManaged("UnityEngine", "Camera", "set_projectionMatrix", 1, nullptr);
+    g_u10.setNonJittered = FindManaged("UnityEngine", "Camera", "set_nonJitteredProjectionMatrix", 1, nullptr);
+    g_u10.reset = FindManaged("UnityEngine", "Camera", "ResetProjectionMatrix", 0, nullptr);
+    g_u10.pixelW = FindManaged("UnityEngine", "Camera", "get_pixelWidth", 0, nullptr);
+    g_u10.pixelH = FindManaged("UnityEngine", "Camera", "get_pixelHeight", 0, nullptr);
+    ResolvePpMatrices();
+    Managed toId = FindManaged("UnityEngine", "Shader", "PropertyToID", 1, nullptr);
+    void* name = il2cpp.stringNew ? il2cpp.stringNew("_CameraDepthTexture") : nullptr;
+    g_u10.depthId = toId.found() && name ? CallManaged<int>(toId, name) : 0;
+    ok = ok && g_u10.rtiFromId && g_u10.execute && g_bt.cbCtor && g_bt.cbClear && g_u10.main.found() && g_u10.setProj.found() &&
+         g_u10.setNonJittered.found() && g_u10.reset.found() && g_u10.pixelW.found() && g_u10.pixelH.found() && g_ppMv.getProj &&
+         g_u10.depthId;
+    if (!ok) return Log("URP 10-13 Force TAA: unavailable (camera data, PostProcessPass or Camera API changed)");
+    g_u10.hooked = Hook(init, reinterpret_cast<void*>(&HookedU10Init), &g_u10.origInit) &&
+                   Hook(execute, reinterpret_cast<void*>(&HookedU10Execute), &g_u10.origExecute) &&
+                   PreHook(end, &PreU10End, &g_u10.origEnd);
+    Log("URP 10-13 Force TAA: %s", g_u10.hooked ? "available (ForceTaa; camera motion rebuilt from depth, D3D11 / D3D12)" : "hooks failed");
+}
+
+bool Urp10TaaHooked() { return g_u10.hooked; }

@@ -242,6 +242,9 @@ const char* CompatSummary(char* buf, size_t size) {
     if (pp1 && !hdrp && !urpStp && !urpTaa && !pp2 && (BuiltinTaaHooked() || Ppv1Forceable()) && g_opt.forceTaa && g_opt.taa)
         return snprintf(buf, size, "Compatible (Post Processing v1), idle: Force TAA is on, waiting for Camera.main"), buf;
     // Before the PPv2 check: LWRP games ship PPv2, whose TAA never runs there.
+    if (urp == 13 && Urp10TaaHooked())
+        return snprintf(buf, size, g_opt.forceTaa ? "Compatible (URP 10-13), idle: Force TAA is on, waiting for the main camera with post-processing"
+                                                  : "Compatible (URP 10-13): tick Force TAA to add TAA"), buf;
     if (urp == 13) return snprintf(buf, size, "Not compatible: LWRP / URP before 14 has no TAA, jitter or motion vectors"), buf;
     if (hdrp || urpStp || urpTaa || pp1 || pp2) {
         // Paths that are hooked but cannot run on this API.
@@ -281,7 +284,7 @@ static const char* PipelineName() {
     if (g_found.hdrp) return "HDRP";
     if (urp == 17) return "URP 17";
     if (urp == 14) return "URP 14-16";
-    if (urp == 13) return "LWRP";
+    if (urp == 13) return Urp10TaaHooked() ? "URP 10-13" : "LWRP";
     if (urp) return "URP";
     return g_found.ppv2 ? "built-in + PPv2" : g_found.ppv1 ? "built-in + PPv1" : "built-in";
 }
@@ -445,10 +448,11 @@ static void DrawStatusTab(void*) {
         bool live = now - ft.lastTick < 1000;
         sprintf_s(line, "%s%s", ft.source ? ft.source : "?", live ? "" : "  (idle)");
         live ? a.Text(line) : a.TextDisabled(line);
-        sprintf_s(line, "  %ux%u -> %ux%u (%.0f%%), %s, exposure %s, reactive mask %s", in.inW, in.inH, in.outW, in.outH,
+        // One line in the tab's width: the reactive mask is named only when it is used.
+        sprintf_s(line, "  %ux%u -> %ux%u (%.0f%%) %s, exposure %s%s", in.inW, in.inH, in.outW, in.outH,
                   in.outW ? 100.0f * static_cast<float>(in.inW) / static_cast<float>(in.outW) : 0.0f,
-                  in.quality < 5 ? kQuality[in.quality] : "?", in.flags & kAutoExposure ? "auto" : "from game",
-                  ft.mask ? "yes" : "no");
+                  in.quality < 5 ? kQuality[in.quality] : "?", in.flags & kAutoExposure ? "auto" : "game",
+                  ft.mask ? ", reactive mask" : "");
         a.Text(line);
         // Always signed: "+0.123" / "-0.123" keep the row's width.
         sprintf_s(line, "  jitter %+.3f, %+.3f  mv scale %.0f, %.0f  evaluations %u", ft.last.jitterX, ft.last.jitterY,

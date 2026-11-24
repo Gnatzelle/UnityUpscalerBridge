@@ -74,7 +74,7 @@ any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps it
 ## Tested games
 
 HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising, NEBULOUS: Fleet Command (demo).
-URP: PEAK, Timberborn, Dinkum, Deep Rock Survivor, Neptunia Riders VS Dogoos, Nunholy, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams, shapez 2. Post Processing v1/v2: Valheim, Raft, Subnautica, R.E.P.O., Risk of Rain 2, The Long Dark. Built-in, no post-processing stack: ATLYSS, Kerbal Space Program.
+URP: PEAK, Timberborn, Neon White, Dinkum, Deep Rock Survivor, Neptunia Riders VS Dogoos, Nunholy, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams, shapez 2. Post Processing v1/v2: Valheim, Raft, Subnautica, R.E.P.O., Risk of Rain 2, The Long Dark. Built-in, no post-processing stack: ATLYSS, Kerbal Space Program.
 Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Build
@@ -85,6 +85,12 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 ## Changelog
 
 **0.4.8**
+- URP 10-13 (no TAA, jitter or motion vectors of URP's own; Neon White, URP 10): the bridge's own TAA through
+  `ForceTaa`. The main camera's projection is jittered right before `InitializeCameraData` (which copies it) and given
+  back at `EndCameraRendering`; the camera data then asks for `_CameraDepthTexture` and its own FXAA / SMAA is off.
+  At `PostProcessPass.Execute` the source and depth are blitted into textures of ours, camera motion is rebuilt from
+  depth (shared with PPv1 / PPv2's `CameraMotionVectors`), NGX runs as DLAA and its result is blitted back, before
+  bloom and grading. A main camera with post-processing only; D3D11 / D3D12.
 - URP 14-16 Force TAA on a camera with MSAA: MSAA is turned off before `InitializeAdditionalCameraData`, which computes
   the jitter only while `IsTemporalAAEnabled` (one sample). Turned off after it, TAA ran with no jitter (Neptunia Riders
   VS Dogoos, MSAA 2x; Nunholy). A camera left without post-processing gets its MSAA back with its own mode.
