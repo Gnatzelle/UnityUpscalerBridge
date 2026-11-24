@@ -129,7 +129,7 @@ def probe(folder):
         out.append('  graphics APIs: unknown (no globalgamemanagers; bundled build)')
 
     notes = []
-    for cls, why in [('BeautifyEffect', 'Beautify: grades the screen after the UI (Hudless washed out)'),
+    for cls, why in [('BeautifyEffect', 'Beautify: if the game grades the screen after the UI with it, Hudless comes out washed out (Blue Prince; The Planet Crafter is fine)'),
                      ('NeoPostProcessPass', "Netmarble's post-processing pass (Solo Leveling)"),
                      ('SRP_TAA', 'a custom SRP with its own TAA (Moon Studios)')]:
         if has(blob, cls):
