@@ -363,13 +363,15 @@ static void DrawStatusTab(void*) {
            "after the upscale at output size. Only canvases whose UI camera\n"
            "maps world units to screen pixels; others stay at render scale.\n"
            "Unticked: the UI renders at render scale with the scene.");
-    if (Urp17TaaHooked()) {  // URP 17's render-graph TAA only
-        toggle("Camera motion vectors from depth (URP 17)", g_opt.cameraMotionVectors, "CameraMotionVectors", true,
+    if (Urp17TaaHooked() || Ppv1RebuildAvailable())  // URP 17's render-graph TAA, PPv1's TAA
+        toggle("Camera motion vectors from depth (URP 17 / PPv1)", g_opt.cameraMotionVectors, "CameraMotionVectors", true,
                "Ticked: camera motion is rebuilt from depth for every pixel\n"
-               "(D3D11 / D3D12), for games whose own motion vectors are wrong;\n"
-               "with the option below, objects keep their own motion.\n"
-               "Unticked: URP's motion vectors, rebuilt only for the most distant\n"
-               "pixels of cameras with a far plane 100 000x the near plane.");
+               "(D3D11 / D3D12), for games whose own motion vectors are wrong.\n"
+               "Objects moving on their own lose their motion (URP 17: kept\n"
+               "with the option below).\n"
+               "Unticked: the game's motion vectors (URP 17: rebuilt only for the\n"
+               "most distant pixels of cameras with a far plane 100 000x the near).");
+    if (Urp17TaaHooked()) {  // URP 17's render-graph TAA only
         toggle("Object motion for instanced draws (URP 17)", g_opt.instanceMotionVectors, "InstanceMotionVectors",
                InstanceMotionAvailable(),
                "Ticked: objects drawn with Graphics.RenderMeshInstanced and no\n"

@@ -55,7 +55,7 @@ their own defaults.
 | `UrpRenderScale` | 1.0 | URP TAA upscaling: render scale, 0.33 (1/3) - 1.0; 1.0 is off. Values like 0.67 snap to the exact ratio (1/1.5) |
 | `UrpStackTaa` | true | URP 17: TAA also on base cameras with stacked overlay cameras, and with dynamic resolution allowed at 100% (not with STP) |
 | `UrpOverlayUi` | false | URP TAA upscaling: stacked UI cameras' canvases switched to Screen Space - Overlay, drawn at output resolution (only canvases whose UI camera maps world units to pixels) |
-| `CameraMotionVectors` | false | URP 17, D3D11 / D3D12: every pixel's motion vectors rebuilt from depth and the camera's movement, for games whose own are wrong (object motion is kept with `InstanceMotionVectors`, else dropped) |
+| `CameraMotionVectors` | false | URP 17 and PPv1 TAA, D3D11 / D3D12: every pixel's motion vectors rebuilt from depth and the camera's movement, for games whose own are wrong (URP 17: object motion is kept with `InstanceMotionVectors`, else dropped; PPv1: dropped) |
 | `InstanceMotionVectors` | false | URP 17: objects drawn with `Graphics.RenderMeshInstanced` and no previous transform get last frame's (matched instance by instance), so URP draws their own motion; materials need a MotionVectors pass |
 | `GroundBodyMotion` | false | Built-in Force TAA without motion vectors from Unity: the camera motion rebuilt from depth is measured on the body the player stands on (planet, ship), which moves through the world. Outer Wilds only (its player controller's ground body); on by default there |
 | `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
@@ -85,6 +85,9 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 ## Changelog
 
 **0.4.8**
+- `CameraMotionVectors` also for PPv1 TAA (Subnautica): camera motion rebuilt from depth, as built-in TAA's
+  (matrices taken once PPv1 has jittered the camera; the rebuild runs in its GL event, before NGX). Objects moving on
+  their own get none.
 - Unity 6 IL2CPP with `CommandBuffer.IssuePluginEventAndData` stripped: the engine binding is
   `IssuePluginEventAndDataInternal_Injected`, called with the command buffer's `m_Ptr` (Blue Prince).
 - Built-in Force TAA in a game whose cameras never get Unity's motion vectors (Outer Wilds, Unity 2019.4: the global

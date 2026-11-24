@@ -353,6 +353,7 @@ void MatMul(const Mat4 a, const Mat4 b, Mat4 out);  // out = a b (out may be a o
 // The shader's constants from a camera's GPU projection (no jitter) and view, this frame and last; false if singular.
 bool FillRebuild(MvRebuild& r, const Mat4 proj, const Mat4 view, const Mat4 prevProj, const Mat4 prevView, float threshold);
 void IssueRebuildEvent(void* cmd, Frame* f);  // f's depth / motion vectors into textures of ours, camera motion rebuilt
+bool RebuildInputs(Frame& f);                  // the same, on the render thread now (PPv1's GL event)
 bool IsRebuiltInput(const void* native);
 bool D3D12CopyToOwn(ID3D12Resource* own, ID3D12Resource* src);  // render thread; own stays in COPY_SOURCE
 UINT64 D3D12Submitted();  // our last ExecuteCommandList's frame fence value
@@ -425,6 +426,7 @@ void InstallPpv2Hooks();
 void InstallPpv1Hooks();
 bool Ppv2Hooked();
 bool Ppv1Hooked();
+bool Ppv1RebuildAvailable();  // PPv1 TAA with CameraMotionVectors (camera matrices found, SetProjectionMatrix hooked)
 bool Ppv1Forceable();  // Force TAA can turn v1's own TAA on
 void InstallBuiltinTaa();  // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)
 bool BuiltinTaaHooked();
