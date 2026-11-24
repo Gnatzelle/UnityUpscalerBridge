@@ -332,6 +332,7 @@ static void DrawStatusTab(void*) {
     hooked("PPv1 TAA (built-in pipeline)", Ppv1Hooked());
     hooked("TND DLSSContext (fallback)", g_game.origExecute != nullptr);
     hooked("Built-in TAA (Force TAA)", BuiltinTaaHooked());
+    hooked("URP 10-13 TAA (Force TAA, D3D11 / D3D12)", Urp10TaaHooked());
     if (!anyHooked) a.TextDisabled("No pass hooked");
     // Unticked: the engine's own pass runs again from the next frame, for A/B comparison.
     auto toggle = [&](const char* label, std::atomic<bool>& opt, const char* key, bool present, const char* tip) {
@@ -341,7 +342,7 @@ static void DrawStatusTab(void*) {
         a.ItemTooltip(tip);
     };
     toggle("Bridge TAA (HDRP / URP / PPv1 / PPv2)", g_opt.taa, "BridgeTaa",
-           HdrpTaaHooked() || Ppv2Hooked() || Ppv1Hooked() || UrpTaaHooked(),
+           HdrpTaaHooked() || Ppv2Hooked() || Ppv1Hooked() || UrpTaaHooked() || Urp10TaaHooked(),
            "Ticked: TAA frames go to OptiScaler's upscaler (DLAA-style at\n"
            "render size, or upscaled with URP render scale / FSR 1 -> TAAU).\n"
            "Unticked: the engine's own TAA shader.");
@@ -353,7 +354,7 @@ static void DrawStatusTab(void*) {
     toggle("Write log", g_opt.log, "Logging", true,
            "UnityUpscalerBridge.log in the plugins folder,\nalso copied into OptiScaler's log.");
     toggle("Force TAA (games without TAA)", g_opt.forceTaa, "ForceTaa",
-           ForceTaaAvailable() || UrpForceTaaAvailable() || BuiltinTaaHooked() || Ppv1Forceable(),
+           ForceTaaAvailable() || UrpForceTaaAvailable() || BuiltinTaaHooked() || Ppv1Forceable() || Urp10TaaHooked(),
            "Ticked: PPv1, PPv2, URP and built-in pipeline games without a TAA option\n"
            "get TAA, which the bridge hands to OptiScaler (built-in: the main\n"
            "camera, TAA of the bridge's own). Not with MSAA. Changes the game's look.");
@@ -368,7 +369,12 @@ static void DrawStatusTab(void*) {
            "after the upscale at output size. Only canvases whose UI camera\n"
            "maps world units to screen pixels; others stay at render scale.\n"
            "Unticked: the UI renders at render scale with the scene.");
-    if (Urp17TaaHooked() || Ppv1RebuildAvailable() || Ppv2RebuildAvailable())  // URP 17's render-graph TAA, PPv1's, PPv2's
+    if (Urp10TaaHooked()) {  // nothing to choose: URP 10-13 renders no motion vectors, the rebuild is the only motion
+        a.TextDisabled("Camera motion vectors: rebuilt from depth (URP 10-13 has none)");
+        a.ItemTooltip("URP before 14 renders no motion vectors, so the bridge's own TAA\n"
+                      "always rebuilds camera motion from depth (D3D11 / D3D12).\n"
+                      "Objects moving on their own get camera motion only.");
+    } else if (Urp17TaaHooked() || Ppv1RebuildAvailable() || Ppv2RebuildAvailable())  // URP 17's render-graph TAA, PPv1's, PPv2's
         toggle("Camera motion vectors from depth (URP 17 / PPv1 / PPv2)", g_opt.cameraMotionVectors, "CameraMotionVectors", true,
                "Ticked: camera motion is rebuilt from depth for every pixel\n"
                "(D3D11 / D3D12), for games whose own motion vectors are wrong.\n"
