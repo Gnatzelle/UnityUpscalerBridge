@@ -866,13 +866,20 @@ static void InstallUrp14Upscale(void* cameraData, bool isStruct) {
 
 static void HookedInitAdditional(void* camera, uint8_t* additional, bool resolveFinalTarget, uint8_t* cd, const MethodInfo* method) {
     g_urp14Force.additionalSeen = true;
+    // MSAA goes before the call: it computes the jitter, only while IsTemporalAAEnabled, which wants one sample
+    // (Neptunia Riders VS Dogoos, MSAA 2x: dropped after it, TAA ran with no jitter).
+    int* cdMsaa = cd ? reinterpret_cast<int*>(cd + g_urp14Force.cdMsaa) : nullptr;
+    int ownMsaa = cdMsaa ? *cdMsaa : 0;
+    if (cd && additional && *reinterpret_cast<int*>(cd + g_urp14Force.cdAa) == kUrpTaa &&
+        *reinterpret_cast<int*>(additional + g_urp14Force.aa) != kUrpTaa)
+        DropMsaa(cdMsaa);
     g_urp14Force.origAdditional(camera, additional, resolveFinalTarget, cd, method);
     if (!cd || !additional) return;
     int* cdAa = reinterpret_cast<int*>(cd + g_urp14Force.cdAa);
     int own = *reinterpret_cast<int*>(additional + g_urp14Force.aa);
     bool forced = *cdAa == kUrpTaa && own != kUrpTaa;
-    if (forced && !cd[g_urp14Force.cdPost]) *cdAa = own;  // no post-processing: TAA cannot run, the game's mode back
-    else if (forced) DropMsaa(reinterpret_cast<int*>(cd + g_urp14Force.cdMsaa));
+    if (forced && !cd[g_urp14Force.cdPost]) *cdAa = own, *cdMsaa = ownMsaa;  // no post-processing: TAA cannot run, the game's mode back
+    else if (forced) DropMsaa(cdMsaa);  // a URP that sized the target during the call
     static void* seen[8];  // main thread: each new camera once, and what URP made of it
     void** slot = std::find(std::begin(seen), std::end(seen), camera);
     if (camera && slot == std::end(seen)) slot = std::find(std::begin(seen), std::end(seen), nullptr);
