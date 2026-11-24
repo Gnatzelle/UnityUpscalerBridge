@@ -84,11 +84,9 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
 
-**0.4.9**
+**0.4.8**
 - Unity 6 IL2CPP with `CommandBuffer.IssuePluginEventAndData` stripped: the engine binding is
   `IssuePluginEventAndDataInternal_Injected`, called with the command buffer's `m_Ptr` (Blue Prince).
-
-**0.4.8**
 - Built-in Force TAA in a game whose cameras never get Unity's motion vectors (Outer Wilds, Unity 2019.4: the global
   stays on a destroyed texture even with `depthTextureMode` asking for them): camera motion is rebuilt from depth, as
   URP's `CameraMotionVectors` (shared `FillRebuild`, D3D11 / D3D12). Depth was rendered jittered, so positions come back
