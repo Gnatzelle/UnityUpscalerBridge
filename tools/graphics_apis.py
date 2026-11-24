@@ -64,14 +64,15 @@ def graphics_apis(data):
     return lists
 
 
-if len(sys.argv) < 2:
-    sys.exit(__doc__.strip())
-for arg in sys.argv[1:]:
-    name = os.path.basename(os.path.normpath(arg.strip().strip('"\'')))
-    path = manager_file(arg)
-    if not path:
-        print(f'{name}: no *_Data/globalgamemanagers (not a Unity game?)')
-        continue
-    with open(path, 'rb') as f:
-        lists = graphics_apis(f.read())
-    print(f'{name}: {lists[0] if len(lists) == 1 else lists or "not found"}')
+if __name__ == '__main__':  # unity_probe.py imports the functions above
+    if len(sys.argv) < 2:
+        sys.exit(__doc__.strip())
+    for arg in sys.argv[1:]:
+        name = os.path.basename(os.path.normpath(arg.strip().strip('"\'')))
+        path = manager_file(arg)
+        if not path:
+            print(f'{name}: no *_Data/globalgamemanagers (not a Unity game?)')
+            continue
+        with open(path, 'rb') as f:
+            lists = graphics_apis(f.read())
+        print(f'{name}: {lists[0] if len(lists) == 1 else lists or "not found"}')
