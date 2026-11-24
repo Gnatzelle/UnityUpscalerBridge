@@ -74,7 +74,7 @@ any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps it
 ## Tested games
 
 HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising, NEBULOUS: Fleet Command (demo).
-URP: PEAK, Timberborn, Neon White, Dinkum, Deep Rock Survivor, Neptunia Riders VS Dogoos, Nunholy, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams, shapez 2. Post Processing v1/v2: Valheim, Raft, Subnautica, R.E.P.O., Risk of Rain 2, The Long Dark. Built-in, no post-processing stack: ATLYSS, Kerbal Space Program.
+URP: PEAK, Timberborn, The Planet Crafter, Neon White, Dinkum, Deep Rock Survivor, Neptunia Riders VS Dogoos, Nunholy, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams, shapez 2. Post Processing v1/v2: Valheim, Raft, Subnautica, R.E.P.O., Risk of Rain 2, The Long Dark. Built-in, no post-processing stack: ATLYSS, Kerbal Space Program.
 Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Build
