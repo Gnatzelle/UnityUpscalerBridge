@@ -41,6 +41,8 @@ static const struct GameDefaults {
     // Outer Wilds: built-in + PPv1 (old, its TAA not reachable), no TAA option, no motion vectors from Unity: the
     // rebuild follows the planet the player stands on
     {L"OuterWilds.exe", nullptr, nullptr, true, false, false, false, true},
+    // Subnautica: PPv1 with its TAA off; camera motion rebuilt from depth
+    {L"Subnautica.exe", nullptr, nullptr, true, false, true, false, false},
 };
 static const GameDefaults* g_gameDefaults;
 

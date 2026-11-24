@@ -87,7 +87,7 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 **0.4.8**
 - `CameraMotionVectors` also for PPv1 TAA (Subnautica): camera motion rebuilt from depth, as built-in TAA's
   (matrices taken once PPv1 has jittered the camera; the rebuild runs in its GL event, before NGX). Objects moving on
-  their own get none. Also for PPv2 TAA (untested in a game): matrices taken while PPv2 records its TAA, the rebuild
+  their own get none. Subnautica: `ForceTaa` and `CameraMotionVectors` on by default. Also for PPv2 TAA (untested in a game): matrices taken while PPv2 records its TAA, the rebuild
   between its captured inputs and NGX (D3D11) or on the copies (D3D12).
 - Unity 6 IL2CPP with `CommandBuffer.IssuePluginEventAndData` stripped: the engine binding is
   `IssuePluginEventAndDataInternal_Injected`, called with the command buffer's `m_Ptr` (Blue Prince).
