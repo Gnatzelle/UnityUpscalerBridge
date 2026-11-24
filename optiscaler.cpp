@@ -363,8 +363,8 @@ static void DrawStatusTab(void*) {
            "after the upscale at output size. Only canvases whose UI camera\n"
            "maps world units to screen pixels; others stay at render scale.\n"
            "Unticked: the UI renders at render scale with the scene.");
-    if (Urp17TaaHooked() || Ppv1RebuildAvailable())  // URP 17's render-graph TAA, PPv1's TAA
-        toggle("Camera motion vectors from depth (URP 17 / PPv1)", g_opt.cameraMotionVectors, "CameraMotionVectors", true,
+    if (Urp17TaaHooked() || Ppv1RebuildAvailable() || Ppv2RebuildAvailable())  // URP 17's render-graph TAA, PPv1's, PPv2's
+        toggle("Camera motion vectors from depth (URP 17 / PPv1 / PPv2)", g_opt.cameraMotionVectors, "CameraMotionVectors", true,
                "Ticked: camera motion is rebuilt from depth for every pixel\n"
                "(D3D11 / D3D12), for games whose own motion vectors are wrong.\n"
                "Objects moving on their own lose their motion (URP 17: kept\n"

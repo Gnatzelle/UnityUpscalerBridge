@@ -427,6 +427,7 @@ void InstallPpv1Hooks();
 bool Ppv2Hooked();
 bool Ppv1Hooked();
 bool Ppv1RebuildAvailable();  // PPv1 TAA with CameraMotionVectors (camera matrices found, SetProjectionMatrix hooked)
+bool Ppv2RebuildAvailable();  // PPv2 TAA with CameraMotionVectors (camera matrices found)
 bool Ppv1Forceable();  // Force TAA can turn v1's own TAA on
 void InstallBuiltinTaa();  // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)
 bool BuiltinTaaHooked();

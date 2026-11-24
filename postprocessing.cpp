@@ -13,6 +13,18 @@
 // Unity's camera motion vectors and depth, and its result are blitted into textures of ours; NGX reads those and
 // overwrites our copy of the result, which is blitted back to PPv2's destination (a skipped frame leaves PPv2's).
 // Unity's camera motion vectors and depth only (PpMotionVectors / PpDepth names are D3D11 only).
+// CameraMotionVectors for PPv1 / PPv2 TAA: camera motion rebuilt from depth, as built-in TAA (Subnautica). Main thread:
+// the matrices captured while the camera is jittered (PPv1: after its SetProjectionMatrix; PPv2: while it records its
+// TAA), and last frame's.
+static struct {
+    const MethodInfo *getProj, *getNonJittered, *getView;  // Camera.projectionMatrix / nonJittered / worldToCameraMatrix
+    Mat4 proj, projJittered, view, prevProj, prevView;
+    void *captured, *prevCamera;  // the camera this frame's matrices are for (until its frame is filled), last frame's
+} g_ppMv;
+static void PpCaptureMatrices(void* camera);  // after ToMat below
+static void PpFillRebuild(Frame& f, void* camera, const char* label);
+static void ResolvePpMatrices();
+
 constexpr int kCaptureEvent = 0x48463250;  // + 0: source bound by us, + 1: after PPv2's TAA draw
 using SetRtFn = void (*)(void* cmd, const void* rt, const MethodInfo* method);
 // CommandBuffer.SetRenderTargetSingle_Internal(rt, colorLoad, colorStore, depthLoad, depthStore), what SetRenderTarget(rt)
@@ -405,6 +417,7 @@ static void QueuePpCopy(void* cmd, const uint8_t* ctx, Frame& f, uint32_t w, uin
     Copy(cmd, destination, out);  // PPv2's result: what stays if NGX skips the frame
     f.color = TextureRef(t->tex[0]), f.mv = TextureRef(t->tex[1]), f.depth = TextureRef(t->tex[2]);
     f.output = TextureRef(t->tex[3]);
+    if (f.rebuild.on) IssueRebuildEvent(cmd, &f);  // CameraMotionVectors: our copies' motion rebuilt
     IssueNgxEvent(cmd, &f);
     Copy(cmd, out, destination);
 }
@@ -433,6 +446,9 @@ static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* met
     // consumes its reset flag.
     f.exec = {self[g_pp.reset] ? 1 : 0, 0.0f, -static_cast<float>(w), -static_cast<float>(h), -jitter[0], -jitter[1],
               1.0f, 0, 0, w, h, 0, 0, 0};
+    // CameraMotionVectors: PPv2 records its TAA while the camera is jittered (OnPreCull set it, OnPostRender resets it).
+    if (g_opt.cameraMotionVectors && f.key) PpCaptureMatrices(const_cast<void*>(f.key));
+    PpFillRebuild(f, const_cast<void*>(f.key), "PPv2");
     if (g_pp.copy) {
         g_pp.orig(self, ctx, method);  // PPv2's own TAA, kept when NGX cannot run
         // A 4x32-bit float frame (R.E.P.O.'s screen camera) comes back black, as on D3D11: it keeps PPv2's result.
@@ -469,6 +485,7 @@ static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* met
     IssueEvent(cmd, &OnCaptureEvent, kCaptureEvent, &f);
     g_pp.orig(self, ctx, method);  // PPv2's own TAA: kept when NGX cannot run, and it binds every input we need
     IssueEvent(cmd, &OnCaptureEvent, kCaptureEvent + 1, &f);
+    if (f.rebuild.on) IssueRebuildEvent(cmd, &f);  // CameraMotionVectors: the inputs just captured, motion rebuilt
     IssueNgxEvent(cmd, &f);  // NGX overwrites PPv2's destination
 }
 
@@ -593,6 +610,7 @@ void InstallPpv2Hooks() {
     }
     if (!Hook(render, reinterpret_cast<void*>(&HookedPpTaaRender), &g_pp.orig)) return Log("PPv2 TAA path off");
     InstallPpv2ForceTaa();
+    ResolvePpMatrices();  // CameraMotionVectors
     Log("hooked PPv2 TemporalAntialiasing.Render: context cmd +0x%zX src +0x%zX size +0x%zX/+0x%zX, "
         "jitter +0x%zX, RenderTargetIdentifier %d bytes%s", g_pp.cmd, g_pp.source, g_pp.width, g_pp.height,
         g_pp.jitter, g_pp.rtiSize, g_pp.setRt ? "" : ", SetRenderTarget through SetRenderTargetSingle_Internal");
@@ -617,15 +635,7 @@ static struct {
     bool (*origActive)(uint8_t* self, const MethodInfo* method);  // TaaComponent.active
     size_t interrupted;  // PostProcessingContext.interrupted (debug views); optional
     Managed main;        // Camera.main
-    // CameraMotionVectors: camera motion rebuilt from depth, as built-in TAA (Subnautica). Main thread: the matrices
-    // captured once v1 jittered the camera, and last frame's.
-    const MethodInfo *getProj, *getNonJittered, *getView;  // Camera.projectionMatrix / nonJittered / worldToCameraMatrix
-    double proj[4][4], projJittered[4][4], view[4][4], prevProj[4][4], prevView[4][4];
-    void *captured, *prevCamera;  // the camera this frame's matrices are for (until its Render), last frame's
 } g_pp1;
-
-static void Pp1CaptureMatrices(void* camera);   // after ToMat below
-static void Pp1FillRebuild(Frame& f, void* camera);
 
 // TaaComponent.SetProjectionMatrix applies v1's jitter and draws transparents unjittered; while the bridge replaces v1's
 // TAA (its previous Render went to NGX), they keep it. Runs before Render, so it follows the last frame's outcome.
@@ -634,7 +644,7 @@ static void HookedPp1SetProjection(uint8_t* self, void* jitteredFunc, const Meth
     uint8_t* context = g_pp1.context != kNoField ? *reinterpret_cast<uint8_t**>(self + g_pp1.context) : nullptr;
     void* camera = context && g_pp1.camera != kNoField ? *reinterpret_cast<void**>(context + g_pp1.camera) : nullptr;
     if (camera && g_pp1.bridged && g_opt.taa && g_opt.jitterTransparents && !g_disabled) JitterTransparents(camera);
-    if (camera && g_opt.cameraMotionVectors && g_opt.taa && !g_disabled) Pp1CaptureMatrices(camera);
+    if (camera && g_opt.cameraMotionVectors && g_opt.taa && !g_disabled) PpCaptureMatrices(camera);
 }
 
 // Force TAA on PPv1: games ship v1 with its TAA compiled in but never select it (Life is Strange: Before the Storm
@@ -713,7 +723,7 @@ static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, c
             uint8_t* context = g_pp1.context != kNoField ? *reinterpret_cast<uint8_t**>(self + g_pp1.context) : nullptr;
             void* camera = context && g_pp1.camera != kNoField ? *reinterpret_cast<void**>(context + g_pp1.camera) : nullptr;
             SetCamera(f, camera);
-            Pp1FillRebuild(f, camera);  // CameraMotionVectors; OnGlEvent rebuilds before NGX
+            PpFillRebuild(f, camera, "PPv1");  // CameraMotionVectors; OnGlEvent rebuilds before NGX
             f.source = "PPv1 TAA pass";
             f.init = {w, h, w, h, QualityFor(w, w), {}, 0x2 | 0x8 | (hdr ? 0x1u | kAutoExposure : 0u), 0};
             // v1 shifts the image by -offset (pixels) like HDRP, and HDRP hands DLSS -taaJitter.
@@ -770,15 +780,7 @@ void InstallPpv1Hooks() {
     const MethodInfo* setProjection = il2cpp.methodFromName(taa, "SetProjectionMatrix", 1);
     if (g_pp1.camera != kNoField && setProjection && !IsStub(setProjection))
         Hook(setProjection, reinterpret_cast<void*>(&HookedPp1SetProjection), &g_pp1.origSetProjection);
-    if (void* camera = FindClass("UnityEngine", "Camera")) {  // CameraMotionVectors' matrices; all three or none
-        auto getter = [&](const char* name) -> const MethodInfo* {
-            const MethodInfo* m = il2cpp.methodFromName(camera, name, 0);
-            return m && !IsStub(m) ? m : nullptr;
-        };
-        g_pp1.getProj = getter("get_projectionMatrix"), g_pp1.getNonJittered = getter("get_nonJitteredProjectionMatrix");
-        g_pp1.getView = getter("get_worldToCameraMatrix");
-        if (!g_pp1.getProj || !g_pp1.getNonJittered || !g_pp1.getView) g_pp1.getProj = g_pp1.getNonJittered = g_pp1.getView = nullptr;
-    }
+    ResolvePpMatrices();  // CameraMotionVectors
     Log("hooked PPv1 TaaComponent.Render: jitter +0x%zX reset +0x%zX, sizes from %s; Force TAA %s", g_pp1.jitter,
         g_pp1.reset, g_pp1.width ? "RenderTexture getters" : "native textures",
         forceable ? "turns v1's TAA on" : "unavailable (TaaComponent.active, its camera or Camera.main missing)");
@@ -868,36 +870,52 @@ static void ToMat(const float m[16], Mat4 out, bool gpu) {
     for (int c = 0; c < 4; c++) out[1][c] = -out[1][c], out[2][c] = -0.5 * out[2][c] + 0.5 * out[3][c];
 }
 
-// PPv1 + CameraMotionVectors (main thread). Right after v1's SetProjectionMatrix: projectionMatrix is jittered,
+// PPv1 / PPv2 + CameraMotionVectors (main thread), while the camera is jittered: projectionMatrix is jittered,
 // nonJitteredProjectionMatrix not; depth is rendered with the jittered one.
-static void Pp1CaptureMatrices(void* camera) {
-    if (!g_pp1.getProj || !g_pp1.getNonJittered || !g_pp1.getView) return;
+static void PpCaptureMatrices(void* camera) {
+    if (!g_ppMv.getProj) return;
     float p[16], np[16], v[16];
-    GetMatrix(g_pp1.getProj, camera, p), GetMatrix(g_pp1.getNonJittered, camera, np), GetMatrix(g_pp1.getView, camera, v);
-    ToMat(np, g_pp1.proj, true), ToMat(p, g_pp1.projJittered, true), ToMat(v, g_pp1.view, false);
-    g_pp1.captured = camera;
+    GetMatrix(g_ppMv.getProj, camera, p), GetMatrix(g_ppMv.getNonJittered, camera, np), GetMatrix(g_ppMv.getView, camera, v);
+    ToMat(np, g_ppMv.proj, true), ToMat(p, g_ppMv.projJittered, true), ToMat(v, g_ppMv.view, false);
+    g_ppMv.captured = camera;
 }
 
 // As built-in TAA's rebuild: every pixel gets camera motion only (objects moving on their own get none).
-static void Pp1FillRebuild(Frame& f, void* camera) {
-    if (!camera || camera != g_pp1.captured || !g_opt.cameraMotionVectors ||
+static void PpFillRebuild(Frame& f, void* camera, const char* label) {
+    if (!camera || camera != g_ppMv.captured || !g_opt.cameraMotionVectors ||
         (Renderer() != kRendererD3D11 && Renderer() != kRendererD3D12)) {
-        if (camera != g_pp1.captured) g_pp1.prevCamera = nullptr;  // no matrices this frame: the next starts over
+        if (camera != g_ppMv.captured) g_ppMv.prevCamera = nullptr;  // no matrices this frame: the next starts over
         return;
     }
-    g_pp1.captured = nullptr;
-    if (g_pp1.prevCamera != camera)  // a new camera: no motion this frame
-        memcpy(g_pp1.prevProj, g_pp1.proj, sizeof(Mat4)), memcpy(g_pp1.prevView, g_pp1.view, sizeof(Mat4));
+    g_ppMv.captured = nullptr;
+    if (g_ppMv.prevCamera != camera)  // a new camera: no motion this frame
+        memcpy(g_ppMv.prevProj, g_ppMv.proj, sizeof(Mat4)), memcpy(g_ppMv.prevView, g_ppMv.view, sizeof(Mat4));
     Mat4 prevShifted;  // last frame's projection with this frame's jitter, so the jitter cancels out of the motion
-    memcpy(prevShifted, g_pp1.prevProj, sizeof(Mat4));
+    memcpy(prevShifted, g_ppMv.prevProj, sizeof(Mat4));
     for (int r = 0; r < 2; r++)
-        for (int c = 0; c < 4; c++) prevShifted[r][c] += g_pp1.projJittered[r][c] - g_pp1.proj[r][c];
-    if (FillRebuild(f.rebuild, g_pp1.projJittered, g_pp1.view, prevShifted, g_pp1.prevView, 2.0f)) {
-        static bool told;  // main thread
-        if (!told && (told = true)) Log("PPv1 TAA: camera motion rebuilt from depth (CameraMotionVectors)");
+        for (int c = 0; c < 4; c++) prevShifted[r][c] += g_ppMv.projJittered[r][c] - g_ppMv.proj[r][c];
+    if (FillRebuild(f.rebuild, g_ppMv.projJittered, g_ppMv.view, prevShifted, g_ppMv.prevView, 2.0f)) {
+        static const char* told[2];  // main thread: once per label
+        if (told[0] != label && told[1] != label) {
+            (told[0] ? told[1] : told[0]) = label;
+            Log("%s TAA: camera motion rebuilt from depth (CameraMotionVectors)", label);
+        }
     }
-    memcpy(g_pp1.prevProj, g_pp1.proj, sizeof(Mat4)), memcpy(g_pp1.prevView, g_pp1.view, sizeof(Mat4));
-    g_pp1.prevCamera = camera;
+    memcpy(g_ppMv.prevProj, g_ppMv.proj, sizeof(Mat4)), memcpy(g_ppMv.prevView, g_ppMv.view, sizeof(Mat4));
+    g_ppMv.prevCamera = camera;
+}
+
+// Camera matrix getters, all three or none (install thread; PPv1 and PPv2 both call it).
+static void ResolvePpMatrices() {
+    void* camera = FindClass("UnityEngine", "Camera");
+    if (!camera || g_ppMv.getProj) return;
+    auto getter = [&](const char* name) -> const MethodInfo* {
+        const MethodInfo* m = il2cpp.methodFromName(camera, name, 0);
+        return m && !IsStub(m) ? m : nullptr;
+    };
+    g_ppMv.getProj = getter("get_projectionMatrix"), g_ppMv.getNonJittered = getter("get_nonJitteredProjectionMatrix");
+    g_ppMv.getView = getter("get_worldToCameraMatrix");
+    if (!g_ppMv.getProj || !g_ppMv.getNonJittered || !g_ppMv.getView) g_ppMv.getProj = g_ppMv.getNonJittered = g_ppMv.getView = nullptr;
 }
 
 static bool EnsureTextures(uint32_t w, uint32_t h) {
@@ -1304,6 +1322,7 @@ const char* ScattererNote() {
 
 bool Ppv2Hooked() { return g_pp.orig != nullptr; }
 bool Ppv1Hooked() { return g_pp1.orig != nullptr; }
-bool Ppv1RebuildAvailable() { return g_pp1.orig && g_pp1.origSetProjection && g_pp1.getProj; }
+bool Ppv1RebuildAvailable() { return g_pp1.orig && g_pp1.origSetProjection && g_ppMv.getProj; }
+bool Ppv2RebuildAvailable() { return g_pp.orig && g_ppMv.getProj; }
 bool Ppv1Forceable() { return g_pp1.origActive != nullptr; }
 bool ForceTaaAvailable() { return g_ppForce.orig != nullptr; }
