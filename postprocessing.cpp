@@ -521,12 +521,21 @@ static struct {
         unsigned lastSeen;
     } forced[8];
     unsigned clock;
+    ULONGLONG nativeTick;  // main thread: last time a layer ran the game's own TAA (not forced by us)
 } g_ppForce;
 
 static void HookedPpLayerPreCull(uint8_t* self, const MethodInfo* method) {
     int* mode = reinterpret_cast<int*>(self + g_ppForce.mode);
     auto* entry = std::find_if(std::begin(g_ppForce.forced), std::end(g_ppForce.forced), [&](auto& e) { return e.layer == self; });
-    if (g_opt.forceTaa && !g_disabled) {
+    ULONGLONG now = GetTickCount64();
+    if (*mode == kPpTaa && entry == std::end(g_ppForce.forced)) g_ppForce.nativeTick = now;
+    // The game runs TAA of its own on a layer: Force TAA leaves the others (its UI camera's) as they are; forced on
+    // them, the UI ghosted (Wasteland 3).
+    bool native = g_ppForce.nativeTick && now - g_ppForce.nativeTick < 1000;
+    static bool told;  // main thread
+    if (native && g_opt.forceTaa && !told && (told = true))
+        Log("PPv2 Force TAA: the game runs its own TAA, other layers left as they are");
+    if (g_opt.forceTaa && !g_disabled && !native) {
         // Not TAA while forced: a layer we have not seen, the game switching it back, or a new layer at a destroyed
         // one's address; its current mode is the one to restore. Destroyed layers are never told apart from live ones,
         // so a full table reuses the entry seen least recently.

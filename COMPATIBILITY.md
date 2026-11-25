@@ -53,7 +53,8 @@ above) Deep Rock Survivor, Castlevania: Belmont's Curse, Shape of Dreams, Valhei
 Outer Wilds.
 
 Working, with notes:
-- Wasteland 3: has TAA of its own; leave `ForceTaa` off.
+- Wasteland 3: has TAA of its own. At 0.4.8 `ForceTaa` also forced it onto the UI camera's PPv2 layer and the UI
+  ghosted; 0.4.9 leaves other layers alone while the game's own TAA runs (untested there).
 - BALL x PIT: the HUD ghosts (drawn before TAA).
 - Cult of the Lamb: transparents jitter; `JitterTransparents` off may help.
 - Rogue Legacy 2: edges look worse (2D art).

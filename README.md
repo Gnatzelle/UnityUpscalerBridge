@@ -94,6 +94,8 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 - OptiScaler tab: URP 10-13 TAA listed among the passes, with Force TAA / Bridge TAA for it; there the camera motion
   line is a status note (URP before 14 renders no motion vectors, the rebuild is the only motion), not a toggle. The
   Cameras line fits one row: the reactive mask is named only when used.
+- PPv2 Force TAA leaves the other layers alone while one runs the game's own TAA: forced onto its UI camera's layer,
+  the UI ghosted (Wasteland 3, which has TAA of its own). Games without TAA of their own are forced as before.
 - `tools/unity_probe.py`: what a Unity game is built with, from its files; `--report` writes one text file for a
   remote diagnosis (engine bindings, the bridge's / OptiScaler's last session, the game's Player.log errors).
 
