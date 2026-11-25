@@ -82,8 +82,8 @@ python tools/unity_probe.py --report "<game folder>" [--find <name> ...]
 That writes `<game>_bridge_report.txt` (a few hundred lines) to send: the above, which engine bindings `UnityPlayer.dll`
 has (renamed or stripped ones show), the bridge's and OptiScaler's last session with repeats dropped, the game's own
 `Player.log` header and errors (with stack traces), and the settings changed from `auto`. `--find` lists every shipped
-name containing a word (and, on Mono, which DLLs have it). User profile paths are replaced by `%USERPROFILE%`. Both
-scripts need only Python 3 and sit together (`unity_probe.py` imports `graphics_apis.py`).
+name containing a word (and, on Mono, which DLLs have it). User profile paths are replaced by `%USERPROFILE%`. One
+file, Python 3 only.
 
 The bridge's log (`UnityUpscalerBridge.log` in the plugins folder) names the pipeline, runtime, graphics API and every
 pass it hooked or skipped.
