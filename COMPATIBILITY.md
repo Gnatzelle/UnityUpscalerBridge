@@ -43,6 +43,35 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | Bendy and the Dark Revival | 2022.3 | Built-in + PPv2 | IL2CPP | TAA (as DLAA) | D3D11 | D3D11 | `SetRenderTarget(RenderTargetIdentifier)` stripped, as in Outward (0.4.7). Hudless and Reflex work. Tested with `ForceTaa` on |
 | Blue Prince | 6000.0 | Built-in + PPv2 | IL2CPP | TAA | D3D11 | | Unity 6's `CommandBuffer.IssuePluginEventAndDataInternal_Injected` (C# wrapper stripped). No `Hudless`: the last camera (`Brightness cam`) runs Beautify's grading over the whole screen after the HUD is drawn, so no graded frame without UI exists (a UI-free copy before it comes out ungraded, washed out) |
 
+## Reported by users (0.4.8)
+
+Not tested here; the tester's notes as given, pipeline details unknown unless listed above.
+
+Working: SULFUR, Hell Clock, FAR: Changing Tides, Megabonk, Untitled Goose Game, Nine Sols, The Stanley Parable: Ultra
+Deluxe, Windblown, Hollow Knight: Silksong, Project Warlock II, Iron Harvest, The Rogue Prince of Persia, and (also
+above) Deep Rock Survivor, Castlevania: Belmont's Curse, Shape of Dreams, Valheim (D3D11, Vulkan), Risk of Rain 2,
+Outer Wilds.
+
+Working, with notes:
+- Wasteland 3: has TAA of its own; leave `ForceTaa` off.
+- BALL x PIT: the HUD ghosts (drawn before TAA).
+- Cult of the Lamb: transparents jitter; `JitterTransparents` off may help.
+- Rogue Legacy 2: edges look worse (2D art).
+- Oxygen Not Included: not recommended, the 2D art style suffers.
+- Stick it to the Stickman: stutters in transitions.
+
+Not working at 0.4.8:
+- Skul, COCOON (URP 10), POSTAL: Brain Damaged, Prince of Persia: The Lost Crown (URP 12), Neon White (URP 10): URP
+  before 14. 0.4.9's URP 10-13 Force TAA covers these (Neon White tested); to be retried. Skul's own log (Mono) also
+  found no plugin-event / native-texture API, unexplained.
+- TUNIC, Blasphemous 2, Prodeus: built-in pipeline, IL2CPP stripped what built-in Force TAA needs (as Disco Elysium):
+  waits for engine-binding fallbacks.
+- The Last Campfire: "graphics API not supported" although it runs D3D12; needs the log.
+- Darkest Dungeon II: render pipeline found but its hooks never ran; needs the log.
+- Viscerafest: everything ghosts and blurs in motion (motion vectors?); needs the log.
+- Warhammer 40,000: Rogue Trader: waits for a camera; Owlcat's own render pipeline likely.
+- Turbo Overkill: "weird inputs"; unclear whether the bridge (Reflex) or OptiScaler's menu input.
+
 ## Doesn't work
 
 | Game | Unity | Pipeline | Why |
