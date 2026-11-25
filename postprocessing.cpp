@@ -1354,6 +1354,9 @@ static struct {
     void* fwdClass;
     const MethodInfo *execute, *rtiFromId;
     Managed main, setProj, setNonJittered, reset, pixelW, pixelH, ortho;
+    Managed target, mask, name, frameCount, nearClip, farClip, fov, type;  // choosing (and logging) the view camera
+    void *view, *best;  // main thread: the camera reaching the screen (last frame's pick), this frame's candidate
+    int bestScore, viewFrame;
     int depthId;
     bool hooked;
     // main thread
@@ -1366,6 +1369,8 @@ static struct {
     uintptr_t inHandle, outHandle, depthHandle, mvHandle, cmdHandle;
     uint32_t texW, texH;
 } g_u10;
+
+static int CameraTypeU10(void* camera) { return CallManaged<int>(g_u10.type, camera); }  // Game = 1
 
 static Rti RtiOfId(int nameId) {
     Rti r{};
@@ -1382,21 +1387,64 @@ static void PreU10End(void*, void* camera, void*, void*) {
     if (camera && camera == g_u10.camera) U10GiveBack();
 }
 
+// Each game camera URP sets up, once (main thread): what the view camera was chosen from.
+static void U10LogCamera(void* camera, uint8_t* additional, void* main) {
+    static void* seen[16];
+    static unsigned count;
+    for (unsigned i = 0; i < count; i++)
+        if (seen[i] == camera) return;
+    if (count == _countof(seen)) return;
+    seen[count++] = camera;
+    char name[64];
+    Ascii(CallManaged<void*>(g_u10.name, camera), name, sizeof name);
+    int layers = 0;
+    for (auto mask = static_cast<uint32_t>(CallManaged<int>(g_u10.mask, camera)); mask; mask &= mask - 1) layers++;
+    Log("URP 10-13 TAA: camera '%s'%s, %s, %d layers, near %.2f far %.1f fov %.1f%s, post-processing %d", name,
+        camera == main ? " (MainCamera)" : "", CallManaged<void*>(g_u10.target, camera) ? "into a texture" : "to the screen",
+        layers, CallManaged<float>(g_u10.nearClip, camera), CallManaged<float>(g_u10.farClip, camera),
+        CallManaged<float>(g_u10.fov, camera), CallManaged<bool>(g_u10.ortho, camera) ? " orthographic" : "",
+        additional ? additional[g_u10.addPost] : -1);
+}
+
+// The camera whose image reaches the screen: of the cameras drawing to it, the one that drew the most layers last
+// frame, MainCamera breaking a tie. The tag alone picked an off-screen camera in COCOON (near 80, far 125, FOV 20).
+static bool U10IsView(void* camera, void* main) {
+    int frame = CallManaged<int>(g_u10.frameCount);
+    if (frame != g_u10.viewFrame) {
+        if (g_u10.best && g_u10.best != g_u10.view) {
+            static unsigned logged;  // main thread
+            char name[64];
+            Ascii(CallManaged<void*>(g_u10.name, g_u10.best), name, sizeof name);
+            if (logged++ < 16) Log("URP 10-13 TAA: view camera '%s' (draws to the screen, most layers)", name);
+        }
+        g_u10.view = g_u10.best, g_u10.best = nullptr, g_u10.bestScore = -1, g_u10.viewFrame = frame;
+    }
+    if (!CallManaged<void*>(g_u10.target, camera)) {
+        int score = 0;
+        for (auto mask = static_cast<uint32_t>(CallManaged<int>(g_u10.mask, camera)); mask; mask &= mask - 1) score += 2;
+        if (camera == main) score++;
+        if (score > g_u10.bestScore) g_u10.best = camera, g_u10.bestScore = score;
+    }
+    return g_u10.view ? camera == g_u10.view : false;  // the first frame only looks
+}
+
 static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8_t* cd, const MethodInfo* method) {
     if (g_u10.camera) U10GiveBack();  // an EndCameraRendering that never came
     bool want = camera && additional && g_opt.forceTaa && g_opt.taa && !g_disabled &&
-                (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12);
-    // Why the main camera is left alone, once each: the log is all a remote report has (COCOON: nothing ran)
+                (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12) && CameraTypeU10(camera) == 1 /* Game */;
+    // Why the view camera is left alone, once each: the log is all a remote report has
     auto skip = [&](int why, const char* text) {
         static bool told[3];  // main thread
         if (!told[why] && (told[why] = true)) Log("URP 10-13 TAA: %s", text);
         want = false;
     };
-    void* main = want ? CallManaged<void*>(g_u10.main) : nullptr;
-    if (want && !main) skip(0, "no Camera.main (no camera tagged MainCamera) to jitter");
-    if (want && camera != main) want = false;
+    if (want) {
+        void* main = CallManaged<void*>(g_u10.main);
+        U10LogCamera(camera, additional, main);
+        want = U10IsView(camera, main);
+    }
     // The rebuild reconstructs positions through a perspective projection: an orthographic camera (2D games) is left alone
-    if (want && CallManaged<bool>(g_u10.ortho, camera)) skip(1, "the main camera is orthographic (2D), not supported");
+    if (want && CallManaged<bool>(g_u10.ortho, camera)) skip(1, "the view camera is orthographic (2D), not supported");
     float p[16] = {};
     if (want) {
         g_u10.jw = static_cast<uint32_t>(CallManaged<int>(g_u10.pixelW, camera));
@@ -1554,6 +1602,14 @@ void InstallUrp10Taa(void* cameraData) {
     void* name = il2cpp.stringNew ? il2cpp.stringNew("_CameraDepthTexture") : nullptr;
     g_u10.depthId = toId.found() && name ? CallManaged<int>(toId, name) : 0;
     g_u10.ortho = FindManaged("UnityEngine", "Camera", "get_orthographic", 0, "UnityEngine.Camera::get_orthographic");
+    g_u10.target = FindManaged("UnityEngine", "Camera", "get_targetTexture", 0, "UnityEngine.Camera::get_targetTexture");
+    g_u10.mask = FindManaged("UnityEngine", "Camera", "get_cullingMask", 0, "UnityEngine.Camera::get_cullingMask");
+    g_u10.nearClip = FindManaged("UnityEngine", "Camera", "get_nearClipPlane", 0, "UnityEngine.Camera::get_nearClipPlane");
+    g_u10.farClip = FindManaged("UnityEngine", "Camera", "get_farClipPlane", 0, "UnityEngine.Camera::get_farClipPlane");
+    g_u10.fov = FindManaged("UnityEngine", "Camera", "get_fieldOfView", 0, "UnityEngine.Camera::get_fieldOfView");
+    g_u10.type = FindManaged("UnityEngine", "Camera", "get_cameraType", 0, "UnityEngine.Camera::get_cameraType");
+    g_u10.name = FindManaged("UnityEngine", "Object", "get_name", 0, nullptr);
+    g_u10.frameCount = FindManaged("UnityEngine", "Time", "get_frameCount", 0, "UnityEngine.Time::get_frameCount");
     // IL2CPP strips C# wrappers the game never calls (URP itself never sets a camera's projection): named in the log
     struct Need { const char* name; bool found; } needs[] = {
         {"InitializeCameraData / PostProcessPass.Execute / EndCameraRendering, camera data fields", ok},
@@ -1562,6 +1618,9 @@ void InstallUrp10Taa(void* cameraData) {
         {"CommandBuffer() / Clear", g_bt.cbCtor && g_bt.cbClear},
         {"Camera.main / pixelWidth / pixelHeight / orthographic", g_u10.main.found() && g_u10.pixelW.found() &&
                                                                   g_u10.pixelH.found() && g_u10.ortho.found()},
+        {"Camera.targetTexture / cullingMask / clip planes / fieldOfView / cameraType, Object.name, Time.frameCount",
+         g_u10.target.found() && g_u10.mask.found() && g_u10.nearClip.found() && g_u10.farClip.found() && g_u10.fov.found() &&
+             g_u10.type.found() && g_u10.name.found() && g_u10.frameCount.found()},
         {"Camera.projectionMatrix / nonJitteredProjectionMatrix setters, ResetProjectionMatrix",
          g_u10.setProj.found() && g_u10.setNonJittered.found() && g_u10.reset.found()},
         {"Camera.projectionMatrix / worldToCameraMatrix getters", g_ppMv.getProj != nullptr},
