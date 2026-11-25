@@ -1351,6 +1351,7 @@ static struct {
     size_t cdPost, cdDepth, cdAa, cdHdr, cdProj, rdCamera, addPost, source, srcId, srcRtid, ppDesc, descW, descH;
     bool srcIsRti;  // PostProcessPass.m_Source is a RenderTargetIdentifier, not a RenderTargetHandle
     size_t cdRenderer, fwdPost;  // CameraData.renderer; ForwardRenderer.m_PostProcessPass (optional: URP 12 has a struct)
+    size_t cdMsaa;               // CameraData.cameraTargetDescriptor.msaaSamples
     void* fwdClass;
     const MethodInfo *execute, *rtiFromId;
     Managed main, setProj, setNonJittered, reset, pixelW, pixelH, ortho;
@@ -1483,6 +1484,12 @@ static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8
         cd[g_u10.cdPost] = 1;
     }
     cd[g_u10.cdDepth] = 1;                         // _CameraDepthTexture, for the rebuild
+    // TAA with MSAA still on: the edges were already smoothed and NGX added little (COCOON?). One sample, as Force TAA
+    // does elsewhere; the camera target is sized from this descriptor in the renderer's Setup, after this call.
+    int* msaa = reinterpret_cast<int*>(cd + g_u10.cdMsaa);
+    static bool toldMsaa;  // main thread
+    if (!toldMsaa && (toldMsaa = true)) Log("URP 10-13 TAA: view camera MSAA %dx%s", *msaa, *msaa > 1 ? ", turned off (TAA instead)" : "");
+    if (*msaa > 1) *msaa = 1;
     *reinterpret_cast<int*>(cd + g_u10.cdAa) = 0;  // AntialiasingMode.None: NGX instead
     g_u10.hdr = cd[g_u10.cdHdr];
 }
@@ -1574,6 +1581,8 @@ void InstallUrp10Taa(void* cameraData) {
     g_u10.cdAa = FieldOffset(cameraData, "antialiasing", true, ok);
     g_u10.cdHdr = FieldOffset(cameraData, "isHdrEnabled", true, ok);
     g_u10.cdProj = FieldOffset(cameraData, "m_ProjectionMatrix", true, ok);
+    g_u10.cdMsaa = FieldOffset(cameraData, "cameraTargetDescriptor", true, ok) +
+                   FieldOffset(FindClass("UnityEngine", "RenderTextureDescriptor"), "<msaaSamples>k__BackingField", true, ok);
     g_u10.rdCamera = FieldOffset(renderingData, "cameraData", true, ok) + FieldOffset(cameraData, "camera", true, ok);
     g_u10.addPost = FieldOffset(FindClass(ns, "UniversalAdditionalCameraData"), "m_RenderPostProcessing", false, ok);
     g_u10.source = FieldOffset(post, "m_Source", false, ok);
