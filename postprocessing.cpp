@@ -1350,6 +1350,8 @@ static struct {
     void* origEnd;  // PreHook trampoline
     size_t cdPost, cdDepth, cdAa, cdHdr, cdProj, rdCamera, addPost, source, srcId, srcRtid, ppDesc, descW, descH;
     bool srcIsRti;  // PostProcessPass.m_Source is a RenderTargetIdentifier, not a RenderTargetHandle
+    size_t cdRenderer, fwdPost;  // CameraData.renderer; ForwardRenderer.m_PostProcessPass (optional: URP 12 has a struct)
+    void* fwdClass;
     const MethodInfo *execute, *rtiFromId;
     Managed main, setProj, setNonJittered, reset, pixelW, pixelH, ortho;
     int depthId;
@@ -1382,14 +1384,19 @@ static void PreU10End(void*, void* camera, void*, void*) {
 
 static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8_t* cd, const MethodInfo* method) {
     if (g_u10.camera) U10GiveBack();  // an EndCameraRendering that never came
-    bool want = camera && additional && additional[g_u10.addPost] && g_opt.forceTaa && g_opt.taa && !g_disabled &&
-                (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12) && camera == CallManaged<void*>(g_u10.main);
-    // The rebuild reconstructs positions through a perspective projection: an orthographic camera (2D games) is left alone
-    if (want && CallManaged<bool>(g_u10.ortho, camera)) {
-        static bool told;  // main thread
-        if (!told && (told = true)) Log("URP 10-13 TAA: the main camera is orthographic (2D), not supported");
+    bool want = camera && additional && g_opt.forceTaa && g_opt.taa && !g_disabled &&
+                (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12);
+    // Why the main camera is left alone, once each: the log is all a remote report has (COCOON: nothing ran)
+    auto skip = [&](int why, const char* text) {
+        static bool told[3];  // main thread
+        if (!told[why] && (told[why] = true)) Log("URP 10-13 TAA: %s", text);
         want = false;
-    }
+    };
+    void* main = want ? CallManaged<void*>(g_u10.main) : nullptr;
+    if (want && !main) skip(0, "no Camera.main (no camera tagged MainCamera) to jitter");
+    if (want && camera != main) want = false;
+    // The rebuild reconstructs positions through a perspective projection: an orthographic camera (2D games) is left alone
+    if (want && CallManaged<bool>(g_u10.ortho, camera)) skip(1, "the main camera is orthographic (2D), not supported");
     float p[16] = {};
     if (want) {
         g_u10.jw = static_cast<uint32_t>(CallManaged<int>(g_u10.pixelW, camera));
@@ -1411,9 +1418,21 @@ static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8
     }
     g_u10.origInit(camera, additional, resolve, cd, method);
     if (!want || !cd) return;
-    if (!cd[g_u10.cdPost]) {  // no post-processing, so no PostProcessPass to run NGX in: not this camera
-        memcpy(cd + g_u10.cdProj, p, sizeof p);  // the camera data took the jittered one
-        return U10GiveBack();
+    if (!cd[g_u10.cdPost]) {
+        // No post-processing on the camera (COCOON): PostProcessPass, where NGX runs, would never execute. Turned on
+        // when the renderer has the pass; with no effects of the game's own in its volumes it changes little.
+        auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_u10.cdRenderer);
+        bool pass = renderer && g_u10.fwdPost != kNoField && ObjectClass(renderer) == g_u10.fwdClass &&
+                    *reinterpret_cast<void**>(renderer + g_u10.fwdPost);
+        static bool told;  // main thread
+        if (!told && (told = true))
+            Log("URP 10-13 TAA: the main camera has no post-processing; %s", pass ? "turned on for it, NGX runs in its pass"
+                                                                               : "its renderer has no post-processing pass, not supported");
+        if (!pass) {
+            memcpy(cd + g_u10.cdProj, p, sizeof p);  // the camera data took the jittered one
+            return U10GiveBack();
+        }
+        cd[g_u10.cdPost] = 1;
     }
     cd[g_u10.cdDepth] = 1;                         // _CameraDepthTexture, for the rebuild
     *reinterpret_cast<int*>(cd + g_u10.cdAa) = 0;  // AntialiasingMode.None: NGX instead
@@ -1510,6 +1529,9 @@ void InstallUrp10Taa(void* cameraData) {
     g_u10.addPost = FieldOffset(FindClass(ns, "UniversalAdditionalCameraData"), "m_RenderPostProcessing", false, ok);
     g_u10.source = FieldOffset(post, "m_Source", false, ok);
     g_u10.ppDesc = FieldOffset(post, "m_Descriptor", false, ok);
+    g_u10.cdRenderer = FieldOffset(cameraData, "renderer", true, ok);
+    g_u10.fwdClass = FindClass(ns, "ForwardRenderer");
+    g_u10.fwdPost = g_u10.fwdClass ? OptionalOffset(g_u10.fwdClass, "m_PostProcessPass", false) : kNoField;
     g_u10.srcIsRti = FieldClass(post, "m_Source") == FindClass("UnityEngine.Rendering", "RenderTargetIdentifier");
     if (!g_u10.srcIsRti) {
         g_u10.srcId = FieldOffset(handle, "<id>k__BackingField", true, ok);
