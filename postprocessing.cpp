@@ -1374,9 +1374,9 @@ static struct {
     void* origEnd;  // PreHook trampoline
     size_t cdPost, cdDepth, cdAa, cdHdr, cdProj, rdCamera, addPost, source, srcId, srcRtid, ppDesc, descW, descH;
     bool srcIsRti;  // PostProcessPass.m_Source is a RenderTargetIdentifier, not a RenderTargetHandle
-    size_t cdRenderer, fwdPost;  // CameraData.renderer; ForwardRenderer.m_PostProcessPass (optional: URP 12 has a struct)
+    size_t cdRenderer, rdCd;  // CameraData.renderer; RenderingData.cameraData
     size_t cdMsaa;               // CameraData.cameraTargetDescriptor.msaaSamples
-    void* fwdClass;
+    uint8_t* additional;  // main thread: the view camera's UniversalAdditionalCameraData, for the pass log
     const MethodInfo *execute, *rtiFromId;
     Managed main, setProj, setNonJittered, reset, pixelW, pixelH, ortho;
     Managed target, mask, name, frameCount, nearClip, farClip, fov, type;  // choosing (and logging) the view camera
@@ -1433,7 +1433,7 @@ static void U10LogCamera(void* camera, uint8_t* additional, void* main) {
 
 // The camera whose image reaches the screen: of the cameras drawing to it, the one that drew the most layers last
 // frame, MainCamera breaking a tie. The tag alone picked an off-screen camera in COCOON (near 80, far 125, FOV 20).
-static bool U10IsView(void* camera, void* main) {
+static bool U10IsView(void* camera, uint8_t* additional, void* main) {
     int frame = CallManaged<int>(g_u10.frameCount);
     if (frame != g_u10.viewFrame) {
         if (g_u10.best && g_u10.best != g_u10.view) {
@@ -1445,12 +1445,75 @@ static bool U10IsView(void* camera, void* main) {
         g_u10.view = g_u10.best, g_u10.best = nullptr, g_u10.bestScore = -1, g_u10.viewFrame = frame;
     }
     if (!CallManaged<void*>(g_u10.target, camera)) {
+        // Layers first; on a tie the camera with post-processing of its own (turning it on for another risks grading
+        // twice: POSTAL's MainCamera 'WorldCamera' had none, its 'Camera' had), then MainCamera.
         int score = 0;
-        for (auto mask = static_cast<uint32_t>(CallManaged<int>(g_u10.mask, camera)); mask; mask &= mask - 1) score += 2;
+        for (auto mask = static_cast<uint32_t>(CallManaged<int>(g_u10.mask, camera)); mask; mask &= mask - 1) score += 4;
+        if (additional && additional[g_u10.addPost]) score += 2;
         if (camera == main) score++;
         if (score > g_u10.bestScore) g_u10.best = camera, g_u10.bestScore = score;
     }
     return g_u10.view ? camera == g_u10.view : false;  // the first frame only looks
+}
+
+// Whether the camera's renderer has a post-processing pass to run NGX in: URP 10's ForwardRenderer.m_PostProcessPass,
+// or URP 12's UniversalRenderer.m_PostProcessPasses (a struct) .m_PostProcessPass. Looked up on the renderer's own
+// class (main thread; one renderer class per game in practice, re-resolved if it changes).
+static bool U10RendererHasPost(uint8_t* renderer) {
+    static void* klass;
+    static size_t direct = kNoField, passes = kNoField, inner = kNoField;
+    if (!renderer) return false;
+    if (ObjectClass(renderer) != klass) {
+        klass = ObjectClass(renderer);
+        direct = OptionalOffset(klass, "m_PostProcessPass", false);
+        passes = OptionalOffset(klass, "m_PostProcessPasses", false);
+        void* passesClass = passes != kNoField ? FieldClass(klass, "m_PostProcessPasses") : nullptr;
+        inner = passesClass ? OptionalOffset(passesClass, "m_PostProcessPass", true) : kNoField;
+    }
+    if (direct != kNoField) return *reinterpret_cast<void**>(renderer + direct) != nullptr;
+    if (passes != kNoField && inner != kNoField) return *reinterpret_cast<void**>(renderer + passes + inner) != nullptr;
+    return false;
+}
+
+// What the view camera draws, once: its stacked cameras and its renderer's passes in order (COCOON: our write never
+// reached the screen; something later replaces the image). Main thread, at the PostProcessPass hook.
+static void U10LogPasses(uint8_t* cd, uint8_t* additional) {
+    static bool done;
+    if (done || !cd) return;
+    done = true;
+    auto list = [](uint8_t* object, const char* field, void (*each)(uint8_t*)) -> bool {  // a List<T>'s items
+        size_t off = object ? OptionalOffset(ObjectClass(object), field, false) : kNoField;
+        auto* l = off != kNoField ? *reinterpret_cast<uint8_t**>(object + off) : nullptr;
+        size_t items = l ? OptionalOffset(ObjectClass(l), "_items", false) : kNoField;
+        size_t size = l ? OptionalOffset(ObjectClass(l), "_size", false) : kNoField;
+        if (items == kNoField || size == kNoField) return false;
+        auto* array = *reinterpret_cast<uint8_t**>(l + items);
+        int n = *reinterpret_cast<int*>(l + size);
+        for (int i = 0; array && i < n && i < 64; i++)
+            if (auto* item = reinterpret_cast<uint8_t**>(array + 0x20)[i]) each(item);  // managed array data at +0x20
+        return true;
+    };
+    static char line[2048];
+    line[0] = 0;
+    bool stack = list(additional, "m_Cameras", [](uint8_t* camera) {
+        char name[64];
+        Ascii(CallManaged<void*>(g_u10.name, camera), name, sizeof name);
+        strcat_s(line, *line ? ", " : ""), strcat_s(line, name);
+    });
+    Log("URP 10-13 TAA: view camera's stack: %s", !stack ? "?" : *line ? line : "none");
+    line[0] = 0;
+    auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_u10.cdRenderer);
+    static size_t eventOff;
+    eventOff = kNoField;
+    bool passes = list(renderer, "m_ActiveRenderPassQueue", [](uint8_t* pass) {
+        if (eventOff == kNoField) eventOff = OptionalOffset(ObjectClass(pass), "<renderPassEvent>k__BackingField", false);
+        char item[96];
+        sprintf_s(item, "%s%s(%d)", *line ? ", " : "", il2cpp.classGetName(ObjectClass(pass)),
+                  eventOff != kNoField ? *reinterpret_cast<int*>(pass + eventOff) : -1);
+        strcat_s(line, item);
+    });
+    Log("URP 10-13 TAA: view camera's renderer %s, passes: %s", renderer ? il2cpp.classGetName(ObjectClass(renderer)) : "?",
+        !passes ? "?" : *line ? line : "none");
 }
 
 static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8_t* cd, const MethodInfo* method) {
@@ -1466,7 +1529,7 @@ static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8
     if (want) {
         void* main = CallManaged<void*>(g_u10.main);
         U10LogCamera(camera, additional, main);
-        want = U10IsView(camera, main);
+        want = U10IsView(camera, additional, main);
     }
     // The rebuild reconstructs positions through a perspective projection: an orthographic camera (2D games) is left alone
     if (want && CallManaged<bool>(g_u10.ortho, camera)) skip(1, "the view camera is orthographic (2D), not supported");
@@ -1487,16 +1550,14 @@ static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8
         jittered[9] += 2.0f * g_u10.jy / static_cast<float>(g_u10.jh);
         CallManaged<void>(g_u10.setProj, camera, jittered);
         PpCaptureMatrices(camera);  // jittered and not, and the view: the rebuild's
-        g_u10.camera = camera;
+        g_u10.camera = camera, g_u10.additional = additional;
     }
     g_u10.origInit(camera, additional, resolve, cd, method);
     if (!want || !cd) return;
     if (!cd[g_u10.cdPost]) {
         // No post-processing on the camera (COCOON): PostProcessPass, where NGX runs, would never execute. Turned on
         // when the renderer has the pass; with no effects of the game's own in its volumes it changes little.
-        auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_u10.cdRenderer);
-        bool pass = renderer && g_u10.fwdPost != kNoField && ObjectClass(renderer) == g_u10.fwdClass &&
-                    *reinterpret_cast<void**>(renderer + g_u10.fwdPost);
+        bool pass = U10RendererHasPost(*reinterpret_cast<uint8_t**>(cd + g_u10.cdRenderer));
         static bool told;  // main thread
         if (!told && (told = true))
             Log("URP 10-13 TAA: the main camera has no post-processing; %s", pass ? "turned on for it, NGX runs in its pass"
@@ -1583,7 +1644,10 @@ static void U10Upscale(uint8_t* self, uint64_t context, void* camera) {
 
 static void HookedU10Execute(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method) {
     void* camera = renderingData ? *reinterpret_cast<void**>(renderingData + g_u10.rdCamera) : nullptr;
-    if (self && camera && camera == g_u10.camera && !g_disabled && g_opt.taa) U10Upscale(self, context, camera);
+    if (self && camera && camera == g_u10.camera && !g_disabled && g_opt.taa) {
+        U10LogPasses(renderingData + g_u10.rdCd, g_u10.additional);
+        U10Upscale(self, context, camera);
+    }
     g_u10.origExecute(self, context, renderingData, method);
 }
 
@@ -1612,8 +1676,7 @@ void InstallUrp10Taa(void* cameraData) {
     g_u10.source = FieldOffset(post, "m_Source", false, ok);
     g_u10.ppDesc = FieldOffset(post, "m_Descriptor", false, ok);
     g_u10.cdRenderer = FieldOffset(cameraData, "renderer", true, ok);
-    g_u10.fwdClass = FindClass(ns, "ForwardRenderer");
-    g_u10.fwdPost = g_u10.fwdClass ? OptionalOffset(g_u10.fwdClass, "m_PostProcessPass", false) : kNoField;
+    g_u10.rdCd = FieldOffset(renderingData, "cameraData", true, ok);
     g_u10.srcIsRti = FieldClass(post, "m_Source") == FindClass("UnityEngine.Rendering", "RenderTargetIdentifier");
     if (!g_u10.srcIsRti) {
         g_u10.srcId = FieldOffset(handle, "<id>k__BackingField", true, ok);
