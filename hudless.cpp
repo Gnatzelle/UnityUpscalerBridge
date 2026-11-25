@@ -349,6 +349,15 @@ void HookedSubmit(void* self, const MethodInfo* method) {
 }
 
 std::atomic<bool> g_srpSeen;  // a render pipeline ran a loop: no built-in camera capture
+char g_srpName[96];           // main thread: the pipeline asset's class, logged once (Rogue Trader: Owlcat's own)
+
+// The first argument of DoRenderLoop_Internal is the active RenderPipelineAsset: its class names the pipeline.
+void NoteRenderLoop(void* asset) {
+    if (!g_srpSeen.exchange(true) && asset) {
+        strncpy_s(g_srpName, il2cpp.classGetName(ObjectClass(asset)), _TRUNCATE);
+        Log("render pipeline running: %s", g_srpName);
+    }
+}
 
 bool UiBySrp() {
     bool uiBySrp = false;
@@ -359,8 +368,8 @@ bool UiBySrp() {
 
 // With the Submit hook (Mono always): only marks the frame as a render pipeline's, before the loop (a pre-hook, the
 // loop runs game callbacks). The flag it checks is the one the last frame left, as after the loop.
-void PreRenderLoop(void*, void*, void*, void*) {
-    g_srpSeen = true;
+void PreRenderLoop(void* asset, void*, void*, void*) {
+    NoteRenderLoop(asset);
     if (g_opt.hudless) UiBySrp();
 }
 
@@ -371,7 +380,7 @@ void PreRenderLoop(void*, void*, void*, void*) {
 void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f) {
     unsigned before = g_submit.captures;
     g_origRenderLoop(a, b, c, d, e, f);
-    g_srpSeen = true;
+    NoteRenderLoop(a);
     if (!g_opt.hudless || UiBySrp() || g_submit.captures != before) return;
     static bool told;  // main thread
     if (!told && g_submit.hooked) told = true, Log("Hudless: no hooked Submit ran in the render loop (inlined), capturing after the loop");
@@ -518,6 +527,9 @@ void* HudlessForEvaluate(bool* flipped) {
     if (g_captures) Skip("no capture in the previous frame (the camera holding the capture did not render?)");
     return nullptr;
 }
+
+// The render pipeline asset's class once a scriptable pipeline ran a loop ("" if unknown), else null.
+const char* SrpRunning() { return g_srpSeen ? g_srpName : nullptr; }
 
 const char* HudlessStatus(char* buf, size_t size) {
     const char* problem = g_problem;

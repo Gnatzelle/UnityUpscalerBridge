@@ -246,6 +246,9 @@ const char* CompatSummary(char* buf, size_t size) {
         return snprintf(buf, size, g_opt.forceTaa ? "Compatible (URP 10-13), idle: Force TAA is on, waiting for the main camera with post-processing"
                                                   : "Compatible (URP 10-13): tick Force TAA to add TAA"), buf;
     if (urp == 13) return snprintf(buf, size, "Not compatible: LWRP / URP before 14 has no TAA, jitter or motion vectors"), buf;
+    // A scriptable pipeline that is neither HDRP nor URP (Rogue Trader: Owlcat's own): built-in hooks never run there
+    if (const char* srp = SrpRunning(); srp && !g_found.hdrp && !urp)
+        return snprintf(buf, size, "Not compatible: the game's own render pipeline (%s), no pass the bridge knows", *srp ? srp : "?"), buf;
     if (hdrp || urpStp || urpTaa || pp1 || pp2) {
         // Paths that are hooked but cannot run on this API.
         if (pp2 && !hdrp && !urpStp && !urpTaa && !pp1 && renderer == kRendererVulkan)

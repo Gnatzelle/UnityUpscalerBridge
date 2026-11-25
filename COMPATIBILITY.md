@@ -70,13 +70,13 @@ Not working at 0.4.8:
 - The Last Campfire: "graphics API not supported" although it runs D3D12; needs the log.
 - Darkest Dungeon II: render pipeline found but its hooks never ran; needs the log.
 - Viscerafest: everything ghosts and blurs in motion (motion vectors?); needs the log.
-- Warhammer 40,000: Rogue Trader: waits for a camera; Owlcat's own render pipeline likely.
 - Turbo Overkill: "weird inputs"; unclear whether the bridge (Reflex) or OptiScaler's menu input.
 
 ## Doesn't work
 
 | Game | Unity | Pipeline | Why |
 |---|---|---|---|
+| Warhammer 40,000: Rogue Trader | ? | Owlcat's own render pipeline (scriptable, neither HDRP nor URP) | Mono; its render loop runs (DoRenderLoop_Internal) but no pass the bridge knows; the built-in camera hooks never fire under a scriptable pipeline, so 0.4.8 waited for a camera forever. 0.4.9 names the pipeline asset in the log and says not compatible |
 | Viewfinder | 2022.3 | URP 14 (modified) | No TAA option and post-processing is off on every camera; `ForceTaa` cannot help: the build has no URP camera motion-vector shader |
 | Golden Light | 2021.2 | URP 12 | URP before 14 has no TAA (FXAA / SMAA only). Not tried with 0.4.9's URP 10-13 Force TAA (as Neon White), which may change that |
 | DREDGE | 2021.3 | URP 12 | 32-bit game (OptiScaler and the bridge are 64-bit); URP 12 also has no TAA |
