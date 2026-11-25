@@ -1349,8 +1349,9 @@ static struct {
     void (*origExecute)(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method);
     void* origEnd;  // PreHook trampoline
     size_t cdPost, cdDepth, cdAa, cdHdr, cdProj, rdCamera, addPost, source, srcId, srcRtid, ppDesc, descW, descH;
+    bool srcIsRti;  // PostProcessPass.m_Source is a RenderTargetIdentifier, not a RenderTargetHandle
     const MethodInfo *execute, *rtiFromId;
-    Managed main, setProj, setNonJittered, reset, pixelW, pixelH;
+    Managed main, setProj, setNonJittered, reset, pixelW, pixelH, ortho;
     int depthId;
     bool hooked;
     // main thread
@@ -1383,6 +1384,12 @@ static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8
     if (g_u10.camera) U10GiveBack();  // an EndCameraRendering that never came
     bool want = camera && additional && additional[g_u10.addPost] && g_opt.forceTaa && g_opt.taa && !g_disabled &&
                 (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12) && camera == CallManaged<void*>(g_u10.main);
+    // The rebuild reconstructs positions through a perspective projection: an orthographic camera (2D games) is left alone
+    if (want && CallManaged<bool>(g_u10.ortho, camera)) {
+        static bool told;  // main thread
+        if (!told && (told = true)) Log("URP 10-13 TAA: the main camera is orthographic (2D), not supported");
+        want = false;
+    }
     float p[16] = {};
     if (want) {
         g_u10.jw = static_cast<uint32_t>(CallManaged<int>(g_u10.pixelW, camera));
@@ -1431,14 +1438,20 @@ static bool U10Textures(uint32_t w, uint32_t h) {
 static void U10Upscale(uint8_t* self, uint64_t context, void* camera) {
     uint32_t w = *reinterpret_cast<uint32_t*>(self + g_u10.ppDesc + g_u10.descW);
     uint32_t h = *reinterpret_cast<uint32_t*>(self + g_u10.ppDesc + g_u10.descH);
-    int id = *reinterpret_cast<int*>(self + g_u10.source + g_u10.srcId);
+    // URP 10's m_Source is a RenderTargetHandle (id -1: the camera target, -2: by identifier, else a name id); a
+    // RenderTargetIdentifier itself in later URP 12 builds, whose first field is its type (CameraTarget = 2).
+    constexpr int kTargetCamera = 2;
+    int id = g_u10.srcIsRti ? (*reinterpret_cast<int*>(self + g_u10.source) == kTargetCamera ? -1 : -2)
+                            : *reinterpret_cast<int*>(self + g_u10.source + g_u10.srcId);
     static bool logged;  // main thread
     if (!logged && (logged = true))
-        Log("URP 10-13 TAA %ux%u (camera %ux%u): post-processing source %s", w, h, g_u10.jw, g_u10.jh,
+        Log("URP 10-13 TAA %ux%u (camera %ux%u): post-processing source (%s) %s", w, h, g_u10.jw, g_u10.jh,
+            g_u10.srcIsRti ? "RenderTargetIdentifier" : "RenderTargetHandle",
             id == -1 ? "is the camera target: not supported" : id == -2 ? "by identifier" : "by name");
     if (id == -1 || !w || !h || !U10Textures(w, h)) return;
     Rti src{};
-    if (id == -2) memcpy(src.bytes, self + g_u10.source + g_u10.srcRtid, static_cast<size_t>(g_rt.rtiSize));
+    if (g_u10.srcIsRti) memcpy(src.bytes, self + g_u10.source, static_cast<size_t>(g_rt.rtiSize));
+    else if (id == -2) memcpy(src.bytes, self + g_u10.source + g_u10.srcRtid, static_cast<size_t>(g_rt.rtiSize));
     else src = RtiOfId(id);
     if (!g_u10.cmd) {
         void* cmd = il2cpp.objectNew(g_rt.cbClass);
@@ -1497,8 +1510,11 @@ void InstallUrp10Taa(void* cameraData) {
     g_u10.addPost = FieldOffset(FindClass(ns, "UniversalAdditionalCameraData"), "m_RenderPostProcessing", false, ok);
     g_u10.source = FieldOffset(post, "m_Source", false, ok);
     g_u10.ppDesc = FieldOffset(post, "m_Descriptor", false, ok);
-    g_u10.srcId = FieldOffset(handle, "<id>k__BackingField", true, ok);
-    g_u10.srcRtid = FieldOffset(handle, "<rtid>k__BackingField", true, ok);
+    g_u10.srcIsRti = FieldClass(post, "m_Source") == FindClass("UnityEngine.Rendering", "RenderTargetIdentifier");
+    if (!g_u10.srcIsRti) {
+        g_u10.srcId = FieldOffset(handle, "<id>k__BackingField", true, ok);
+        g_u10.srcRtid = FieldOffset(handle, "<rtid>k__BackingField", true, ok);
+    }
     g_u10.descW = FieldOffset(descriptor, "<width>k__BackingField", true, ok);
     g_u10.descH = FieldOffset(descriptor, "<height>k__BackingField", true, ok);
     g_u10.rtiFromId = MethodWithParams(FindClass("UnityEngine.Rendering", "RenderTargetIdentifier"), ".ctor", {FindClass("System", "Int32")});
@@ -1515,10 +1531,22 @@ void InstallUrp10Taa(void* cameraData) {
     Managed toId = FindManaged("UnityEngine", "Shader", "PropertyToID", 1, nullptr);
     void* name = il2cpp.stringNew ? il2cpp.stringNew("_CameraDepthTexture") : nullptr;
     g_u10.depthId = toId.found() && name ? CallManaged<int>(toId, name) : 0;
-    ok = ok && g_u10.rtiFromId && g_u10.execute && g_bt.cbCtor && g_bt.cbClear && g_u10.main.found() && g_u10.setProj.found() &&
-         g_u10.setNonJittered.found() && g_u10.reset.found() && g_u10.pixelW.found() && g_u10.pixelH.found() && g_ppMv.getProj &&
-         g_u10.depthId;
-    if (!ok) return Log("URP 10-13 Force TAA: unavailable (camera data, PostProcessPass or Camera API changed)");
+    g_u10.ortho = FindManaged("UnityEngine", "Camera", "get_orthographic", 0, "UnityEngine.Camera::get_orthographic");
+    // IL2CPP strips C# wrappers the game never calls (URP itself never sets a camera's projection): named in the log
+    struct Need { const char* name; bool found; } needs[] = {
+        {"InitializeCameraData / PostProcessPass.Execute / EndCameraRendering, camera data fields", ok},
+        {"RenderTargetIdentifier(int)", g_u10.rtiFromId != nullptr},
+        {"ScriptableRenderContext.ExecuteCommandBuffer", g_u10.execute != nullptr},
+        {"CommandBuffer() / Clear", g_bt.cbCtor && g_bt.cbClear},
+        {"Camera.main / pixelWidth / pixelHeight / orthographic", g_u10.main.found() && g_u10.pixelW.found() &&
+                                                                  g_u10.pixelH.found() && g_u10.ortho.found()},
+        {"Camera.projectionMatrix / nonJitteredProjectionMatrix setters, ResetProjectionMatrix",
+         g_u10.setProj.found() && g_u10.setNonJittered.found() && g_u10.reset.found()},
+        {"Camera.projectionMatrix / worldToCameraMatrix getters", g_ppMv.getProj != nullptr},
+        {"Shader.PropertyToID", g_u10.depthId != 0},
+    };
+    for (const Need& n : needs)
+        if (!n.found) return Log("URP 10-13 Force TAA unavailable: %s missing (stripped?)", n.name);
     g_u10.hooked = Hook(init, reinterpret_cast<void*>(&HookedU10Init), &g_u10.origInit) &&
                    Hook(execute, reinterpret_cast<void*>(&HookedU10Execute), &g_u10.origExecute) &&
                    PreHook(end, &PreU10End, &g_u10.origEnd);

@@ -90,7 +90,9 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
   back at `EndCameraRendering`; the camera data then asks for `_CameraDepthTexture` and its own FXAA / SMAA is off.
   At `PostProcessPass.Execute` the source and depth are blitted into textures of ours, camera motion is rebuilt from
   depth (shared with PPv1 / PPv2's `CameraMotionVectors`), NGX runs as DLAA and its result is blitted back, before
-  bloom and grading. A main camera with post-processing only; D3D11 / D3D12.
+  bloom and grading. A main camera with post-processing only, perspective only (the rebuild; 2D orthographic cameras
+  are left alone); D3D11 / D3D12. `PostProcessPass.m_Source` read as a `RenderTargetHandle` (URP 10) or a
+  `RenderTargetIdentifier`, whichever the build has; what IL2CPP stripped is named in the log.
 - OptiScaler tab: URP 10-13 TAA listed among the passes, with Force TAA / Bridge TAA for it; there the camera motion
   line is a status note (URP before 14 renders no motion vectors, the rebuild is the only motion), not a toggle. The
   Cameras line fits one row: the reactive mask is named only when used.
