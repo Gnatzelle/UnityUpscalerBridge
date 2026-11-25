@@ -174,6 +174,10 @@ BINDINGS = ['UnityEngine.Rendering.CommandBuffer::IssuePluginEvent', 'UnityEngin
             'PlayerLoop::GetCurrentPlayerLoopInternal', 'PlayerLoop::SetPlayerLoopInternal',
             'UnityEngine.Shader::GetGlobalTexture', 'UnityEngine.Shader::PropertyToID', 'UnityEngine.Shader::Find',
             'UnityEngine.Display::GetRenderingBuffers', 'UnityEngine.Camera::get_main',
+            # built-in Force TAA's jitter: stripped C# wrappers here stop it (Disco Elysium)
+            'UnityEngine.Camera::get_projectionMatrix', 'UnityEngine.Camera::set_projectionMatrix',
+            'UnityEngine.Camera::set_nonJitteredProjectionMatrix', 'UnityEngine.Camera::ResetProjectionMatrix',
+            'UnityEngine.Camera::get_worldToCameraMatrix', 'UnityEngine.Camera::set_depthTextureMode',
             'UnityEngine.SystemInfo::GetGraphicsDeviceType', 'UnityEngine.Time::get_frameCount']
 HOME = os.path.expanduser('~')
 
