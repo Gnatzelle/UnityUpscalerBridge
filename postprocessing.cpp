@@ -1567,7 +1567,8 @@ void InstallUrp10Taa(void* cameraData) {
     const MethodInfo* init = pipeline ? il2cpp.methodFromName(pipeline, "InitializeCameraData", 4) : nullptr;
     const MethodInfo* execute = post ? il2cpp.methodFromName(post, "Execute", 2) : nullptr;
     const MethodInfo* end = manager ? il2cpp.methodFromName(manager, "EndCameraRendering", 2) : nullptr;
-    bool ok = init && execute && end && !IsStub(init) && !IsStub(execute) && !IsStub(end) && ResolveRtApi();
+    bool ok = init && execute && end && !IsStub(init) && !IsStub(execute) && !IsStub(end);
+    bool textures = ResolveRtApi();  // logs what of it is missing
     g_u10.cdPost = FieldOffset(cameraData, "postProcessEnabled", true, ok);
     g_u10.cdDepth = FieldOffset(cameraData, "requiresDepthTexture", true, ok);
     g_u10.cdAa = FieldOffset(cameraData, "antialiasing", true, ok);
@@ -1625,9 +1626,13 @@ void InstallUrp10Taa(void* cameraData) {
          g_u10.setProj.found() && g_u10.setNonJittered.found() && g_u10.reset.found()},
         {"Camera.projectionMatrix / worldToCameraMatrix getters", g_ppMv.getProj != nullptr},
         {"Shader.PropertyToID", g_u10.depthId != 0},
+        {"textures of ours (CommandBuffer.Blit / CopyTexture, RenderTexture; see above)", textures},
     };
+    // Every missing piece in one line: a remote log should not need another round to find the next one
+    char missing[1024] = "";
     for (const Need& n : needs)
-        if (!n.found) return Log("URP 10-13 Force TAA unavailable: %s missing (stripped?)", n.name);
+        if (!n.found) strcat_s(missing, *missing ? "; " : ""), strcat_s(missing, n.name);
+    if (*missing) return Log("URP 10-13 Force TAA unavailable, missing (stripped?): %s", missing);
     g_u10.hooked = Hook(init, reinterpret_cast<void*>(&HookedU10Init), &g_u10.origInit) &&
                    Hook(execute, reinterpret_cast<void*>(&HookedU10Execute), &g_u10.origExecute) &&
                    PreHook(end, &PreU10End, &g_u10.origEnd);
