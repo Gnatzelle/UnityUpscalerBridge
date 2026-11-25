@@ -84,13 +84,20 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
 
 ## Changelog
 
-**0.4.8**
+**0.4.9**
 - URP 10-13 (no TAA, jitter or motion vectors of URP's own; Neon White, URP 10): the bridge's own TAA through
   `ForceTaa`. The main camera's projection is jittered right before `InitializeCameraData` (which copies it) and given
   back at `EndCameraRendering`; the camera data then asks for `_CameraDepthTexture` and its own FXAA / SMAA is off.
   At `PostProcessPass.Execute` the source and depth are blitted into textures of ours, camera motion is rebuilt from
   depth (shared with PPv1 / PPv2's `CameraMotionVectors`), NGX runs as DLAA and its result is blitted back, before
   bloom and grading. A main camera with post-processing only; D3D11 / D3D12.
+- OptiScaler tab: URP 10-13 TAA listed among the passes, with Force TAA / Bridge TAA for it; there the camera motion
+  line is a status note (URP before 14 renders no motion vectors, the rebuild is the only motion), not a toggle. The
+  Cameras line fits one row: the reactive mask is named only when used.
+- `tools/unity_probe.py`: what a Unity game is built with, from its files; `--report` writes one text file for a
+  remote diagnosis (engine bindings, the bridge's / OptiScaler's last session, the game's Player.log errors).
+
+**0.4.8**
 - URP 14-16 Force TAA on a camera with MSAA: MSAA is turned off before `InitializeAdditionalCameraData`, which computes
   the jitter only while `IsTemporalAAEnabled` (one sample). Turned off after it, TAA ran with no jitter (Neptunia Riders
   VS Dogoos, MSAA 2x; Nunholy). A camera left without post-processing gets its MSAA back with its own mode.
