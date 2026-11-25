@@ -397,6 +397,7 @@ void* FindClass(const char* ns, const char* name);
 size_t FieldOffset(void* klass, const char* name, bool valueType, bool& ok);
 size_t OptionalOffset(void* klass, const char* name, bool valueType);
 void* FieldClass(void* klass, const char* name);
+bool UnityVersion(int& year, int& minor, int& patch);  // runtime.cpp: UnityPlayer.dll's file version
 void* ObjectClass(void* object);  // a managed object's class
 bool IsStub(const MethodInfo* m);
 bool Hook(const MethodInfo* m, void* detour, void* original);

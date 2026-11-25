@@ -214,6 +214,7 @@ static struct {
     void *rtClass, *cbClass;
     const MethodInfo *rtCtor, *rtRandomWrite, *rtCreate, *destroy, *blitIds, *blitTexture, *blitTextureScaled, *copyIds, *rtiFromType, *rtiFromTexture;
     const MethodInfo* setHideFlags;  // Object.hideFlags: optional, keeps our textures through UnloadUnusedAssets
+    void *blitIcall, *copyIcall;     // engine bindings behind Blit(RTI, RTI) / CopyTexture(RTI, RTI), IL2CPP stripped them
     int32_t rtiSize;
     bool ok;
 } g_rt;
@@ -254,6 +255,18 @@ static bool ResolveRtApi() {
     void* vector2 = FindClass("UnityEngine", "Vector2");
     g_rt.blitTextureScaled = MethodWithParams(g_rt.cbClass, "Blit", {texture, rti, vector2, vector2});
     g_rt.copyIds = MethodWithParams(g_rt.cbClass, "CopyTexture", {rti, rti});
+    // IL2CPP stripped the C# wrappers the game never calls (POSTAL: Brain Damaged); the engine keeps the bindings. Their
+    // parameters are taken from Unity's C# reference source, read for 2020.3 and 2021.3 (identical there): other versions
+    // are not guessed. Unity 6 passes the command buffer's pointer instead and renames them.
+    int year = 0, minor = 0, patch = 0;
+    bool known = UnityVersion(year, minor, patch) && minor == 3 && (year == 2020 || year == 2021);
+    if (known && il2cpp.resolveIcall && !g_rt.blitIds)
+        g_rt.blitIcall = il2cpp.resolveIcall("UnityEngine.Rendering.CommandBuffer::Blit_Identifier_Injected");
+    if (known && il2cpp.resolveIcall && !g_rt.copyIds)
+        g_rt.copyIcall = il2cpp.resolveIcall("UnityEngine.Rendering.CommandBuffer::CopyTexture_Internal");
+    if (g_rt.blitIcall || g_rt.copyIcall)
+        Log("textures of ours: CommandBuffer %s%s%s through the engine binding (stripped, Unity %d.%d)", g_rt.blitIcall ? "Blit" : "",
+            g_rt.blitIcall && g_rt.copyIcall ? " / " : "", g_rt.copyIcall ? "CopyTexture" : "", year, minor);
     g_rt.rtiFromType = MethodWithParams(rti, ".ctor", {FindClass("UnityEngine.Rendering", "BuiltinRenderTextureType")});
     g_rt.rtiFromTexture = MethodWithParams(rti, ".ctor", {texture});
     uint32_t align = 0;
@@ -261,7 +274,7 @@ static bool ResolveRtApi() {
     struct Need { const char* name; bool found; } needs[] = {
         {"RenderTexture(w, h, depth, format, readWrite) / enableRandomWrite / Create", g_rt.rtCtor && g_rt.rtRandomWrite && g_rt.rtCreate},
         {"Object.Destroy", g_rt.destroy != nullptr},
-        {"CommandBuffer.Blit / CopyTexture", g_rt.blitIds && g_rt.blitTexture && g_rt.copyIds},
+        {"CommandBuffer.Blit / CopyTexture", (g_rt.blitIds || g_rt.blitIcall) && (g_rt.copyIds || g_rt.copyIcall)},
         {"RenderTargetIdentifier constructors", g_rt.rtiFromType && g_rt.rtiFromTexture && g_rt.rtiSize > 0 && g_rt.rtiSize <= 64},
         {"object creation", il2cpp.objectNew && il2cpp.gchandleNew},
     };
@@ -282,11 +295,21 @@ static Rti RtiOf(int builtin, void* texture) {
     return r;
 }
 static void Blit(void* cmd, Rti from, Rti to) {
-    reinterpret_cast<void (*)(void*, Rti*, Rti*, const MethodInfo*)>(Code(g_rt.blitIds))(cmd, &from, &to, g_rt.blitIds);
+    if (g_rt.blitIds)
+        return reinterpret_cast<void (*)(void*, Rti*, Rti*, const MethodInfo*)>(Code(g_rt.blitIds))(cmd, &from, &to, g_rt.blitIds);
+    // What Blit(RTI, RTI) passes: no material, pass -1, scale (1, 1), offset (0, 0), Texture2DArray.allSlices (-1), slice 0;
+    // the Vector2s go by reference (the _Injected binding)
+    float scale[2] = {1.0f, 1.0f}, offset[2] = {0.0f, 0.0f};
+    reinterpret_cast<void (*)(void*, Rti*, Rti*, void*, int, float*, float*, int, int)>(g_rt.blitIcall)(
+        cmd, &from, &to, nullptr, -1, scale, offset, -1, 0);
 }
 // Bytes as they are (same size, compatible formats): no sRGB decode / encode on the way.
 static void Copy(void* cmd, Rti from, Rti to) {
-    reinterpret_cast<void (*)(void*, Rti*, Rti*, const MethodInfo*)>(Code(g_rt.copyIds))(cmd, &from, &to, g_rt.copyIds);
+    if (g_rt.copyIds)
+        return reinterpret_cast<void (*)(void*, Rti*, Rti*, const MethodInfo*)>(Code(g_rt.copyIds))(cmd, &from, &to, g_rt.copyIds);
+    // What CopyTexture(RTI, RTI) passes: whole source (-1 x 6), whole destination (-1 x 4), mode 0x1
+    reinterpret_cast<void (*)(void*, Rti*, int, int, int, int, int, int, Rti*, int, int, int, int, int)>(g_rt.copyIcall)(
+        cmd, &from, -1, -1, -1, -1, -1, -1, &to, -1, -1, -1, -1, 0x1);
 }
 static void BlitTexture(void* cmd, void* texture, Rti to) {
     reinterpret_cast<void (*)(void*, void*, Rti*, const MethodInfo*)>(Code(g_rt.blitTexture))(cmd, texture, &to, g_rt.blitTexture);
@@ -1241,6 +1264,7 @@ void InstallBuiltinTaa() {
         {"QualitySettings.antiAliasing", g_bt.msaa.found()},
         {"Camera.FireOnPreCull/FireOnPostRender", preCull && postRender && !IsStub(preCull) && !IsStub(postRender)},
         {"textures of ours (see above)", rtApi},
+        {"CommandBuffer.Blit(Texture, RenderTargetIdentifier)", g_rt.blitTexture != nullptr},  // no engine-binding fallback
         {"RenderTexture.active", g_bt.active.found()},
         {"CommandBuffer() / Clear", g_bt.cbCtor && g_bt.cbClear},
         {"Graphics.ExecuteCommandBuffer", g_bt.execute != nullptr},

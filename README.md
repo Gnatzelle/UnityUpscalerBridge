@@ -100,6 +100,10 @@ then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
   Cameras line fits one row: the reactive mask is named only when used.
 - PPv2 Force TAA leaves the other layers alone while one runs the game's own TAA: forced onto its UI camera's layer,
   the UI ghosted (Wasteland 3, which has TAA of its own). Games without TAA of their own are forced as before.
+- IL2CPP builds that stripped `CommandBuffer.Blit(RenderTargetIdentifier, RenderTargetIdentifier)` / `CopyTexture`
+  (POSTAL: Brain Damaged): the bridge's texture copies call the engine bindings behind them (`Blit_Identifier_Injected`,
+  `CopyTexture_Internal`) with the arguments the C# wrappers pass, read from Unity's C# reference source for 2020.3 and
+  2021.3; other Unity versions are not guessed. The log's first line names the Unity version (`UnityPlayer.dll`).
 - `tools/unity_probe.py`: what a Unity game is built with, from its files; `--report` writes one text file for a
   remote diagnosis (engine bindings, the bridge's / OptiScaler's last session, the game's Player.log errors).
 

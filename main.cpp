@@ -162,7 +162,9 @@ static DWORD Install() {
                Stop("not a Unity IL2CPP or Mono game");
     if (!(g_mono ? LoadMonoExports(runtime) : LoadIl2cppExports(runtime)))
         return Log("%s exports missing", g_mono ? "Mono" : "il2cpp"), Stop("the scripting runtime's exports are missing");
-    Log("scripting backend: %s", g_mono ? "Mono" : "IL2CPP");
+    int year = 0, minor = 0, patch = 0;
+    if (UnityVersion(year, minor, patch)) Log("scripting backend: %s, Unity %d.%d.%d", g_mono ? "Mono" : "IL2CPP", year, minor, patch);
+    else Log("scripting backend: %s, Unity version unknown", g_mono ? "Mono" : "IL2CPP");
 
     // Touch nothing until Unity starts invoking managed code (runtime init done), then register this thread
     // with the runtime/GC; an unattached caller aborts with "Collecting from unknown thread".

@@ -1,5 +1,6 @@
 // runtime.cpp: IL2CPP and Mono name resolution, hooking (MinHook; Mono via its JIT callback).
 #include "bridge.h"
+#include <vector>
 
 RuntimeApi il2cpp;
 GameApi g_game;
@@ -12,6 +13,27 @@ void* FindClass(const char* ns, const char* name) {
     for (size_t i = 0; i < count; i++)
         if (void* klass = il2cpp.classFromName(il2cpp.assemblyGetImage(assemblies[i]), ns, name)) return klass;
     return nullptr;
+}
+
+// The engine's version, from UnityPlayer.dll's file version (2021.3.14.x); games before Unity 2017.2 have no
+// UnityPlayer.dll, their exe carries it. Engine bindings change their parameters between versions.
+bool UnityVersion(int& year, int& minor, int& patch) {
+    static int cached[3] = {-1, 0, 0};
+    if (cached[0] < 0) {
+        cached[0] = 0;
+        wchar_t path[MAX_PATH];
+        HMODULE player = GetModuleHandleW(L"UnityPlayer.dll");
+        DWORD handle = 0, size = GetModuleFileNameW(player, path, MAX_PATH) ? GetFileVersionInfoSizeW(path, &handle) : 0;
+        std::vector<BYTE> info(size);
+        VS_FIXEDFILEINFO* fixed = nullptr;
+        UINT len = 0;
+        if (size && GetFileVersionInfoW(path, 0, size, info.data()) &&
+            VerQueryValueW(info.data(), L"\\", reinterpret_cast<void**>(&fixed), &len) && fixed && len >= sizeof *fixed)
+            cached[0] = HIWORD(fixed->dwFileVersionMS), cached[1] = LOWORD(fixed->dwFileVersionMS),
+            cached[2] = HIWORD(fixed->dwFileVersionLS);
+    }
+    year = cached[0], minor = cached[1], patch = cached[2];
+    return year != 0;
 }
 
 // il2cpp reports value-type field offsets including the boxed object header (klass + monitor).
