@@ -324,7 +324,14 @@ def unity_log(data):
             continue
         lines = open(path, encoding='utf-8', errors='replace').read().splitlines()
         out.append(f'  {private(path)} ({len(lines)} lines):')
-        out += ['    ' + l for l in lines[:25]]  # engine version, GPU, graphics API
+        # Engine version, GPU, graphics API: up to where the engine hands over to the game's scripts, whose own lines
+        # can carry account names (Skul logged the Steam user name)
+        header = []
+        for l in lines[:25]:
+            if l.startswith('Begin MonoManager') or l.startswith('<RI>') or 'UnloadTime' in l:
+                break
+            header.append(l)
+        out += ['    ' + l for l in header]
         counts, firsts, i = {}, [], 0
         while i < len(lines):
             if not re.search(r'Exception|Error|error CS|not supported|Failed|Crash', lines[i]):
