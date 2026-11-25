@@ -61,7 +61,9 @@ def corpus(data):
             parts.append(os.path.basename(dll).encode())
             with open(dll, 'rb') as f:
                 parts.append(f.read())
-        return b'\n'.join(parts), 'Mono'
+        # Unity's legacy ".NET 3.5" runtime: <game>_Data/Mono/EmbedRuntime/mono.dll, not MonoBleedingEdge's mono-2.0-bdwgc
+        legacy = os.path.isfile(os.path.join(data, 'Mono', 'EmbedRuntime', 'mono.dll'))
+        return b'\n'.join(parts), 'Mono (legacy .NET 3.5 runtime)' if legacy else 'Mono'
     return b'', '?'
 
 
@@ -143,6 +145,9 @@ def probe(folder):
     # The verdict, in the bridge's own summary terms
     if bitness(exe) == '32-bit':
         verdict = 'not compatible: 32-bit game (OptiScaler and the bridge are 64-bit)'
+    elif 'legacy' in backend:
+        verdict = ("not compatible yet: Unity's legacy Mono runtime (mono.dll); the bridge needs IL2CPP or "
+                   "MonoBleedingEdge's mono-2.0-bdwgc.dll")
     elif backend.startswith('IL2CPP (metadata'):
         verdict = 'unknown: class names unreadable, run it and read the bridge log'
     elif hdrp:
