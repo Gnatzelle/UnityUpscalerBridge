@@ -7,42 +7,39 @@ OptiPlugin* g_optiPlugin;
 std::atomic<bool> g_optionsLoaded;
 
 // Per-game defaults, keyed by exe name: they replace the built-in defaults only, so the ini / menu still win.
+enum : unsigned { kForceTaa = 1, kOverlayUi = 2, kCameraMv = 4, kInstanceMv = 8, kGroundBody = 16 };
 static const struct GameDefaults {
     const wchar_t* exe;
+    unsigned on;  // options turned on: ForceTaa, UrpOverlayUi, CameraMotionVectors, InstanceMotionVectors, GroundBodyMotion
     const char *ppMotionVectors, *ppDepth;  // nullptr: Unity's
-    bool forceTaa;
-    bool urpOverlayUi;
-    bool cameraMotionVectors;
-    bool instanceMotionVectors;
-    bool groundBodyMotion;
 } kGames[] = {
     // The Long Dark: own merged world + weapon motion vectors and depth (CameraGlobalRT)
-    {L"tld.exe", "_MergedMotionVectorsTexture", "_MergedDepthTexture", false, false, false, false, false},
+    {L"tld.exe", 0, "_MergedMotionVectorsTexture", "_MergedDepthTexture"},
     // R.E.P.O.: PPv2 without a TAA option
-    {L"REPO.exe", nullptr, nullptr, true, false, false, false, false},
+    {L"REPO.exe", kForceTaa},
     // Touhou Dystopian (and its demo): URP 14 with FXAA on the main camera, no TAA option
-    {L"Touhou Dystopian.exe", nullptr, nullptr, true, false, false, false, false},
+    {L"Touhou Dystopian.exe", kForceTaa},
     // Shape of Dreams: URP 17 in Compatibility Mode, TAA only in its developer console, the whole UI through a
     // stacked overlay camera whose orthographic layout maps world units to screen pixels
-    {L"Shape of Dreams.exe", nullptr, nullptr, true, true, false, false, false},
+    {L"Shape of Dreams.exe", kForceTaa | kOverlayUi},
     // Risk of Rain 2: no TAA option
-    {L"Risk of Rain 2.exe", nullptr, nullptr, true, false, false, false, false},
+    {L"Risk of Rain 2.exe", kForceTaa},
     // Life is Strange: Before the Storm Remastered: PPv1 with its TAA compiled in but never selected
-    {L"Life is Strange - Before the Storm.exe", nullptr, nullptr, true, false, false, false, false},
+    {L"Life is Strange - Before the Storm.exe", kForceTaa},
     // ATLYSS: built-in pipeline, no TAA option
-    {L"ATLYSS.exe", nullptr, nullptr, true, false, false, false, false},
+    {L"ATLYSS.exe", kForceTaa},
     // Raft: PPv1 with its TAA off
-    {L"Raft.exe", nullptr, nullptr, true, false, false, false, false},
+    {L"Raft.exe", kForceTaa},
     // Kerbal Space Program: built-in pipeline, MSAA only
-    {L"KSP_x64.exe", nullptr, nullptr, true, false, false, false, false},
+    {L"KSP_x64.exe", kForceTaa},
     // shapez 2: URP 17 with off / SMAA / MSAA only (MSAA 4x by default, dropped on the forced camera); URP's motion
     // vectors are wrong on distant and decorative geometry while nothing in it has object motion of its own
-    {L"shapez 2.exe", nullptr, nullptr, true, false, true, true, false},
+    {L"shapez 2.exe", kForceTaa | kCameraMv | kInstanceMv},
     // Outer Wilds: built-in + PPv1 (old, its TAA not reachable), no TAA option, no motion vectors from Unity: the
     // rebuild follows the planet the player stands on
-    {L"OuterWilds.exe", nullptr, nullptr, true, false, false, false, true},
+    {L"OuterWilds.exe", kForceTaa | kGroundBody},
     // Subnautica: PPv1 with its TAA off; camera motion rebuilt from depth
-    {L"Subnautica.exe", nullptr, nullptr, true, false, true, false, false},
+    {L"Subnautica.exe", kForceTaa | kCameraMv},
 };
 static const GameDefaults* g_gameDefaults;
 
@@ -57,11 +54,11 @@ void ApplyGameDefaults() {
             g_gameDefaults = &g;
             if (g.ppMotionVectors) strcpy_s(g_opt.ppMotionVectors, g.ppMotionVectors);
             if (g.ppDepth) strcpy_s(g_opt.ppDepth, g.ppDepth);
-            if (g.forceTaa) g_opt.forceTaa = true;
-            if (g.urpOverlayUi) g_opt.urpOverlayUi = true;
-            if (g.cameraMotionVectors) g_opt.cameraMotionVectors = true;
-            if (g.instanceMotionVectors) g_opt.instanceMotionVectors = true;
-            if (g.groundBodyMotion) g_opt.groundBodyMotion = true;
+            if (g.on & kForceTaa) g_opt.forceTaa = true;
+            if (g.on & kOverlayUi) g_opt.urpOverlayUi = true;
+            if (g.on & kCameraMv) g_opt.cameraMotionVectors = true;
+            if (g.on & kInstanceMv) g_opt.instanceMotionVectors = true;
+            if (g.on & kGroundBody) g_opt.groundBodyMotion = true;
         }
 }
 
@@ -104,8 +101,8 @@ void LoadOptions() {
         Log("game defaults for %ls: PpMotionVectors %s, PpDepth %s, ForceTaa %d, UrpOverlayUi %d, CameraMotionVectors %d, "
             "GroundBodyMotion %d (now %s, %s, %d, %d, %d, %d)",
             g_gameDefaults->exe, g_gameDefaults->ppMotionVectors ? g_gameDefaults->ppMotionVectors : "Unity's",
-            g_gameDefaults->ppDepth ? g_gameDefaults->ppDepth : "Unity's", g_gameDefaults->forceTaa,
-            g_gameDefaults->urpOverlayUi, g_gameDefaults->cameraMotionVectors, g_gameDefaults->groundBodyMotion,
+            g_gameDefaults->ppDepth ? g_gameDefaults->ppDepth : "Unity's", !!(g_gameDefaults->on & kForceTaa),
+            !!(g_gameDefaults->on & kOverlayUi), !!(g_gameDefaults->on & kCameraMv), !!(g_gameDefaults->on & kGroundBody),
             g_opt.ppMotionVectors, g_opt.ppDepth, g_opt.forceTaa.load(), g_opt.urpOverlayUi.load(),
             g_opt.cameraMotionVectors.load(), g_opt.groundBodyMotion.load());
 }
