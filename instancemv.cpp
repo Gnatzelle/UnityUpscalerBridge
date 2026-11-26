@@ -32,7 +32,7 @@ struct
     Managed transformOf, positionOf;
     void* passName; // "MotionVectors", kept alive by a GC handle
     bool installed;
-} g;
+} g_im;
 
 struct Mat
 {
@@ -119,7 +119,7 @@ bool Plausible(const Track& t, size_t j, float d2)
     return !still || d2 <= kStart * kStart;
 }
 
-Vec Raw(const Track& t, size_t i)
+Vec PreviousPosition(const Track& t, size_t i)
 {
     const float* m = t.previous[i].m;
     return { m[12], m[13], m[14] };
@@ -208,7 +208,7 @@ int Match(Track& t, const float* m, size_t index, bool camera, Vec shift)
     if (t.previous.empty())
         return -1;
     auto predicted = [&](size_t i) { return Predicted(t, i); };
-    auto raw = [&](size_t i) { return Raw(t, i); };
+    auto raw = [&](size_t i) { return PreviousPosition(t, i); };
     if (!t.predicted.built)
         Build(t.predicted, t.previous.size(), predicted);
     Vec here { m[12], m[13], m[14] };
@@ -236,16 +236,16 @@ void* NativeOf(void* object);
 bool CameraShift(void* camera, int frame, Vec& shift)
 {
     void* native = NativeOf(camera);
-    if (!native || !g.transformOf.found() || !g.positionOf.found())
+    if (!native || !g_im.transformOf.found() || !g_im.positionOf.found())
         return false;
     CameraState& c = g_cameras[native];
     if (c.frame != frame)
     {
-        void* transform = NativeOf(CallManaged<void*>(g.transformOf, camera));
+        void* transform = NativeOf(CallManaged<void*>(g_im.transformOf, camera));
         if (!transform)
             return false;
         Vec now {};
-        CallManaged<void>(g.positionOf, transform, &now);
+        CallManaged<void>(g_im.positionOf, transform, &now);
         c.hasPrevious = c.frame == frame - 1;
         c.previous = c.position, c.position = now, c.frame = frame;
     }
@@ -257,7 +257,7 @@ bool CameraShift(void* camera, int frame, Vec& shift)
 
 void* NativeOf(void* object)
 {
-    return object ? *reinterpret_cast<void**>(static_cast<uint8_t*>(object) + g.cachedPtr) : nullptr;
+    return object ? *reinterpret_cast<void**>(static_cast<uint8_t*>(object) + g_im.cachedPtr) : nullptr;
 }
 
 bool HasMotionPass(void* material)
@@ -266,13 +266,13 @@ bool HasMotionPass(void* material)
     auto it = g_hasPass.find(native);
     if (it != g_hasPass.end())
         return it->second;
-    bool has = CallManaged<int>(g.findPass, material, g.passName) >= 0;
+    bool has = CallManaged<int>(g_im.findPass, material, g_im.passName) >= 0;
     g_hasPass[native] = has;
     static int logged;
     if (logged < 24 && ++logged)
     {
         char name[96];
-        Ascii(g.getName.found() ? CallManaged<void*>(g.getName, material) : nullptr, name, sizeof name);
+        Ascii(g_im.getName.found() ? CallManaged<void*>(g_im.getName, material) : nullptr, name, sizeof name);
         Log("instance motion vectors: material \"%s\" %s", name,
             has ? "has a MotionVectors pass" : "has no MotionVectors pass, left as is");
     }
@@ -305,14 +305,14 @@ void HookedRenderInstanced(uint8_t* rparams, void* mesh, int submesh, uint8_t* d
     // A plain Matrix4x4 array (size 64, objectToWorld at 0, no previous matrix), and the option on.
     if (!g_opt.instanceMotionVectors || g_disabled || !rparams || !mesh || !data || !layout || count == 0 ||
         layout[0] != 64 || layout[1] != 0 || layout[2] != -1)
-        return g.orig(rparams, mesh, submesh, data, layout, count, method);
-    void* material = *reinterpret_cast<void**>(rparams + g.material);
+        return g_im.orig(rparams, mesh, submesh, data, layout, count, method);
+    void* material = *reinterpret_cast<void**>(rparams + g_im.material);
     if (!material || !HasMotionPass(material))
     {
         g_stats.skippedMaterials++;
-        return g.orig(rparams, mesh, submesh, data, layout, count, method);
+        return g_im.orig(rparams, mesh, submesh, data, layout, count, method);
     }
-    int frame = CallManaged<int>(g.frameCount);
+    int frame = CallManaged<int>(g_im.frameCount);
     if (frame != g_frame)
         NewFrame(frame);
     Track& t = g_tracks[{ NativeOf(mesh), NativeOf(material), submesh }];
@@ -331,7 +331,7 @@ void HookedRenderInstanced(uint8_t* rparams, void* mesh, int submesh, uint8_t* d
     auto* out = reinterpret_cast<Mat*>(pairs.get());
     size_t first = t.current.size(); // this draw's place among the track's instances this frame
     Vec shift {};
-    void* camera = *reinterpret_cast<void**>(rparams + g.camera);
+    void* camera = *reinterpret_cast<void**>(rparams + g_im.camera);
     bool cameraKnown = camera && CameraShift(camera, frame, shift);
     for (uint32_t i = 0; i < count; i++)
     {
@@ -353,13 +353,13 @@ void HookedRenderInstanced(uint8_t* rparams, void* mesh, int submesh, uint8_t* d
     t.current.insert(t.current.end(), in, in + count);
     g_stats.draws++, g_stats.instances += count;
     int32_t pairLayout[4] = { 128, 0, 64, -1 }; // a plain matrix array has no rendering layer mask either
-    *reinterpret_cast<int32_t*>(rparams + g.motionMode) = kMotionObject;
+    *reinterpret_cast<int32_t*>(rparams + g_im.motionMode) = kMotionObject;
     uint8_t* handed = pairs.get();
     g_arena[frame % 3].push_back(std::move(pairs));
     static bool logged;
     if (!logged && (logged = true))
         Log("instance motion vectors: instanced draws get the previous frame's matrices (first: %u instances)", count);
-    g.orig(rparams, mesh, submesh, handed, pairLayout, count, method);
+    g_im.orig(rparams, mesh, submesh, handed, pairLayout, count, method);
 }
 
 } // namespace
@@ -372,27 +372,27 @@ void InstallInstanceMotion()
         graphics ? il2cpp.methodFromName(graphics, "Internal_RenderMeshInstanced", 6) : nullptr;
     bool ok = internal && !IsStub(internal) && il2cpp.stringNew && il2cpp.gchandleNew;
     void* rparams = FindClass("UnityEngine", "RenderParams");
-    g.motionMode = FieldOffset(rparams, "<motionVectorMode>k__BackingField", true, ok);
-    g.material = FieldOffset(rparams, "<material>k__BackingField", true, ok);
-    g.camera = FieldOffset(rparams, "<camera>k__BackingField", true, ok);
-    g.cachedPtr = FieldOffset(FindClass("UnityEngine", "Object"), "m_CachedPtr", false, ok);
-    g.frameCount = FindManaged("UnityEngine", "Time", "get_frameCount", 0, "UnityEngine.Time::get_frameCount");
-    g.findPass = FindManaged("UnityEngine", "Material", "FindPass", 1, nullptr);
-    g.getName = FindManaged("UnityEngine", "Object", "get_name", 0, nullptr);
-    g.transformOf = FindManaged("UnityEngine", "Component", "get_transform", 0, nullptr);
-    g.positionOf = FindManaged("UnityEngine", "Transform", "get_position_Injected", 2,
-                               "UnityEngine.Transform::get_position_Injected");
-    ok = ok && g.frameCount.found() && g.findPass.found();
+    g_im.motionMode = FieldOffset(rparams, "<motionVectorMode>k__BackingField", true, ok);
+    g_im.material = FieldOffset(rparams, "<material>k__BackingField", true, ok);
+    g_im.camera = FieldOffset(rparams, "<camera>k__BackingField", true, ok);
+    g_im.cachedPtr = FieldOffset(FindClass("UnityEngine", "Object"), "m_CachedPtr", false, ok);
+    g_im.frameCount = FindManaged("UnityEngine", "Time", "get_frameCount", 0, "UnityEngine.Time::get_frameCount");
+    g_im.findPass = FindManaged("UnityEngine", "Material", "FindPass", 1, nullptr);
+    g_im.getName = FindManaged("UnityEngine", "Object", "get_name", 0, nullptr);
+    g_im.transformOf = FindManaged("UnityEngine", "Component", "get_transform", 0, nullptr);
+    g_im.positionOf = FindManaged("UnityEngine", "Transform", "get_position_Injected", 2,
+                                  "UnityEngine.Transform::get_position_Injected");
+    ok = ok && g_im.frameCount.found() && g_im.findPass.found();
     if (ok)
     {
-        g.passName = il2cpp.stringNew("MotionVectors");
-        ok = g.passName && il2cpp.gchandleNew(g.passName, false);
+        g_im.passName = il2cpp.stringNew("MotionVectors");
+        ok = g_im.passName && il2cpp.gchandleNew(g_im.passName, false);
     }
-    g.installed = ok && Hook(internal, reinterpret_cast<void*>(&HookedRenderInstanced), &g.orig);
-    Log("instance motion vectors: %s%s", g.installed ? "available (InstanceMotionVectors)" : "unavailable",
-        g.installed && !(g.transformOf.found() && g.positionOf.found())
+    g_im.installed = ok && Hook(internal, reinterpret_cast<void*>(&HookedRenderInstanced), &g_im.orig);
+    Log("instance motion vectors: %s%s", g_im.installed ? "available (InstanceMotionVectors)" : "unavailable",
+        g_im.installed && !(g_im.transformOf.found() && g_im.positionOf.found())
             ? ", camera position unreadable: camera-attached backdrops not matched"
             : "");
 }
 
-bool InstanceMotionAvailable() { return g.installed; }
+bool InstanceMotionAvailable() { return g_im.installed; }

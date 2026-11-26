@@ -443,8 +443,8 @@ const MethodInfo* FindHandleToRenderTexture(void* textureHandle)
 
 // Hooks `name` and its Internal* body `internalName` (see g_up); counts the hooks that took.
 template <typename Fn>
-static int HookBoth(void* klass, const char* name, const char* internalName, int params, void* detour0, void* detour1,
-                    Fn* originals)
+static int HookWrapperAndInternal(void* klass, const char* name, const char* internalName, int params, void* detour0,
+                                  void* detour1, Fn* originals)
 {
     int n = 0;
     const MethodInfo* outer = il2cpp.methodFromName(klass, name, params);
@@ -501,8 +501,8 @@ static bool InstallDrsHook(void* dlssPass)
     g_up.pixelWidth = il2cpp.methodFromName(camera, "get_pixelWidth", 0);
     g_up.pixelHeight = il2cpp.methodFromName(camera, "get_pixelHeight", 0);
     return ok && g_up.pixelWidth && g_up.pixelHeight &&
-           HookBoth(dlssPass, name, internalName, -1, reinterpret_cast<void*>(&HookedSetupDrs<0>),
-                    reinterpret_cast<void*>(&HookedSetupDrs<1>), g_up.origDrs) > 0;
+           HookWrapperAndInternal(dlssPass, name, internalName, -1, reinterpret_cast<void*>(&HookedSetupDrs<0>),
+                                  reinterpret_cast<void*>(&HookedSetupDrs<1>), g_up.origDrs) > 0;
 }
 
 static bool InstallLateDlssPass(void* hdrp, void* dlssPass)
@@ -575,15 +575,16 @@ static void InstallUpscalerHooks(void* hdrp, const char* ns)
         g_up.dlssExposure = OptionalOffset(params, "preExposure", true);
         g_up.dlssCam = FieldOffset(params, "hdCamera", true, ok);
         dlss = g_up.dlssHooked =
-            ok && HookBoth(dlssPass, "Render", "InternalNVIDIARender", 3, reinterpret_cast<void*>(&HookedDlssRender<0>),
-                           reinterpret_cast<void*>(&HookedDlssRender<1>), g_up.origDlss) > 0;
+            ok && HookWrapperAndInternal(dlssPass, "Render", "InternalNVIDIARender", 3,
+                                         reinterpret_cast<void*>(&HookedDlssRender<0>),
+                                         reinterpret_cast<void*>(&HookedDlssRender<1>), g_up.origDlss) > 0;
     }
     if (dlss)
     {                                     // these lean on the bridged DLSSPass.Render, so only with it
         sized = InstallDrsHook(dlssPass); // without it forced DLSS runs at whatever scale the game sets
-        frames = HookBoth(dlssPass, "BeginFrame", "InternalNVIDIABeginFrame", 1,
-                          reinterpret_cast<void*>(&HookedBeginFrame<0>), reinterpret_cast<void*>(&HookedBeginFrame<1>),
-                          g_up.origBeginFrame) > 0;
+        frames = HookWrapperAndInternal(dlssPass, "BeginFrame", "InternalNVIDIABeginFrame", 1,
+                                        reinterpret_cast<void*>(&HookedBeginFrame<0>),
+                                        reinterpret_cast<void*>(&HookedBeginFrame<1>), g_up.origBeginFrame) > 0;
         optimal = InstallOptimalSettingsHook();
         const MethodInfo* setup = il2cpp.methodFromName(dlssPass, "SetupFeature", -1);
         forced = setup && !IsStub(setup) &&
@@ -600,9 +601,9 @@ static void InstallUpscalerHooks(void* hdrp, const char* ns)
     {
         bool fok = true;
         g_up.fsr2Cam = FieldOffset(il2cpp.classFromType(il2cpp.methodGetParam(fsr2Render, 0)), "hdCamera", true, fok);
-        fsr2 =
-            fok && HookBoth(fsr2Pass, "Render", "InternalAMDRender", 3, reinterpret_cast<void*>(&HookedFsr2Render<0>),
-                            reinterpret_cast<void*>(&HookedFsr2Render<1>), g_up.origFsr2) > 0;
+        fsr2 = fok && HookWrapperAndInternal(fsr2Pass, "Render", "InternalAMDRender", 3,
+                                             reinterpret_cast<void*>(&HookedFsr2Render<0>),
+                                             reinterpret_cast<void*>(&HookedFsr2Render<1>), g_up.origFsr2) > 0;
     }
     Log("HDRP upscalers: DLSSPass.Render %s, DLSS availability %s, DLSS sizing %s, BeginFrame %s, "
         "NVIDIA GetOptimalSettings %s, STP %s, FSR2Pass.Render %s "
