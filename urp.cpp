@@ -794,7 +794,7 @@ static void InstallUrp14Taa(void* cameraData) {
     void* taa = FindClass(ns, "TemporalAA");
     const MethodInfo* execute = taa ? il2cpp.methodFromName(taa, "ExecutePass", 6) : nullptr;
     g_found.urp = execute ? 14 : 13;
-    if (!execute) {  // the bridge's own TAA instead (postprocessing.cpp)
+    if (!execute) {  // the bridge's own TAA instead (urp10.cpp)
         Log("URP before 14: no TAA, jitter or motion vectors of its own");
         return InstallUrp10Taa(cameraData);
     }

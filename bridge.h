@@ -23,7 +23,8 @@
 //
 // bridge.h: what the modules share. main.cpp (install thread, logging, DllMain), runtime.cpp (IL2CPP / Mono name
 // resolution and hooking), ngx.cpp (NGX and the D3D11/D3D12 evaluation), ngx_vk.cpp (Vulkan), hdrp.cpp (HDRP and TND),
-// postprocessing.cpp (Post Processing Stack v1/v2, built-in pipeline), urp.cpp (URP STP, TAA, Force TAA, TAA
+// ppv2.cpp / ppv1.cpp (Post Processing Stack v2 / v1), builtin_taa.cpp (built-in pipeline Force TAA), urp10.cpp (URP
+// 10-13 Force TAA), unity.h / unity.cpp (their shared managed helpers), urp.cpp (URP STP, TAA, Force TAA, TAA
 // upscaling, Compatibility Mode, stacked cameras), optiscaler.cpp (options, per-game defaults, menu tab, OptiPatcher exports), pure.h (conversion rules,
 // checked by selftest.cpp at build time).
 #pragma once
@@ -418,27 +419,32 @@ bool HdrpStpHooked();
 bool HdrpTaaHooked();
 bool Fsr1SwapAvailable();
 const MethodInfo* FindHandleToRenderTexture(void* textureHandle);
-// postprocessing.cpp
+// unity.cpp (the rest of its helpers: unity.h)
 bool ResolveGlobalTextureApi();  // install thread: Shader.PropertyToID / GetGlobalTexture available
 int ShaderPropertyId(const char* name);  // main thread
 void* GlobalNative(int id);  // native texture set globally under `id`, or null (main thread)
 bool TextureSize(void* native, uint32_t& w, uint32_t& h, bool& hdr);  // D3D11 / D3D12 textures
+// ppv2.cpp
 void InstallPpv2Hooks();
-void InstallPpv1Hooks();
 bool Ppv2Hooked();
+bool Ppv2RebuildAvailable();  // PPv2 TAA with CameraMotionVectors (camera matrices found)
+bool ForceTaaAvailable();
+// ppv1.cpp
+void InstallPpv1Hooks();
 bool Ppv1Hooked();
 bool Ppv1RebuildAvailable();  // PPv1 TAA with CameraMotionVectors (camera matrices found, SetProjectionMatrix hooked)
-bool Ppv2RebuildAvailable();  // PPv2 TAA with CameraMotionVectors (camera matrices found)
+bool Ppv1Forceable();  // Force TAA can turn v1's own TAA on
+bool Ppv1TaaRecent();  // main thread: v1's own TAA ran within the last second (built-in TAA stays out)
+// urp10.cpp
 void InstallUrp10Taa(void* cameraData);  // URP 10-13 Force TAA: jitter, depth rebuild, NGX before post-processing
 bool Urp10TaaHooked();
 const char* SrpRunning();  // hudless.cpp: the running scriptable pipeline asset's class, null if none ran
-bool Ppv1Forceable();  // Force TAA can turn v1's own TAA on
+// builtin_taa.cpp
 void InstallBuiltinTaa();  // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)
 bool BuiltinTaaHooked();
 bool GroundBodyAvailable();  // the game has the ground body API built-in TAA's motion rebuild can follow (Outer Wilds)
 const char* ScattererNote();  // KSP's Scatterer mod: its TAA / SMAA state for the menu, null without it
 void BuiltinTaaOnMainThread(const MethodInfo* invoked);  // from runtime_invoke: Force TAA's MSAA change
-bool ForceTaaAvailable();
 // urp.cpp
 void InstallUrpHooks();
 bool UrpStpHooked();

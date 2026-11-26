@@ -50,6 +50,10 @@ docs/CHANGELOG.md        the README's changelog (about 220 of its 304 lines)
 
 ## Steps, by value against risk
 
+Progress (2026-11-26): steps 1 and 2 done as one move (string literals of the build unchanged). Left out of them, not
+pure moves: Scatterer and the ground body stay in builtin_taa.cpp; the `Needs` helper, one `CameraApi`, and merging
+`LogCamera` / `U10LogCamera`, `IsViewCamera` / `U10IsView`, the other `Halton`s.
+
 1. Extract `unity.h/.cpp` from postprocessing.cpp (unblocks the rest; drop `static`, move; `g_bt.cbCtor/cbClear` to the
    shared command-buffer helper).
 2. Split `urp10.cpp`, then `builtin_taa.cpp`, `ppv1.cpp`, `ppv2.cpp`; Scatterer and ground body to `games.cpp`.

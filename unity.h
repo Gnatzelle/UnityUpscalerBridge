@@ -1,0 +1,68 @@
+// unity.h: managed-side helpers shared by ppv2.cpp, ppv1.cpp, builtin_taa.cpp and urp10.cpp (unity.cpp): global
+// textures, textures of ours (RenderTextures and command-buffer blits), camera matrices.
+#pragma once
+#include "bridge.h"
+
+// Global textures: Shader.PropertyToID / GetGlobalTexture(int), RenderTexture.GetNativeDepthBufferPtr
+struct GlobalTextureApi {
+    const MethodInfo* propertyToId;                       // Shader.PropertyToID(string)
+    void* propertyToIdIcall;
+    const MethodInfo* getGlobal;                          // Shader.GetGlobalTexture(int)
+    void* getGlobalIcall;  // its native binding, when IL2CPP stripped the managed method
+    const MethodInfo* depthBufferPtr;                     // RenderTexture.GetNativeDepthBufferPtr()
+    int mvId, depthId;
+    bool mvNamed, depthNamed;  // configured names differing from Unity's
+};
+extern GlobalTextureApi g_gt;
+void EnsureGlobalIds();  // main thread, once: the configured motion-vector / depth names as ids
+bool HasGlobalTexture();
+void* GlobalTexture(int id);
+void* GlobalDepthNative(int id);
+
+// Textures of ours: RenderTextures filled by blits in the engine's command buffer
+struct RtApi {
+    void *rtClass, *cbClass;
+    const MethodInfo *rtCtor, *rtRandomWrite, *rtCreate, *destroy, *blitIds, *blitTexture, *blitTextureScaled, *copyIds, *rtiFromType, *rtiFromTexture;
+    const MethodInfo* setHideFlags;  // Object.hideFlags: optional, keeps our textures through UnloadUnusedAssets
+    void *blitIcall, *copyIcall;     // engine bindings behind Blit(RTI, RTI) / CopyTexture(RTI, RTI), IL2CPP stripped them
+    const MethodInfo *cbCtor, *cbClear;                  // CommandBuffer() / Clear
+    const MethodInfo *getWidth, *getHeight, *getFormat;  // RenderTexture getters, all three or none (TextureInput)
+    int32_t rtiSize;
+    bool ok;
+};
+extern RtApi g_rt;
+constexpr int kCameraTarget = 2, kDepth = 3, kMotionVectors = 15;  // BuiltinRenderTextureType
+constexpr int kArgbHalf = 2, kRgHalf = 13, kRFloat = 14;           // RenderTextureFormat
+// A RenderTargetIdentifier (by value: callers pass a pointer to this copy) from a built-in target or a texture.
+struct Rti {
+    uint8_t bytes[64];
+};
+const MethodInfo* MethodWithParams(void* klass, const char* name, std::initializer_list<void*> params);
+bool ResolveRtApi();
+Rti RtiOf(int builtin, void* texture);
+void Blit(void* cmd, Rti from, Rti to);
+void Copy(void* cmd, Rti from, Rti to);
+void BlitTexture(void* cmd, void* texture, Rti to);
+void BlitTextureFlipped(void* cmd, void* texture, Rti to);
+bool Alive(void* object);
+void* NewTexture(uint32_t w, uint32_t h, int format, bool randomWrite, uintptr_t& handle);
+void FreeTexture(void*& rt, uintptr_t& handle);
+bool EnsureCommandBuffer(void*& cmd, uintptr_t& handle);
+void ClearCommandBuffer(void* cmd);
+void* TextureInput(void* texture, uint32_t& w, uint32_t& h, bool& hdr, bool depthGlobal = false);
+int Renderer();  // main thread: UnityGfxRenderer, cached
+
+// Camera matrices: PPv1 / PPv2 CameraMotionVectors, URP 10-13 Force TAA, built-in TAA
+struct CameraMatrices {
+    const MethodInfo *getProj, *getNonJittered, *getView;  // Camera.projectionMatrix / nonJittered / worldToCameraMatrix
+    Mat4 proj, projJittered, view, prevProj, prevView;
+    void *captured, *prevCamera;  // the camera this frame's matrices are for (until its frame is filled), last frame's
+};
+extern CameraMatrices g_ppMv;
+float Halton(unsigned i, unsigned base);
+void GetMatrix(const MethodInfo* getter, void* camera, float m[16]);
+void ToMat(const float m[16], Mat4 out, bool gpu);
+void PpCaptureMatrices(void* camera);
+void PpFillRebuild(Frame& f, void* camera, const char* label, bool always = false);
+void ResolvePpMatrices();
+void Ascii(void* str, char* out, size_t size);
