@@ -55,6 +55,11 @@ pure moves: Scatterer and the ground body stay in builtin_taa.cpp; the `Needs` h
 `LogCamera` / `U10LogCamera`, `IsViewCamera` / `U10IsView`, the other `Halton`s.
 Steps 3 and 4 done the same day. Copy events stayed in ngx.cpp: they record into its D3D12 command lists (`g_d12`).
 bridge.h's ngx.cpp declarations sat under `// mvfix.cpp` with comments on the wrong lines; regrouped.
+Then the trimmed rest (chosen over the full plan): kGames flags, four icall pairs through `Managed`, bridge.h labels.
+Dropped: the bridge.h split, the urp.cpp split (until a new URP version needs it), status.cpp / options.cpp, the
+status struct, and merging the camera helpers (they share a seen-once table only; their scoring differs and URP
+10-13's is still changing for COCOON). There are no other `Halton`s. The `_Injected` and version-gated bindings stay
+hand-rolled.
 
 1. Extract `unity.h/.cpp` from postprocessing.cpp (unblocks the rest; drop `static`, move; `g_bt.cbCtor/cbClear` to the
    shared command-buffer helper).

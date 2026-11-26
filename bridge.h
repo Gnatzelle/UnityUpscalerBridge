@@ -314,7 +314,10 @@ void InstallHudless();           // install thread, attached
 void HudlessFrameStart();        // main thread, first step of the frame
 void* HudlessForEvaluate(bool* flipped);  // render thread: this frame's texture (D3D11/D3D12 resource), or null; flipped: upside down
 const char* HudlessStatus(char* buf, size_t size);
-void LogCompatSummary();                            // logs it when it changed
+const char* SrpRunning();  // the running scriptable pipeline asset's class, null if none ran
+
+// main.cpp, optiscaler.cpp, ngx.cpp: shared state
+void LogCompatSummary();                            // optiscaler.cpp: logs CompatSummary when it changed
 extern const char* g_disabledWhy;  // string literal
 extern int g_disabledResult;
 extern wchar_t g_logPath[MAX_PATH];
@@ -440,7 +443,6 @@ bool Ppv1TaaRecent();  // main thread: v1's own TAA ran within the last second (
 // urp10.cpp
 void InstallUrp10Taa(void* cameraData);  // URP 10-13 Force TAA: jitter, depth rebuild, NGX before post-processing
 bool Urp10TaaHooked();
-const char* SrpRunning();  // hudless.cpp: the running scriptable pipeline asset's class, null if none ran
 // builtin_taa.cpp
 void InstallBuiltinTaa();  // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)
 bool BuiltinTaaHooked();
