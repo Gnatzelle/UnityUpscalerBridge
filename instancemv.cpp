@@ -280,20 +280,6 @@ void* NativeOf(void* object)
     return object ? *reinterpret_cast<void**>(static_cast<uint8_t*>(object) + g.cachedPtr) : nullptr;
 }
 
-// A managed string as ASCII, for the log.
-void StringAscii(void* s, char* out, size_t size)
-{
-    out[0] = 0;
-    if (!s || size < 2)
-        return;
-    int n = *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(s) + kStringLength);
-    auto* chars = reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(s) + kStringChars);
-    size_t i = 0;
-    for (; i < static_cast<size_t>(n) && i + 1 < size; i++)
-        out[i] = chars[i] < 128 ? static_cast<char>(chars[i]) : '?';
-    out[i] = 0;
-}
-
 bool HasMotionPass(void* material)
 {
     void* native = NativeOf(material);
@@ -306,7 +292,7 @@ bool HasMotionPass(void* material)
     if (logged < 24 && ++logged)
     {
         char name[96];
-        StringAscii(g.getName.found() ? CallManaged<void*>(g.getName, material) : nullptr, name, sizeof name);
+        Ascii(g.getName.found() ? CallManaged<void*>(g.getName, material) : nullptr, name, sizeof name);
         Log("instance motion vectors: material \"%s\" %s", name,
             has ? "has a MotionVectors pass" : "has no MotionVectors pass, left as is");
     }

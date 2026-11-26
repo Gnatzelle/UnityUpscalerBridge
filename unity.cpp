@@ -463,7 +463,7 @@ void ResolvePpMatrices()
         g_ppMv.getProj = g_ppMv.getNonJittered = g_ppMv.getView = nullptr;
 }
 
-// A managed string's UTF-16 characters (Mono and IL2CPP: length at 0x10, characters at 0x14), ASCII only.
+// A managed string as ASCII ('?' for anything else), for the log.
 void Ascii(void* str, char* out, size_t size)
 {
     size_t n = 0;

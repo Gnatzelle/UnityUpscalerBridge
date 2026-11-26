@@ -468,7 +468,8 @@ bool ResolveGlobalTextureApi();         // install thread: Shader.PropertyToID /
 int ShaderPropertyId(const char* name); // main thread
 void* GlobalNative(int id);             // native texture set globally under `id`, or null (main thread)
 bool TextureSize(void* native, uint32_t& w, uint32_t& h, bool& hdr); // D3D11 / D3D12 textures
-void* NativeDepthBuffer(void* renderTexture); // main thread; RenderTexture.GetNativeDepthBufferPtr
+void* NativeDepthBuffer(void* renderTexture);            // main thread; RenderTexture.GetNativeDepthBufferPtr
+void Ascii(void* managedString, char* out, size_t size); // '?' for anything not ASCII
 // ppv2.cpp
 void InstallPpv2Hooks();
 bool Ppv2Hooked();

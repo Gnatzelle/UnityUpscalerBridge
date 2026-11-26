@@ -69,4 +69,3 @@ void ToMat(const float m[16], Mat4 out, bool gpu);
 void PpCaptureMatrices(void* camera);
 void PpFillRebuild(Frame& f, void* camera, const char* label, bool always = false);
 void ResolvePpMatrices();
-void Ascii(void* str, char* out, size_t size);
