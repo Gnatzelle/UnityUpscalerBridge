@@ -30,13 +30,13 @@ bool ResolveGlobalTextureApi() {
     return ok = g_gt.propertyToId.found() && il2cpp.stringNew;
 }
 
-// The configured motion-vector / depth names as shader property ids; main thread, once.
 // Shader.PropertyToID(name); main thread, after ResolveGlobalTextureApi.
 int ShaderPropertyId(const char* name) {
     void* text = il2cpp.stringNew(name);
     return CallManaged<int>(g_gt.propertyToId, text);
 }
 
+// The configured motion-vector / depth names as shader property ids; main thread, once.
 void EnsureGlobalIds() {
     static bool done;
     if (done) return;
@@ -207,8 +207,6 @@ void Copy(void* cmd, Rti from, Rti to) {
 void BlitTexture(void* cmd, void* texture, Rti to) {
     reinterpret_cast<void (*)(void*, void*, Rti*, const MethodInfo*)>(Code(g_rt.blitTexture))(cmd, texture, &to, g_rt.blitTexture);
 }
-// Upside down: uv * (1, -1) + (0, 1). Vector2 (8 bytes) goes by value in one register. Without that overload (stripped
-// by IL2CPP), as it is.
 // Upside down: uv * (1, -1) + (0, 1); a texture source only (from the backbuffer Unity copies and ignores the scale).
 // Vector2 (8 bytes) goes by value in one register. Without that overload (stripped by IL2CPP), as it is.
 void BlitTextureFlipped(void* cmd, void* texture, Rti to) {

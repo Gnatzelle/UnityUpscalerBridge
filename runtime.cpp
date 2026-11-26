@@ -392,6 +392,7 @@ void* FieldClass(void* klass, const char* name) {
 bool IsStub(const MethodInfo* m) {
     if (g_mono) return false;  // the JIT compiles each method on its own, nothing is folded
     auto c = static_cast<const uint8_t*>(m->methodPointer);
+    if (!c) return true;  // no code to call: as good as a stub (the engine binding is tried instead)
     // ret / ret 0 / xor|mov al|eax; ret
     return c[0] == 0xC3 || c[0] == 0xC2 || (c[2] == 0xC3 && (c[0] == 0xB0 || (c[0] >= 0x30 && c[0] <= 0x33)));
 }
