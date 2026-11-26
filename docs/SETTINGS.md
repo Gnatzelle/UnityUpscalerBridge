@@ -1,0 +1,33 @@
+# Settings
+
+The same options appear in the bridge's tab in OptiScaler's menu (OptiScaler builds with the plugin API) and in
+`UnityUpscalerBridge.ini`, whose comments describe each one.
+
+All keys live in `UnityUpscalerBridge.ini` (section `[Plugin.UnityUpscalerBridge]`); the same keys in OptiScaler.ini's
+section of that name are used when the plugin's own ini doesn't set them. `auto` means the default; a few games have
+their own defaults.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `BridgeTaa` | true | Route TAA (HDRP, URP 14-17, PPv1, PPv2) |
+| `BridgeFsr2` | true | Route HDRP's FSR 2 pass |
+| `BridgeStp` | true | Route STP (HDRP, URP 17) |
+| `ForceTaa` | false | Turn TAA on in URP 14-17 / PPv2 games without it (URP: MSAA off on the forced camera), or add TAA to the main camera of built-in games (not with MSAA) |
+| `UrpRenderScale` | 1.0 | URP TAA upscaling: render scale, 0.33 (1/3) - 1.0; 1.0 is off. Values like 0.67 snap to the exact ratio (1/1.5) |
+| `UrpStackTaa` | true | URP 17: TAA also on base cameras with stacked overlay cameras, and with dynamic resolution allowed at 100% (not with STP) |
+| `UrpOverlayUi` | false | URP TAA upscaling: stacked UI cameras' canvases switched to Screen Space - Overlay, drawn at output resolution (only canvases whose UI camera maps world units to pixels) |
+| `CameraMotionVectors` | false | URP 17, PPv1 and PPv2 TAA, D3D11 / D3D12: every pixel's motion vectors rebuilt from depth and the camera's movement, for games whose own are wrong (URP 17: object motion is kept with `InstanceMotionVectors`, else dropped; PPv1 / PPv2: dropped) |
+| `InstanceMotionVectors` | false | URP 17: objects drawn with `Graphics.RenderMeshInstanced` and no previous transform get last frame's (matched instance by instance), so URP draws their own motion; materials need a MotionVectors pass |
+| `GroundBodyMotion` | false | Built-in Force TAA without motion vectors from Unity: the camera motion rebuilt from depth is measured on the body the player stands on (planet, ship), which moves through the world. Outer Wilds only (its player controller's ground body); on by default there |
+| `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
+| `ReactiveMask` | false | HDRP 14+: hand HDRP's mask of materials excluded from TAA to OptiScaler (DLSS bias mask, FSR / XeSS reactive mask) |
+| `Fsr1ToTaau` | false | HDRP: replace FSR 1 with a temporal upscale (experimental) |
+| `PpMotionVectors`, `PpDepth` | `_CameraMotionVectorsTexture`, `_CameraDepthTexture` | PPv1/PPv2 global texture names (PPv2: D3D11 only) |
+| `Reflex` | false | Reflex latency markers and sleep from Unity's frame loop (D3D11 / D3D12, experimental) |
+| `Hudless` | false | Copy each frame before Unity draws the UI and hand it to OptiScaler's frame generation (`Opti.Hudless`; D3D11 / D3D12, experimental) |
+| `Logging` | true | Write `UnityUpscalerBridge.log` in the plugins folder |
+
+## When the upscaler fails
+
+If the upscaler can't be created, the bridge steps aside for 2 seconds and tries again; three failures in a row (or
+any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps its own pass. The reason is in the log and the menu tab.

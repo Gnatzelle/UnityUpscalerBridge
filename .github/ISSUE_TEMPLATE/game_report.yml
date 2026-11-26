@@ -1,0 +1,104 @@
+name: Game report
+description: Tell us how the bridge does in a game, whether it works, works with problems, or doesn't work.
+title: "[Game] "
+labels: ["game report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing! Reports of games that **work** are just as useful as problems: they go into the
+        compatibility list.
+
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Name, and a store link if you have one.
+      placeholder: "e.g. Subnautica, https://store.steampowered.com/app/264710/"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Works
+        - Works, with problems
+        - No effect (the game looks and runs as without the bridge)
+        - Doesn't work (errors, wrong image, black screen)
+        - The game crashes
+    validations:
+      required: true
+
+  - type: input
+    id: bridge_version
+    attributes:
+      label: Bridge version
+      description: Shown in the bridge's tab in OptiScaler's menu and at the top of UnityUpscalerBridge.log.
+      placeholder: "e.g. 0.4.9"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: setup
+    attributes:
+      label: Loaded through
+      options:
+        - OptiScaler
+        - An ASI loader (NVIDIA DLSS, no OptiScaler)
+    validations:
+      required: true
+
+  - type: input
+    id: optiscaler
+    attributes:
+      label: OptiScaler version and upscaler
+      description: If you use OptiScaler, its version and the upscaler you picked in its menu.
+      placeholder: "e.g. OptiScaler 0.9 nightly 2026-11-20, FSR 3.1"
+
+  - type: input
+    id: setting
+    attributes:
+      label: In-game setting
+      description: The anti-aliasing / upscaling option chosen in the game, and whether Force TAA was on.
+      placeholder: "e.g. TAA; or SMAA with Force TAA on"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: api
+    attributes:
+      label: Graphics API
+      description: Usually shown in the bridge's tab and log. Pick "Don't know" if unsure.
+      multiple: true
+      options:
+        - DirectX 11
+        - DirectX 12
+        - Vulkan
+        - Don't know
+
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and driver
+      placeholder: "e.g. RTX 4070, driver 581.57"
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did and what you saw. Screenshots or short videos help with image problems.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Drag and drop `UnityUpscalerBridge.log` (next to `UnityUpscalerBridge.asi`) and, if you use it,
+        `OptiScaler.log` into this box. Logs can contain your Windows user name in file paths; replace it before
+        posting if you prefer.
+        With Python installed, `python tools/unity_probe.py --report "<game folder>"` writes one report file with
+        the logs and what the game is built with, user name removed: attach that instead.

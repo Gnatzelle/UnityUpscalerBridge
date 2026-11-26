@@ -1,119 +1,98 @@
 # Compatibility
 
-Games the bridge has been run in. "Tested on" is what has been confirmed in game. "Built with" lists the graphics APIs
-in the game's build: Vulkan works only when it is listed, D3D12 usually also works when only D3D11 is (`-force-d3d12`),
-except where the game needs compute shaders, which Unity builds per API (NEBULOUS: HDRP fails to start on D3D12).
+Games the bridge has been tried in. If your game isn't listed, try it: most Unity games that offer TAA, or that use
+one of the supported render pipelines, have a good chance. Please [report how it went](https://github.com/cdozdil/UnityUpscalerBridge/issues/new/choose), whether
+it works or not.
+
+**How to read the table**
+
+- **Upscales:** *Yes* means you can render at a lower resolution and let DLSS / FSR / XeSS upscale. *No (DLAA)* means
+  the bridge replaces the game's anti-aliasing at native resolution only (DLAA, FSR / XeSS native AA): better image
+  quality, no performance gain.
+- **In game, choose:** the graphics setting to pick. *Force TAA* means the game has no TAA of its own: turn on
+  `Force TAA` in the bridge's tab in OptiScaler's menu (or `ForceTaa=true` in `UnityUpscalerBridge.ini`). *Automatic*
+  means the bridge already turns it on for that game.
+- **Tested with:** the graphics API it was confirmed on. Other APIs may work too; DirectX 11 is the most tested.
 
 ## Works
 
-| Game | Unity | Pipeline | Runtime | What the bridge takes over | Tested on | Built with | Notes |
-|---|---|---|---|---|---|---|---|
-| House Flipper 2 | 6000.3 | HDRP 17 | IL2CPP | DLSS, TAA | D3D11 | D3D11, D3D12 | Game's DLSS option runs TND FSR3; the bridge routes it to NGX and keeps jitter on |
-| Pools | 6000.0 | HDRP 17 | IL2CPP | DLSS, TND FSR, TAA | D3D11 | | |
-| LEGO Builder's Journey | 2021.2 | HDRP 12 | IL2CPP | DLSS (presets listed), TAA | D3D12 | D3D12, D3D11 | The game's "FSR" is FSR 1 after TAA |
-| Sons of the Forest | 2022.2 | HDRP 14 | IL2CPP | DLSS, TAA | D3D11 | | Two HDRP cameras; FSR 3 option is the game's own and is not bridged; Hudless works (0.4.3) |
-| Into the Dead: Our Darkest Days | 6000.5 | HDRP 17 | IL2CPP | DLSS | D3D11, D3D12 | | HDRP builds its pipeline before the bridge loads; the bridge then builds the DLSS pass itself (0.4.7) |
-| Cities: Skylines II | 2022.3 | HDRP 14 (forked) | Mono | DLSS | D3D11 | | No TAA option; DLSS at ratio 1.0 in OptiScaler gives DLAA |
-| NEBULOUS: Fleet Command (demo) | 2020.3 | HDRP 10 | Mono | TAA (as DLAA) | D3D11 | D3D11 | Reflex and Hudless work (0.4.5). No D3D12: `-force-d3d12` leaves HDRP without its compute kernels (`KSampleCopy4_1_x_8` not found) |
-| V Rising | 2022.3 | HDRP 14 | IL2CPP | TAA (as DLAA) | D3D11 | | DLSS compiled out of the game. `Fsr1ToTaau` upscales but blurs the game's edge effects; Reflex works (0.4.4) |
-| PEAK | 6000.3 | URP 17 | Mono | STP upscaling; TAA, TAA upscaling (`ForceTaa`, render scale Native) | STP: D3D11, D3D12, Vulkan; TAA: D3D12, Vulkan | D3D12, D3D11, Vulkan | |
-| Timberborn | 6000.5 | URP 17 | Mono | TAA, TAA upscaling | D3D11 | D3D11 | Needs `ForceTaa` (MSAA / FXAA / SMAA only). `-force-d3d12` fails in the game itself (water compute shader missing) |
-| Shape of Dreams | 6000.0 | URP 17 (Compatibility Mode) | Mono | TAA, TAA upscaling (`ForceTaa`, `UrpStackTaa`, `UrpOverlayUi`) | D3D11 | D3D11 | `ForceTaa` and `UrpOverlayUi` on by default for it: TAA only in its developer console, UI through a stacked overlay camera. Turn the game's dynamic resolution off (it turns TAA off while it scales) |
-| shapez 2 | 6000.3 | URP 17 | Mono | TAA, TAA upscaling (`ForceTaa`, `UrpStackTaa`, `CameraMotionVectors`, `InstanceMotionVectors`) | D3D11, D3D12, Vulkan | D3D11, D3D12, Vulkan | `ForceTaa`, `CameraMotionVectors` and `InstanceMotionVectors` on by default for it (off / SMAA / MSAA only; MSAA is turned off on the forced camera). URP's motion vectors are wrong on the backdrop and some decorative geometry (near 0.4, far 1e6); the bridge rebuilds them from depth (D3D11 / D3D12). The game draws its moving things without previous transforms; `InstanceMotionVectors` matches them frame to frame, so belt items, buildings and most of a train move with their own motion. Not perfect: the hub's centre portal still gets wrong motion with `InstanceMotionVectors`, and not covered are the trains' coloured panels (drawn through a per-instance buffer the game's shader reads) and the belts' scrolling surface (a texture animation). The UI renders at render scale: its camera does not fit `UrpOverlayUi` |
-| Deep Rock Survivor | 6000.4 | URP 17 | IL2CPP | TAA (as DLAA), TAA upscaling | D3D11 | | Upscaling in its camera stack: the UI camera's renderer has no post-processing, so it borrows the base camera's for its final pass (0.4.7). The stacked UI goes through the upscaler too and moves with the camera (`UrpOverlayUi` helps only partly): render scale 1.0 for now |
-| Dinkum | 6000.0 | URP 17 (Compatibility Mode) | Mono | TAA, TAA upscaling (`ForceTaa`, `UrpRenderScale`) | D3D11 | D3D11 | Tested with `ForceTaa`; Reflex and Hudless run. The intro's zeppelin flight (cutscene cameras at render scale 1.25, DLAA) shows hard, tile-aligned dark blocks around the zeppelin's moving shadow with OptiScaler's FSR 3.1, not with URP's own TAA (Bridge TAA unticked). Likely FSR holding the moving shadow in its history on the still ground; XeSS not tried yet. Fine after the intro |
-| Neptunia Riders VS Dogoos | ? | URP 14-16 | IL2CPP | TAA (as DLAA, via `ForceTaa`) | D3D11 | | The game offers SMAA and MSAA only. Force TAA turns MSAA off before URP computes the jitter (0.4.8): dropped after it, TAA ran with no jitter. Reflex works |
-| Nunholy | ? | URP 14-16 | ? | TAA (as DLAA, via `ForceTaa`) | ? | | As Neptunia Riders VS Dogoos: Force TAA on a camera with MSAA ran with no jitter until 0.4.8 turned MSAA off before URP computes it |
-| Neon White | 2020.3 | URP 10 | Mono | TAA (as DLAA, the bridge's own via `ForceTaa`) | D3D11 | D3D11 | URP 10 has no TAA, jitter or motion vectors: the bridge jitters the main camera, URP renders its depth texture, camera motion is rebuilt from depth and NGX runs before URP's post-processing (0.4.9). Things moving on their own get camera motion only |
-| The Planet Crafter | 6000.3 | URP 17 | Mono | TAA, TAA upscaling (`ForceTaa`) | D3D11 | D3D11, D3D12 | MSAA only (8x): Force TAA turns it off on the forced camera (0.4.7). Far plane 16 000, so URP's motion is rebuilt from depth on the most distant pixels. Hudless works (Beautify ships too, but not graded after the UI as in Blue Prince) |
-| Touhou Dystopian (demo) | 2022.3 | URP 14 | Mono | TAA, TAA upscaling | D3D11, D3D12 | D3D11 | `ForceTaa` on by default for it |
-| Castlevania: Belmont's Curse | 2022.3 | URP 14 | IL2CPP | TAA, TAA upscaling | D3D11, D3D12 | | Needs `ForceTaa` (the game's own modes are off / SMAA) |
-| ATLYSS | 2022.3 | Built-in | Mono | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11 | `ForceTaa` on by default for it (no TAA option). No camera is tagged MainCamera: the bridge picks the screen camera drawing the most layers (main menu, character screen and gameplay). The game's MSAA is turned off while it runs |
-| Kerbal Space Program | 2019.4 | Built-in | Mono | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11, OpenGL Core | `ForceTaa` on by default for it (MSAA only). Where no camera is tagged MainCamera (main menu, map view, loading screens) the bridge picks the screen camera drawing the most layers (`Camera ScaledSpace`; `UIMainCamera` on loading screens). The game's MSAA is turned off while it runs. With the Scatterer mod, its own TAA and SMAA are turned off in memory while Force TAA runs (its TAA jitters the same camera: the image jittered and blurred, and sky motion vectors went stale); its settings file is left as it is |
-| Valheim | 6000.0 | Built-in + PPv1 | Mono | TAA | D3D11, D3D12, Vulkan | D3D11, Vulkan | Game's own render scale is not bridged. `Hudless` needs that render scale off and the game at the window's resolution |
-| Life is Strange: Before the Storm Remastered | 2019.4 | Built-in + PPv1 | IL2CPP | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11 | `ForceTaa` on by default for it: turns PPv1's own TAA on (the game has no TAA option) |
-| Raft | 2021.3 | Built-in + PPv1 | Mono | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11 | `ForceTaa` on by default for it: turns PPv1's own TAA on. Reflex works |
-| Contraband Police | 2022.3 | Built-in + PPv1 | IL2CPP | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11 | Tested with `ForceTaa` on in OptiScaler's settings. Hudless and Reflex work (0.4.7) |
-| R.E.P.O. | 6000.3 | Built-in + PPv2 | Mono | TAA (via `ForceTaa`) | D3D11, D3D12 | D3D11, D3D12 | `ForceTaa` on by default for it; the 128-bit screen camera keeps its own pass. The image is darker with TAA on (PPv2's own TAA too, not the bridge). No `Hudless`: the game shows its low-resolution render texture through its own screen camera, together with the HUD |
-| Risk of Rain 2 | 2021.3 | Built-in + PPv2 (forked) | Mono | TAA (via `ForceTaa`) | D3D11 | | `ForceTaa` on by default for it (no TAA option). Its PPv2 replays cached command buffers until a volume changes; while TAA is on the layer is re-recorded every frame |
-| The Long Dark | 6000.0 | Built-in + PPv2 (vendored) | IL2CPP | TAA | D3D11 | D3D11, OpenGL Core | Depth is poor (the TAA camera is a full-screen composite); motion vectors set by default. `Hudless` works (no `Camera.main` in-game; copied flipped from the UI camera's target, `Opti.Hudless.Flip`) |
-| Outward: Definitive Edition | 2020.3 | Built-in + PPv2 | IL2CPP | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11 | `SetRenderTarget(RenderTargetIdentifier)` stripped: the bridge goes through `SetRenderTargetSingle_Internal` (0.4.7). The game's render scale only stretches the TAA'd image (no upscaling). `Hudless` at full render scale only: below it the main camera draws into a texture that no screen camera shows |
-| Subnautica | 2019.4 | Built-in + PPv1 | Mono | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11, OpenGL Core | `ForceTaa` and `CameraMotionVectors` on by default for it. `ForceTaa` turns PPv1's own TAA on; `CameraMotionVectors` rebuilds camera motion from depth instead of Unity's motion vectors; creatures and other things moving on their own then get none |
-| Outer Wilds | 2019.4 | Built-in + PPv1 (old) | Mono | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11 | Unity renders no motion vectors here: camera motion rebuilt from depth, relative to the planet the player stands on (`GroundBodyMotion`; both on by default for it, 0.4.8). NPCs, foliage and particles get no motion. PPv1's own TAA is too old to take over. Reflex works |
-| Bendy and the Dark Revival | 2022.3 | Built-in + PPv2 | IL2CPP | TAA (as DLAA) | D3D11 | D3D11 | `SetRenderTarget(RenderTargetIdentifier)` stripped, as in Outward (0.4.7). Hudless and Reflex work. Tested with `ForceTaa` on |
-| Blue Prince | 6000.0 | Built-in + PPv2 | IL2CPP | TAA | D3D11 | | Unity 6's `CommandBuffer.IssuePluginEventAndDataInternal_Injected` (C# wrapper stripped). No `Hudless`: the last camera (`Brightness cam`) runs Beautify's grading over the whole screen after the HUD is drawn, so no graded frame without UI exists (a UI-free copy before it comes out ungraded, washed out) |
+| Game | Upscales | In game, choose | Tested with | Notes |
+|---|---|---|---|---|
+| House Flipper 2 | Yes | DLSS or TAA | DX11 | The game's own DLSS option actually runs FSR 3; with the bridge you get the upscaler picked in OptiScaler |
+| Pools | Yes | DLSS, FSR or TAA | DX11 | |
+| LEGO Builder's Journey | Yes | DLSS or TAA | DX12 | The game's FSR option is FSR 1 and isn't taken over |
+| Sons of the Forest | Yes | DLSS or TAA | DX11 | The game's FSR 3 option isn't taken over. Hudless works |
+| Into the Dead: Our Darkest Days | Yes | DLSS | DX11, DX12 | |
+| Cities: Skylines II | Yes | DLSS | DX11 | No TAA option; for native-resolution AA set OptiScaler's upscale ratio to 1.0 |
+| NEBULOUS: Fleet Command (demo) | No (DLAA) | TAA | DX11 | Reflex and Hudless work. The game itself doesn't start on DX12 |
+| V Rising | No (DLAA) | TAA | DX11 | The game's DLSS isn't included in its build. `Fsr1ToTaau` (experimental) upscales but blurs the game's edge effects. Reflex works |
+| PEAK | Yes | STP, or TAA with Force TAA | DX11, DX12, Vulkan | |
+| Timberborn | Yes | Force TAA | DX11 | The game itself doesn't run on DX12 |
+| Shape of Dreams | Yes | Automatic | DX11 | Turn the game's dynamic resolution off: it switches TAA off while it scales |
+| shapez 2 | Yes | Automatic | DX11, DX12, Vulkan | The bridge repairs the game's motion data. Still smearing: the hub's centre portal, the trains' coloured panels and the belts' moving surface. The UI renders at the lower resolution when upscaling |
+| Deep Rock Survivor | Yes, see notes | TAA | DX11 | Upscaling works, but the UI goes through the upscaler too and moves with the camera: keep the render scale at 1.0 for now |
+| Dinkum | Yes | Force TAA | DX11 | Fine after the intro; during the intro's zeppelin flight FSR 3.1 shows dark blocks around its moving shadow. Reflex and Hudless work |
+| Neptunia Riders VS Dogoos | No (DLAA) | Force TAA | DX11 | Reflex works |
+| Nunholy | No (DLAA) | Force TAA | | |
+| Neon White | No (DLAA) | Force TAA | DX11 | Things that move on their own can smear |
+| The Planet Crafter | Yes | Force TAA | DX11 | The game's MSAA is switched off while it runs. Hudless works |
+| Touhou Dystopian (demo) | Yes | Automatic | DX11, DX12 | |
+| Castlevania: Belmont's Curse | Yes | Force TAA | DX11, DX12 | |
+| ATLYSS | No (DLAA) | Automatic | DX11 | The game's MSAA is switched off while it runs |
+| Kerbal Space Program | No (DLAA) | Automatic | DX11 | The game's MSAA is switched off while it runs. With the Scatterer mod, Scatterer's own TAA and SMAA are switched off while the bridge runs; its settings file isn't changed |
+| Valheim | No (DLAA) | TAA | DX11, DX12, Vulkan | The game's own render scale isn't taken over. Hudless needs that render scale off |
+| Life is Strange: Before the Storm Remastered | No (DLAA) | Automatic | DX11 | |
+| Raft | No (DLAA) | Automatic | DX11 | Reflex works |
+| Contraband Police | No (DLAA) | Force TAA | DX11 | Hudless and Reflex work |
+| R.E.P.O. | No (DLAA) | Automatic | DX11, DX12 | The image is darker with TAA on (the game's own TAA does the same). No Hudless |
+| Risk of Rain 2 | No (DLAA) | Automatic | DX11 | |
+| The Long Dark | No (DLAA) | TAA | DX11 | The game hands over poor depth information, which limits quality. Hudless works |
+| Outward: Definitive Edition | No (DLAA) | Force TAA | DX11 | The game's render scale only stretches the image. Hudless works at full render scale only |
+| Subnautica | No (DLAA) | Automatic | DX11 | Creatures and other things that move on their own can smear |
+| Outer Wilds | No (DLAA) | Automatic | DX11 | NPCs, foliage and particles can smear. Reflex works |
+| Bendy and the Dark Revival | No (DLAA) | TAA (tested with Force TAA on) | DX11 | Hudless and Reflex work |
+| Blue Prince | No (DLAA) | TAA | DX11 | No Hudless: the game colour-grades the screen after drawing its UI |
 
-## Reported by users (0.4.8)
+*Hudless* and *Reflex* are optional, experimental extras: Hudless gives OptiScaler's frame generation a frame without
+the UI, Reflex lowers input latency. Both are off by default.
 
-Not tested here; the tester's notes as given, pipeline details unknown unless listed above.
+## Reported by players
 
-Working: SULFUR, Hell Clock, FAR: Changing Tides, Megabonk, Untitled Goose Game, Nine Sols, The Stanley Parable: Ultra
-Deluxe, Windblown, Hollow Knight: Silksong, Project Warlock II, Iron Harvest, The Rogue Prince of Persia, and (also
-above) Deep Rock Survivor, Castlevania: Belmont's Curse, Shape of Dreams, Valheim (D3D11, Vulkan), Risk of Rain 2,
-Outer Wilds.
+Not tested by us; reported with version 0.4.8.
 
-Working, with notes:
-- Wasteland 3: has TAA of its own. At 0.4.8 `ForceTaa` also forced it onto the UI camera's PPv2 layer and the UI
-  ghosted; 0.4.9 leaves other layers alone while the game's own TAA runs (untested there).
-- BALL x PIT: the HUD ghosts (drawn before TAA).
-- Cult of the Lamb: transparents jitter; `JitterTransparents` off may help.
-- Rogue Legacy 2: edges look worse (2D art).
-- Oxygen Not Included: not recommended, the 2D art style suffers.
-- Stick it to the Stickman: stutters in transitions.
+**Working:** SULFUR, Hell Clock, FAR: Changing Tides, Megabonk, Untitled Goose Game, Nine Sols, The Stanley Parable:
+Ultra Deluxe, Windblown, Hollow Knight: Silksong, Project Warlock II, Iron Harvest, The Rogue Prince of Persia.
 
-Not working at 0.4.8:
-- Skul, COCOON (URP 10), POSTAL: Brain Damaged, Prince of Persia: The Lost Crown (URP 12), Neon White (URP 10): URP
-  before 14. 0.4.9's URP 10-13 Force TAA covers these (Neon White tested); to be retried. Skul's own log (Mono) also
-  found no plugin-event / native-texture API, unexplained.
-- TUNIC, Blasphemous 2, Prodeus: built-in pipeline, IL2CPP stripped what built-in Force TAA needs (as Disco Elysium):
-  waits for engine-binding fallbacks.
-- The Last Campfire: "graphics API not supported" although it runs D3D12; needs the log.
-- Darkest Dungeon II: render pipeline found but its hooks never ran; needs the log.
-- Viscerafest: everything ghosts and blurs in motion (motion vectors?); needs the log.
-- Turbo Overkill: "weird inputs"; unclear whether the bridge (Reflex) or OptiScaler's menu input.
+**Working, with issues:**
+- Wasteland 3: the UI ghosted with Force TAA on; 0.4.9 should fix that (not yet confirmed).
+- BALL x PIT: the HUD ghosts.
+- Cult of the Lamb: see-through objects jitter; turning `JitterTransparents` off may help.
+- Rogue Legacy 2, Oxygen Not Included: the 2D art looks worse; not recommended.
+- Stick it to the Stickman: stutters during transitions.
+
+**Not working yet:**
+- Skul, POSTAL: Brain Damaged, Prince of Persia: The Lost Crown: didn't work in 0.4.8; 0.4.9 adds support for their
+  engine version, to be retested.
+- COCOON: being worked on.
+- TUNIC, Blasphemous 2, Prodeus: the game's build leaves out parts the bridge needs.
+- The Last Campfire, Darkest Dungeon II, Viscerafest, Turbo Overkill: cause unknown; a report with logs would help.
 
 ## Doesn't work
 
-| Game | Unity | Pipeline | Why |
-|---|---|---|---|
-| Warhammer 40,000: Rogue Trader | ? | Owlcat's own render pipeline (scriptable, neither HDRP nor URP) | Mono; its render loop runs (DoRenderLoop_Internal) but no pass the bridge knows; the built-in camera hooks never fire under a scriptable pipeline, so 0.4.8 waited for a camera forever. 0.4.9 names the pipeline asset in the log and says not compatible |
-| Viewfinder | 2022.3 | URP 14 (modified) | No TAA option and post-processing is off on every camera; `ForceTaa` cannot help: the build has no URP camera motion-vector shader |
-| Golden Light | 2021.2 | URP 12 | URP before 14 has no TAA (FXAA / SMAA only). Not tried with 0.4.9's URP 10-13 Force TAA (as Neon White), which may change that |
-| DREDGE | 2021.3 | URP 12 | 32-bit game (OptiScaler and the bridge are 64-bit); URP 12 also has no TAA |
-| Gunfire Reborn | 2018.4 | LWRP + PPv2 | LWRP has no TAA, jitter or motion vectors; PPv2 ships with it but its TAA never runs under LWRP. |
-| Ori and the Will of the Wisps | 2018.4 | Custom SRP (Moon Studios) | Its own pipeline draws the 2.5D scene as up to 8 layers ("slices"), each with its own render target, dynamic resolution, TAA, motion vectors, FXAA and blur, then blends them into the scene: an upscaler per layer would lose the alpha the blend needs. Camera command buffers (built-in `ForceTaa`) are ignored by an SRP. Unity 2018.4 has no `GetCurrentPlayerLoopInternal` and no `RenderPipelineManager.DoRenderLoop_Internal`, so no Reflex or Hudless either |
-| Solo Leveling: ARISE OVERDRIVE | 2021.3 | URP 12 (Netmarble's, URP 14 TAA backported) | The game runs MSAA, never TAA. Forced, its own `TemporalAA.ExecutePass` (called from its `NeoPostProcessPass`) throws a NullReferenceException every frame: black screen. Force TAA stays off there (no `Hidden/Universal Render Pipeline/CameraMotionVectors`; URP 12 names it `Hidden/kMotion/...`). Its `ExecutePass` takes RenderTargetIdentifiers, not RTHandles, so the URP 14-16 path could not read its textures even with TAA running. `boot.config` has `nolog=` (remove it for a Unity log) |
+| Game | Why |
+|---|---|
+| Warhammer 40,000: Rogue Trader | Uses its own renderer, not one of Unity's that the bridge supports |
+| Viewfinder | The game has no TAA and lacks the motion data TAA needs, so Force TAA can't add it |
+| Golden Light | Its Unity version has no TAA. 0.4.9's Force TAA for older URP may change that (not tried) |
+| DREDGE | 32-bit game; OptiScaler and the bridge are 64-bit only |
+| Gunfire Reborn | Its render pipeline (LWRP) has no TAA to take over |
+| Ori and the Will of the Wisps | Its own renderer draws the scene in separate layers, which can't be upscaled as one image |
+| Solo Leveling: ARISE OVERDRIVE | The game's modified TAA crashes when forced on (black screen) |
 
-## Gaps
+## Not tested yet
 
-- Not tested: HDRP on Vulkan (no HDRP game here has Vulkan in its build).
-- Not tested: URP 14-16 TAA on Vulkan; built-in pipeline `ForceTaa` (no post-processing stack) on D3D12 or Vulkan;
-  `ReactiveMask` with a game whose materials use the flag.
-- Not supported yet: Post Processing v2 on Vulkan.
+- HDRP games on Vulkan.
+- Post Processing v2 games on Vulkan: not supported yet.
 
-## Checking a game
-
-Before downloading a game for a test, the Unity version and pipeline are often on its PCGamingWiki or SteamDB page.
-Once installed, this tells what it is built with, without running it: Unity version, 32/64-bit, Mono / IL2CPP,
-render pipeline, post-processing stack, which TAA the bridge can take over, graphics APIs, known troublemakers
-(Beautify, `nolog=` in `boot.config`) and a verdict in the bridge's terms:
-
-```
-python tools/unity_probe.py "<game folder>"
-```
-
-It reads names from the game's files only: whether a hook really fires (a stripped method, an inlined call) shows in
-the bridge's log. For a remote report, run the game once with the bridge, then:
-
-```
-python tools/unity_probe.py --report "<game folder>" [--find <name> ...]
-```
-
-That writes `<game>_bridge_report.txt` (a few hundred lines) to send: the above, which engine bindings `UnityPlayer.dll`
-has (renamed or stripped ones show), the bridge's and OptiScaler's last session with repeats dropped, the game's own
-`Player.log` header and errors (with stack traces), and the settings changed from `auto`. `--find` lists every shipped
-name containing a word (and, on Mono, which DLLs have it). User profile paths are replaced by `%USERPROFILE%`. One
-file, Python 3 only.
-
-The bridge's log (`UnityUpscalerBridge.log` in the plugins folder) names the pipeline, runtime, graphics API and every
-pass it hooked or skipped.
+Technical details per game (Unity version, render pipeline, graphics APIs in the build) and how to check a game
+before buying or downloading it: [docs/GAMES_TECHNICAL.md](docs/GAMES_TECHNICAL.md).

@@ -1,87 +1,105 @@
-# UnityUpscalerBridge
+# Unity Upscaler Bridge
 
-An [OptiScaler](https://github.com/optiscaler/OptiScaler) plugin (`.asi`) that hands a Unity game's own temporal
-anti-aliasing / upscaling pass to NGX, so OptiScaler can replace it with DLSS, FSR, XeSS or any upscaler it offers.
+Brings DLSS, FSR and XeSS to Unity games through [OptiScaler](https://github.com/optiscaler/OptiScaler), including
+games that only offer TAA, or no TAA at all. On NVIDIA RTX cards it also works on its own with any ASI loader, using
+DLSS directly.
 
-It hooks the render pipeline's generic passes by name (IL2CPP and Mono, no per-build offsets), feeds NGX the pass's
-colour, depth, motion vectors, jitter and exposure, and writes the result back where the game expects it. Anything it
-cannot handle is left to the game.
+OptiScaler swaps one upscaler for another, but most Unity games give it nothing to swap: they ship Unity's own TAA,
+or an upscaler Unity wires up internally. This plugin finds the game's anti-aliasing step and hands it to OptiScaler,
+so you can choose any upscaler OptiScaler offers.
 
-## What it bridges
+## Features
 
-| Pipeline | Pass | D3D11 | D3D12 | Vulkan |
-|---|---|---|---|---|
-| HDRP 12-17 | DLSS, FSR 2, STP, TAA (as DLAA) | yes | yes | untested |
-| HDRP 10 (render graph) | TAA (as DLAA) | yes | untested | untested |
-| URP 17 (Unity 6) | STP upscaling | yes | yes | yes |
-| URP 14-17 | TAA (as DLAA) | yes | yes | yes (URP 17; URP 14-16 untested) |
-| URP 14-16 | TAA upscaling (`UrpRenderScale`) | yes | yes | untested |
-| URP 17 | TAA upscaling (`UrpRenderScale`) | yes | yes | yes |
-| URP 17, Compatibility Mode (render graph off) | TAA (as DLAA), TAA upscaling (`UrpRenderScale`) | yes | untested | untested |
-| Built-in + Post Processing v1 | TAA | yes | yes | yes |
-| Built-in + Post Processing v2 | TAA | yes | yes | no |
-| Built-in, no post-processing stack | TAA of the bridge's own (`ForceTaa`, main camera) | yes | yes | yes |
+- Works with Unity's three render pipelines: HDRP, URP and the built-in pipeline (with or without Post Processing).
+- DirectX 11, DirectX 12 and Vulkan.
+- **Force TAA** turns TAA on in games that only offer FXAA, SMAA or MSAA, so they can use an upscaler too.
+- Upscaling in URP games that have none, through a render scale setting.
+- Its own tab in OptiScaler's menu: what was found in the game, what is running, and all options.
+- Works without OptiScaler too: with an ASI loader on an NVIDIA RTX card, it hands the game to DLSS directly.
+- Safe by design: if the upscaler can't start, the bridge steps aside and the game keeps its own anti-aliasing.
+- Experimental extras: NVIDIA Reflex, and frames without the UI for OptiScaler's frame generation (Hudless).
 
-`ForceTaa` turns TAA on in URP 14-17 and PPv2 games that don't offer it, so the bridge has a pass to take over. In
-built-in pipeline games with no post-processing stack it adds TAA of its own to the main camera (jitter, motion vectors,
-the upscaler in place of a TAA shader; untested).
+See which games work, and how well, in the [compatibility list](COMPATIBILITY.md).
 
-URP turns TAA off on a camera with overlay cameras stacked on it; `UrpStackTaa` lets it run there (URP 17). When TAA
-upscales, stacked overlay cameras render at the render scale too; `UrpOverlayUi` moves their UI canvases to Screen
-Space - Overlay so the UI stays at output resolution (opt-in: it suits games whose UI camera maps world units to pixels).
+## Requirements
+
+- A 64-bit Windows Unity game (Unity 2019 or newer).
+- One of:
+  - [OptiScaler](https://github.com/optiscaler/OptiScaler), on any graphics card: choose DLSS, FSR, XeSS or any other
+    upscaler it offers. For the bridge's menu tab, an OptiScaler build from 2026-11-03 or newer; older builds still
+    load the bridge, configured through its ini file.
+  - An ASI loader, such as [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader), and an NVIDIA
+    RTX card with a current driver: DLSS only, configured through the ini file.
 
 ## Install
 
-1. Install OptiScaler in the game folder with `LoadAsiPlugins=true`.
-2. Copy `UnityUpscalerBridge.asi` and `UnityUpscalerBridge.ini` to OptiScaler's `plugins` folder.
-3. Start the game and pick the game's TAA / DLSS / FSR / STP option. Choose the upscaler in OptiScaler's menu.
+### With OptiScaler
 
-With an OptiScaler build that has the plugin API (master from 2026-11-03 on), the bridge adds its own tab to
-OptiScaler's menu (status, inputs, options). Without it, the bridge still runs and reads its options from the ini.
-Earlier plugin-API test builds lay the API out differently: use bridge 0.3.8 with those.
+1. Install OptiScaler in the game's folder, following
+   [OptiScaler's instructions](https://github.com/optiscaler/OptiScaler#installation).
+2. In `OptiScaler.ini`, under `[Plugins]`, set `LoadAsiPlugins=true`.
+3. Download the latest release from the [Releases](https://github.com/cdozdil/UnityUpscalerBridge/releases) page.
+4. Copy `UnityUpscalerBridge.asi` and `UnityUpscalerBridge.ini` into OptiScaler's `plugins` folder:
+   `<game folder>\OptiScaler\plugins\`. Create the folder if it doesn't exist.
+5. Start the game and pick **TAA** (or DLSS, FSR or STP, if the game offers them) in its graphics settings.
+6. Press **Insert** to open OptiScaler's menu and choose the upscaler.
+
+If the game has no TAA option, open the bridge's tab in OptiScaler's menu and tick **Force TAA**, or set
+`ForceTaa=true` in `UnityUpscalerBridge.ini`. The [compatibility list](COMPATIBILITY.md) says which setting each
+tested game needs.
+
+### With an ASI loader (NVIDIA RTX, DLSS only)
+
+1. Install the ASI loader in the game's folder, following its instructions.
+2. Download the latest release from the [Releases](https://github.com/cdozdil/UnityUpscalerBridge/releases) page and
+   copy `UnityUpscalerBridge.asi` and `UnityUpscalerBridge.ini` to where the loader looks for `.asi` files (the game
+   folder, or a `scripts` / `plugins` folder, depending on the loader).
+3. DLSS needs `nvngx_dlss.dll` next to the game's `.exe`. Games with a DLSS option usually ship it; otherwise copy it
+   from NVIDIA's [DLSS SDK](https://github.com/NVIDIA/DLSS).
+4. Start the game and pick **TAA** (or DLSS, if the game offers it) in its graphics settings. Settings such as
+   `ForceTaa` are changed in `UnityUpscalerBridge.ini`.
 
 ## Settings
 
-All keys live in `UnityUpscalerBridge.ini` (section `[Plugin.UnityUpscalerBridge]`); the same keys in OptiScaler.ini's
-section of that name are used when the plugin's own ini doesn't set them. `auto` means the default; a few games have
-their own defaults.
+The bridge works without changing anything. The options you're most likely to use:
 
-| Key | Default | Meaning |
-|---|---|---|
-| `BridgeTaa` | true | Route TAA (HDRP, URP 14-17, PPv1, PPv2) |
-| `BridgeFsr2` | true | Route HDRP's FSR 2 pass |
-| `BridgeStp` | true | Route STP (HDRP, URP 17) |
-| `ForceTaa` | false | Turn TAA on in URP 14-17 / PPv2 games without it (URP: MSAA off on the forced camera), or add TAA to the main camera of built-in games (not with MSAA) |
-| `UrpRenderScale` | 1.0 | URP TAA upscaling: render scale, 0.33 (1/3) - 1.0; 1.0 is off. Values like 0.67 snap to the exact ratio (1/1.5) |
-| `UrpStackTaa` | true | URP 17: TAA also on base cameras with stacked overlay cameras, and with dynamic resolution allowed at 100% (not with STP) |
-| `UrpOverlayUi` | false | URP TAA upscaling: stacked UI cameras' canvases switched to Screen Space - Overlay, drawn at output resolution (only canvases whose UI camera maps world units to pixels) |
-| `CameraMotionVectors` | false | URP 17, PPv1 and PPv2 TAA, D3D11 / D3D12: every pixel's motion vectors rebuilt from depth and the camera's movement, for games whose own are wrong (URP 17: object motion is kept with `InstanceMotionVectors`, else dropped; PPv1 / PPv2: dropped) |
-| `InstanceMotionVectors` | false | URP 17: objects drawn with `Graphics.RenderMeshInstanced` and no previous transform get last frame's (matched instance by instance), so URP draws their own motion; materials need a MotionVectors pass |
-| `GroundBodyMotion` | false | Built-in Force TAA without motion vectors from Unity: the camera motion rebuilt from depth is measured on the body the player stands on (planet, ship), which moves through the world. Outer Wilds only (its player controller's ground body); on by default there |
-| `JitterTransparents` | true | PPv1/PPv2: jitter transparents too |
-| `ReactiveMask` | false | HDRP 14+: hand HDRP's mask of materials excluded from TAA to OptiScaler (DLSS bias mask, FSR / XeSS reactive mask) |
-| `Fsr1ToTaau` | false | HDRP: replace FSR 1 with a temporal upscale (experimental) |
-| `PpMotionVectors`, `PpDepth` | `_CameraMotionVectorsTexture`, `_CameraDepthTexture` | PPv1/PPv2 global texture names (PPv2: D3D11 only) |
-| `Reflex` | false | Reflex latency markers and sleep from Unity's frame loop (D3D11 / D3D12, experimental) |
-| `Hudless` | false | Copy each frame before Unity draws the UI and hand it to OptiScaler's frame generation (`Opti.Hudless`; D3D11 / D3D12, experimental) |
-| `Logging` | true | Write `UnityUpscalerBridge.log` in the plugins folder |
+| Option | What it does |
+|---|---|
+| Force TAA | Turns TAA on in games that don't offer it, so the upscaler has something to replace |
+| URP render scale | In URP games, renders below native resolution and lets the upscaler bring it back up (1.0 is off) |
+| Camera motion vectors | Rebuilds motion data in games whose own is broken (ghosting or smearing when the camera moves) |
+| Reflex, Hudless | Experimental: lower latency, and UI-free frames for frame generation |
 
-## Safety
+All options are in `UnityUpscalerBridge.ini`, with a comment on each, and with OptiScaler also in the bridge's tab
+in its menu.
+The full list: [docs/SETTINGS.md](docs/SETTINGS.md).
 
-If the upscaler can't be created, the bridge steps aside for 2 seconds and tries again; three failures in a row (or
-any failure while HDRP's DLSS pass is bridged) turn it off and the game keeps its own pass. The reason is in the log and the menu tab.
+## Troubleshooting
 
-## Tested games
+- **Nothing changes:** make sure the game's TAA (or DLSS / FSR / STP) option is on, or turn on Force TAA. The bridge's
+  tab in OptiScaler's menu shows what it found and why a path is off.
+- **The game crashes or looks wrong:** remove `UnityUpscalerBridge.asi` from the plugins folder to get the game's own
+  behaviour back, then please report it.
+- **Logs:** the bridge writes `UnityUpscalerBridge.log` next to the `.asi`; OptiScaler, if used, writes
+  `OptiScaler.log`.
 
-HDRP: House Flipper 2, Pools, LEGO Builder's Journey, Sons of the Forest, Cities: Skylines II, V Rising, NEBULOUS: Fleet Command (demo).
-URP: PEAK, Timberborn, The Planet Crafter, Neon White, Dinkum, Deep Rock Survivor, Neptunia Riders VS Dogoos, Nunholy, Touhou Dystopian, Castlevania: Belmont's Curse, Shape of Dreams, shapez 2. Post Processing v1/v2: Valheim, Raft, Subnautica, R.E.P.O., Risk of Rain 2, The Long Dark. Built-in, no post-processing stack: ATLYSS, Kerbal Space Program.
-Details, games that don't work, and how to check a game's graphics APIs: [COMPATIBILITY.md](COMPATIBILITY.md).
+## Reporting a game
 
-## Build
+Whether a game works or not, a report helps: [open an issue](https://github.com/cdozdil/UnityUpscalerBridge/issues/new/choose)
+and pick the template that fits. Please attach `UnityUpscalerBridge.log`, and `OptiScaler.log` if you can.
 
-Visual Studio 2022 or later (x64 C++ tools): run `build.bat`. It builds and runs `selftest.exe` first (the pure rules in `pure.h`),
-then `UnityUpscalerBridge.asi`. MinHook is vendored in `minhook/`.
+If you have Python installed, `python tools/unity_probe.py --report "<game folder>"` collects the logs and what the
+game is built with into one text file, with your Windows user name removed from paths.
 
-## Changelog
+## For developers
 
-See [docs/CHANGELOG.md](docs/CHANGELOG.md).
+- How it works: [docs/DESIGN.md](docs/DESIGN.md).
+- Per-game technical notes and checking a game: [docs/GAMES_TECHNICAL.md](docs/GAMES_TECHNICAL.md).
+- Changes per version: [docs/CHANGELOG.md](docs/CHANGELOG.md).
+- Building: Visual Studio 2022 or later with the x64 C++ tools, then run `build.bat`. It runs the self-test first
+  and writes `UnityUpscalerBridge.asi`.
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE). Includes [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause, in
+`minhook/`). Made for [OptiScaler](https://github.com/optiscaler/OptiScaler).

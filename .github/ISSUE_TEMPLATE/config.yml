@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Problems with OptiScaler itself
+    url: https://github.com/optiscaler/OptiScaler/issues
+    about: Upscaler, menu or OptiScaler settings issues that also happen without the bridge.
