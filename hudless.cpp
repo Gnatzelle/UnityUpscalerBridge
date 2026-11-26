@@ -1,24 +1,8 @@
 // hudless.cpp: the frame without UI for OptiScaler's frame generation (NGX parameter "Opti.Hudless").
 //
-// Unity draws Screen Space - Overlay UI (uGUI, UI Toolkit, OnGUI) after the render pipeline, straight onto the
-// backbuffer. Right before that, the backbuffer holds the finished frame without UI; we copy it into a texture of
-// ours. Capture points:
-//   HDRP / URP: after RenderPipelineManager.DoRenderLoop_Internal returns (every camera submitted). A pipeline
-//               that draws the overlay UI itself (SupportedRenderingFeatures.rendersUIOverlay, URP 14+) is told it
-//               doesn't while the option is on, so Unity draws it after the loop as before. Set after
-//               RenderPipelineManager.BeginCameraRendering: URP claims the UI after beginContextRendering and leaves
-//               the flag to beginCameraRendering callbacks (its AdjustUIOverlayOwnership). Not with HDR output:
-//               there the pipeline composites the UI in its final blit, and Unity's own drawing would be wrong.
-//               (Capturing inside URP's UI pass instead removed the D3D12 device: a flush inside a render pass.)
-//               Unity adds its overlay UI to the screen camera's ScriptableRenderContext.Submit, inside the loop
-//               (PEAK: HUD in a copy queued after the loop), so the capture is a command buffer of ours executed
-//               into the context before each Submit; the last one of the frame wins. After the loop otherwise.
-//   Built-in:   the same command buffer attached to Camera.main at CameraEvent.AfterEverything: after its whole
-//               image-effect chain (PPv1 is not always the last one: Valheim adds its own), before Unity's overlay UI.
-// A capture later in the frame overwrites an earlier one (a camera rendered by script runs before the main
-// rendering). Three textures rotate per frame (player loop); the upscaler call, earlier in the same frame, hands
-// OptiScaler the one this frame fills, and OptiScaler reads it at the next present. D3D12 leaves it in
-// COPY_SOURCE. Vulkan: not yet.
+// Unity draws overlay UI after the render pipeline, straight onto the backbuffer, so just before that the
+// backbuffer holds the UI-free frame; we copy it into a texture of ours.
+// How it works: docs/DESIGN.md, "Hudless capture points".
 #include "bridge.h"
 #include <dxgi1_4.h>
 
@@ -510,12 +494,7 @@ void HookedRenderLoop(void* a, void* b, void* c, void* d, void* e, void* f)
     UpdateScreenBuffer(), QueueCapture();
 }
 
-// Built-in pipeline: the capture buffer goes on a camera once (Unity keeps it with the camera):
-//   the scene camera: Camera.main, or without it the screen camera drawn last that is not UI-only (The Long Dark
-//   in-game: CameraGlobalRT draws its padded texture to the screen, an NGUI camera on the UI layer draws on top);
-//   when a UI-only screen camera draws after the scene camera, the start of that camera (The Long Dark: the scene
-//   camera reaches the screen only after its AfterEverything, which still holds the last frame, UI included);
-//   otherwise the end of the scene camera, after its image effects.
+// How it works: docs/DESIGN.md, "Hudless built-in camera choice".
 // shortcut: a camera that loses the role keeps its buffer; its capture comes earlier in the frame and the chosen
 // one's later capture wins, unless it renders after it.
 struct

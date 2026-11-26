@@ -2,17 +2,8 @@
 #include "unity.h"
 
 // --- Post Processing Stack v2 (built-in pipeline): TemporalAntialiasing.Render(PostProcessRenderContext) ---
-// PPv2 hands TAA its textures as RenderTargetIdentifiers, often temporary-RT ids with no Texture object behind them,
-// and Unity's camera motion vectors are not reachable from scripts at all. So PPv2's own TAA draw runs and the render
-// thread reads what it used: our command buffer binds the source first (captured), then right after PPv2's draw a
-// plugin event reads the still-bound destination and shader inputs (motion vectors, depth), and NGX overwrites the
-// destination. A frame missing a texture keeps PPv2's result. Only configured global names (PpMotionVectors / PpDepth,
-// for games whose TAA inputs are not the camera's own) are looked up on the main thread: GetNativeTexturePtr waits for
-// Unity's render thread (R.E.P.O.: ~180 us per call, ~1 ms per frame), the bound inputs cost nothing.
-// D3D12 has no bound-state query, so there PPv2's TAA still runs and then, in its own command buffer, its source,
-// Unity's camera motion vectors and depth, and its result are blitted into textures of ours; NGX reads those and
-// overwrites our copy of the result, which is blitted back to PPv2's destination (a skipped frame leaves PPv2's).
-// Unity's camera motion vectors and depth only (PpMotionVectors / PpDepth names are D3D11 only).
+// D3D12 takes Unity's camera motion vectors and depth only (PpMotionVectors / PpDepth names are D3D11 only).
+// How it works: docs/DESIGN.md, "PPv2 TAA capture".
 
 constexpr int kCaptureEvent = 0x48463250; // + 0: source bound by us, + 1: after PPv2's TAA draw
 using SetRtFn = void (*)(void* cmd, const void* rt, const MethodInfo* method);
@@ -305,13 +296,9 @@ static const MethodInfo* FindSetRenderTarget(void* commandBuffer, void* rti, uin
     return nullptr;
 }
 
-// Force TAA (opt-in, ForceTaa): a game shipping PPv2 without offering its TAA gets PostProcessLayer.antialiasingMode
-// set to TAA before each OnPreCull, where PPv2 decides on jitter and camera motion vectors; the PPv2 TAA hook then
-// hands it to NGX. Unticked (or the bridge disabled), the game's own mode comes back. Some PPv2 forks (Risk of Rain 2)
-// re-record the layer's command buffers only when a volume changed and replay them otherwise. TAA needs them recorded
-// every frame: the jittered projection, PPv2's TAA constants and the frame NGX evaluates (jitter, reset) are all set
-// while recording. Such a layer is marked changed before each OnPreCull while its mode is TAA, and once when a forced
-// mode is given back, as the game's own setting does through DispatchVolumeSettingsChangedEvent.
+// Some PPv2 forks (Risk of Rain 2) re-record the layer's command buffers only when a volume changed; TAA needs them
+// recorded every frame.
+// How it works: docs/DESIGN.md, "PPv2 Force TAA".
 constexpr int kPpTaa = 3; // PostProcessLayer.Antialiasing.TemporalAntialiasing
 static struct
 {

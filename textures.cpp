@@ -55,18 +55,7 @@ void* NativeTexture(void* texture)
 }
 
 // --- Render buffers ---
-// GetNativeTexturePtr makes the main thread wait for Unity's render thread (R.E.P.O.: ~180 us a call; HF2: spikes up to
-// 34 ms). A RenderTexture's render buffers (colorBuffer / depthBuffer) cost ~0.2 us to read, and Unity's plugin
-// interface (TextureFromRenderBuffer) turns a render surface into the GPU resource on the render thread. So a texture
-// bound for a frame goes as a tagged pointer to its render buffers, resolved in the render event: colour first, else
-// depth (a depth-only texture has no colour resource), as GetNativeTexturePtr answers.
-// With threaded rendering (the default) the main thread only holds Unity's client-side proxy of each surface, which
-// TextureFromRenderBuffer misreads (HF2: a non-COM pointer; with -force-gfx-direct it matched). The proxy points at the
-// render thread's surface at an offset Unity does not document, so it is found at run time: on the first textures,
-// which also carry GetNativeTexturePtr's answer, by reading only committed memory for a pointer whose object leads (in
-// one or two hops) to that exact resource, and TextureFromRenderBuffer on it giving the same answer. Until 8 textures
-// agree every texture keeps that answer as a fallback; no match or any difference turns the route off for good.
-// D3D11 / D3D12 only: Vulkan's AccessRenderBufferTexture changes resource state, so it cannot be probed this way.
+// How it works: docs/DESIGN.md, "Render buffers".
 // shortcut: 256 slots outlive the 16-frame ring (at most 6 textures each, plus copy events); grow them together.
 static RenderBuffers g_rb[256]; // main thread writes, the render thread reads a frame or two later
 static unsigned g_rbIndex;

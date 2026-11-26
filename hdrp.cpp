@@ -90,9 +90,6 @@ static struct
     size_t useCustom, customQuality;               // HDAdditionalCameraData per-camera DLSS quality (optional)
 } g_cam;
 
-// Unity DLSSFeatureFlags as HDRP's DLSS pass sets them (IsHDR | MVLowRes | DepthInverted), plus AutoExposure
-// for passes that have no exposure value to hand over.
-
 // Queues one NGX evaluation on `cmd` (a CommandBuffer). Render size and jitter come from HDCamera and follow
 // HDRP's DLSS pass: jitter = -taaJitter.xy (pixels), MV scale = -render size.
 static bool QueueNgx(void* cmd, const uint8_t* cam, void* color, void* depth, void* mv, void* output,
@@ -132,7 +129,6 @@ static bool QueueNgx(void* cmd, const uint8_t* cam, void* color, void* depth, vo
     return true;
 }
 
-// TAA/TAAU pass.
 using TaaRecordFn = void* (*) (void*, void*, void*, void*, void*, void*, void*, void*, void*, void*, void*, void*);
 using TaaExecuteFn = void (*)(void* self, uint8_t* data, uint8_t* ctx, const MethodInfo* method);
 
@@ -695,7 +691,7 @@ static void InstallTndJitterFix()
 {
     void* pass = FindClass("TND.Upscaling.Framework.HDRP", "FreezeJitterPass");
     if (!pass)
-        return; // no TND
+        return;
     const MethodInfo* m = il2cpp.methodFromName(pass, "AggregateCullingParameters", 2);
     bool hooked = m && !IsStub(m) && Hook(m, reinterpret_cast<void*>(&HookedFreezeJitter), &g_origFreezeJitter);
     Log("TND FreezeJitterPass: %s", hooked ? "skipped (HDRP jitter restored)" : "NOT hooked, jitter may stay frozen");

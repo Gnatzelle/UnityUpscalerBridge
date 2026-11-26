@@ -2,13 +2,7 @@
 #include "unity.h"
 
 // --- URP 10-13 Force TAA (Neon White, URP 10): no TAA, jitter or motion vectors of URP's own ---
-// The bridge's own TAA as on the built-in pipeline. InitializeCameraData reads camera.projectionMatrix into the camera
-// data, so the main camera is jittered right before it and given back at EndCameraRendering (FOV changes by the game
-// keep working); after it, the camera data asks for a depth texture and the game's own AA (FXAA / SMAA) is off. Before
-// URP's post-processing (PostProcessPass.Execute), its source and the depth texture are blitted into textures of ours,
-// camera motion is rebuilt from depth (objects moving on their own get none), NGX runs, and its result is blitted back,
-// so bloom and grading follow as before. Cameras with post-processing only (the hook point); D3D11 / D3D12 (the
-// rebuild).
+// How it works: docs/DESIGN.md, "URP 10-13 Force TAA".
 static struct
 {
     void (*origInit)(void* camera, uint8_t* additional, bool resolve, uint8_t* cd, const MethodInfo* method);

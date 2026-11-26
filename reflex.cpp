@@ -1,15 +1,7 @@
 // reflex.cpp: NVIDIA Reflex latency markers and sleep for Unity games (D3D11 / D3D12).
 //
-// Native steps go into Unity's player loop (PlayerLoopSystemInternal.updateFunction: native code, no C#), so the
-// same code serves IL2CPP and Mono:
-//   first step of the frame          NvAPI_D3D_Sleep, SIMULATION_START (main thread)
-//   after the input update           INPUT_SAMPLE
-//   start of PostLateUpdate          SIMULATION_END; RENDERSUBMIT_START (render thread, plugin event)
-//   before PresentAfterDraw          RENDERSUBMIT_END, PRESENT_START (render thread)
-//   after PresentAfterDraw           PRESENT_END (render thread)
-// Render-thread markers are GL.IssuePluginEvent events queued in that order, so they run where the render thread
-// reaches that point of the frame; the event id carries the frame number. The calls go through nvapi64.dll:
-// the driver's Reflex, or OptiScaler's low-latency layer (fakenvapi, Anti-Lag 2, XeLL), which hooks it.
+// Native steps (no C#) go into Unity's player loop, so the same code serves IL2CPP and Mono.
+// How it works: docs/DESIGN.md, "Reflex player loop steps".
 #include "bridge.h"
 #include <tlhelp32.h>
 
@@ -228,7 +220,7 @@ bool Executable(const void* p)
            (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
 }
 
-// Main thread. Reads the current loop, adds the steps that are missing, sets it again.
+// Main thread.
 bool InstallSteps()
 {
     auto array = static_cast<uint8_t*>(CallManaged<void*>(g_loop.get));

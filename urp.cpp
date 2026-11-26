@@ -45,10 +45,7 @@ static int CameraTypeOf(void* camera)
 }
 
 // The pipeline asset's render scale and upscale filter (UniversalRenderPipelineAsset.m_RenderScale /
-// m_UpscalingFilter), swapped in while URP sizes a camera: TAA upscaling takes URP's own render-scale path with its FSR
-// filter, whose EASU pass the bridge replaces. The scale is UrpRenderScale, or the game's own when that is 1.00
-// (Timberborn's setting). Only cameras that will run TAA (`taa`: their own mode, or Force TAA) are touched; a game on
-// STP keeps STP (the STP path upscales it) and only gets the slider's scale.
+// m_UpscalingFilter), swapped in while URP sizes a camera. How it works: docs/DESIGN.md, "URP asset swap".
 static struct
 {
     const MethodInfo* getAsset; // UniversalRenderPipeline.asset
@@ -349,11 +346,8 @@ static unsigned OverlaysSeen();
 static void ReturnLentPost();
 
 // --- Render graph: the bridged passes out of native render passes (D3D12 / Vulkan) ---
-// Unity 6's render graph runs every raster pass inside a native render pass (BeginRenderPass). NGX's event flushes
-// Unity's D3D12 list or ends Vulkan's render pass, and a flush inside a render pass removed the D3D12 device (the UI
-// capture once inside URP's UI pass). So for a graph whose TAA is the bridge's, the TAA and FSR passes are turned into
-// unsafe passes just before the graph compiles: render targets set plainly, no render pass, as URP 14-16. The
-// compile cache's hash includes the type, so a cached raster compile is not reused.
+// A flush inside a native render pass removed the D3D12 device (the UI capture once inside URP's UI pass).
+// How it works: docs/DESIGN.md, "Render graph retype (D3D12 / Vulkan)".
 static struct
 {
     void (*orig)(void* graph, const MethodInfo* method);
@@ -421,11 +415,8 @@ static void InstallGraphRetype(void* taaData)
 }
 
 // --- Camera motion vectors rebuilt from depth (mvfix.cpp) ---
-// URP's per-camera motion data (UniversalAdditionalCameraData.m_MotionVectorsPersistentData) holds this frame's and
-// the last frame's projection (GPU, no jitter) and view matrices, updated before the camera records its graph. From
-// them the shader's constants: the current projection's terms, the camera's motion between the two views (in double),
-// and the previous projection. Every pixel with CameraMotionVectors; otherwise only where URP's own reconstruction
-// breaks down: a far plane at least 1e5 times the near plane (shapez 2: 0.4 / 1e6), depth below 1e-6 there.
+// Only where URP's own reconstruction breaks down: far plane at least 1e5 times the near plane (shapez 2: 0.4 / 1e6).
+// How it works: docs/DESIGN.md, "Camera motion vectors rebuilt from depth (URP 17)".
 static struct
 {
     size_t persistent;                     // UniversalAdditionalCameraData.m_MotionVectorsPersistentData
@@ -695,12 +686,9 @@ static bool CanForceTaa()
     }
     return present != 0;
 }
-// URP games that offer only FXAA / SMAA / MSAA get URP's TAA, set right after CreateCameraData, before URP allocates
-// the TAA history and jitter; the TAA path above hands it to NGX. URP rebuilds the camera data every frame, so
-// unticking reverts at once. TAA cannot run with MSAA, so a forced camera also gets one sample: its target descriptor
-// is what URP sizes the camera's attachments from and what IsTemporalAAEnabled checks (shapez 2 defaults to MSAA 4x and
-// offers no TAA). Plain TAA rather than STP: builds that never use STP strip its compute shaders (Timberborn threw in
-// STP.Execute).
+// TAA cannot run with MSAA, so a forced camera also gets one sample (shapez 2 defaults to MSAA 4x and offers no TAA).
+// Plain TAA rather than STP: builds that never use STP strip its compute shaders (Timberborn threw in STP.Execute).
+// How it works: docs/DESIGN.md, "URP 17 Force TAA".
 constexpr int kUrpTaa = 3;
 // CreateCameraData(frameData, camera, additionalData) since Unity 6.1; Unity 6.0 (URP 17.0) adds resolveFinalTarget.
 using CreateCameraData3Fn = uint8_t* (*) (void* frameData, void* camera, void* additionalData,
@@ -839,14 +827,7 @@ static void* RtHandleNative(const uint8_t* handle)
     return handle ? TextureRef(*reinterpret_cast<void* const*>(handle + g_urp14.rt)) : nullptr;
 }
 
-// URP 14-16 temporal upscaling (UrpRenderScale below 1). URP's own path for a render scale is: post-processing at
-// render size, then the final pass upscales; with its FSR filter that is a blit through FSR 1's EASU into a full-size
-// _UpscaledTexture. The bridge makes URP take that path (render scale and FSR filter on the pipeline asset while a TAA
-// camera is set up), turns URP's TAA into a plain copy (TAA stays on for jitter and motion vectors), and replaces the
-// EASU blit with NGX: the post-processed render-size frame, its depth and motion vectors, upscaled into
-// _UpscaledTexture. URP's RCAS and output blit follow unchanged. EASU reads a gamma-2 copy (_ScalingSetupTexture) and
-// writes linear, so NGX reads that copy's source instead, the linear tonemapped frame (LDR, so no HDR flags), and
-// writes linear like EASU.
+// How it works: docs/DESIGN.md, "URP 14-16 TAA upscaling".
 using Vec2 = uint64_t; // UnityEngine.Vector2, 8 bytes by value
 using BlitFn = void (*)(void* cmd, uint8_t* source, uint8_t* destination, int load, int store, void* material, int pass,
                         const MethodInfo* method);
@@ -975,13 +956,9 @@ static void InstallUrp14Taa(void* cameraData)
     InstallUrp14ForceTaa(cameraData);
 }
 
-// URP 14-16 Force TAA. URP builds a camera in two steps: InitializeCameraData copies the mode
-// (UniversalAdditionalCameraData.m_Antialiasing, read as TAA during the call and the game's value put back after, so
-// unticking reverts on the next frame), then InitializeAdditionalCameraData sets post-processing, depth and jitter.
-// URP runs TAA inside post-processing: a camera that ends up without it gets the game's mode back after the second
-// step (forcing it anyway turned Viewfinder's post-less cameras black). Forcing waits until the second hook has been
-// seen running, so a build that inlined it never forces blind. A forced camera with post-processing gets one MSAA
-// sample, as in URP 17. URP itself skips TAA on stacked cameras.
+// A camera that ends up without post-processing gets the game's mode back (forcing it turned Viewfinder's post-less
+// cameras black).
+// How it works: docs/DESIGN.md, "URP 14-16 Force TAA".
 using CameraInitFn = void (*)(void* camera, uint8_t* additional, bool resolveFinalTarget, uint8_t* cd,
                               const MethodInfo* method);
 static struct
@@ -1098,12 +1075,8 @@ static void InstallUrp14ForceTaa(void* cameraData)
 }
 
 // --- URP 17 Compatibility Mode (render graph off) ---
-// Unity 6.0's URP can run without the render graph (RenderGraphSettings.enableRenderCompatibilityMode; Shape of
-// Dreams). It then runs its URP 14-16 passes, TemporalAA.ExecutePass and the final pass's FSR 1 setup and EASU blits,
-// so the URP 14-16 TAA path and its upscaling take over, reading UniversalCameraData. ExecutePass's CameraData is a
-// struct holding only the renderer's frame data (ContextContainer); the UniversalCameraData in it is the one
-// CreateCameraData last made for that frame data. A stack's overlay cameras share the base camera's renderer, and each
-// is created only after the camera before it has rendered, so the latest one is the camera being rendered.
+// Compatibility Mode: Unity 6.0's URP without the render graph (Shape of Dreams).
+// How it works: docs/DESIGN.md, "URP 17 Compatibility Mode".
 static struct
 {
     Taa14Fn orig;
@@ -1176,16 +1149,9 @@ static void InstallUrp17Compat(void* cameraData)
 }
 
 // --- TAA on stacked cameras, and with dynamic resolution at 100% (UrpStackTaa) ---
-// URP 17's UniversalCameraData.IsTemporalAAEnabled turns TAA off on a base camera with overlay cameras stacked on it,
-// and on any camera with allowDynamicResolution. A stacked base camera runs its post-processing, TAA included, into
-// the stack's color target before the overlays draw on top, so TAA there works in Compatibility Mode and for plain TAA
-// in the render graph. STP stays off: in the render graph it upscales mid-stack into a target the overlays never see.
-// Dynamic resolution only counts while it scales (ScalableBufferManager below 1): a game that leaves it allowed at 100%
-// (Shape of Dreams' DynamicResolution component with its setting off) gets TAA. Every other condition URP checks
-// still holds; this answers yes only where URP said no. IL2CPP could inline the method into some callers, leaving
-// jitter and the TAA pass in disagreement, so a yes that no TAA pass follows within 3 seconds and 300 grants (URP asks
-// several times a frame: about 60 frames) turns this off. Both, because a single frame can stall for seconds (the
-// upscaler's first evaluate on D3D12 in shapez 2), which time alone took for an inlined method.
+// Dynamic resolution only counts while it scales (Shape of Dreams leaves it allowed at 100%).
+// A yes that no TAA pass follows within 3 seconds and 300 grants turns this off: IL2CPP could inline the method.
+// How it works: docs/DESIGN.md, "Stacked-camera TAA (UrpStackTaa)".
 using CameraDataBoolFn = bool (*)(uint8_t* cd, const MethodInfo* method);
 using ValidateFn = void* (*) (uint8_t* cd, bool stpRequested, const MethodInfo* method);
 constexpr int kRenderTypeBase = 0, kRenderTypeOverlay = 1, kCameraFilterStp = 3;
@@ -1215,13 +1181,9 @@ static void RememberOverlay(void* camera)
     g_stack.overlays[g_stack.nextOverlay++ % 8] = camera;
 }
 
-// TAA upscaling in a camera stack: URP runs its final pass (scaling setup + FSR, which the bridge replaces) on the
-// stack's last camera, and only if that camera's renderer has a post-processing object
-// (UniversalRenderer.m_PostProcess, or m_PostProcessPassRenderGraph in Unity 6.3's URP; made only from renderer data
-// with post-processing). A UI camera on a renderer without it sent the low-res frame out through the plain final blit
-// (Deep Rock Survivor, shapez 2). So while a bridged upscale frame waits, that renderer gets the base camera's
-// renderer's object, for its graph only: back once a graph has executed, or when the next frame starts, before anything
-// could dispose it through the borrower. URP only records the final pass with it (from the camera's own data).
+// A UI camera on a renderer without a post-processing object sent the low-res frame out through the plain final blit
+// (Deep Rock Survivor, shapez 2).
+// How it works: docs/DESIGN.md, "Lending post-processing to a stack's last camera".
 static void LendPost(uint8_t* cd)
 {
     if (!g_up17.pending || g_stack.lentTo || g_stack.rendererPost == kNoField || g_stack.resolveFinal == kNoField ||
@@ -1330,11 +1292,8 @@ static bool HookedIsTemporalAAEnabled(uint8_t* cd, const MethodInfo* method)
     return true;
 }
 
-// A stack's overlay camera data carries the base camera's history manager (CreateCameraData takes the base camera's
-// additional data), and UniversalRenderer.UpdateCameraHistory runs for every camera: with two or more overlays the base
-// camera's version advances past its TAA history's request and URP frees it each frame, so every frame resets the
-// history (shapez 2). URP never meets this, it keeps TAA off on stacks. While stacked-camera TAA is on, only the base
-// camera advances its history.
+// With two or more overlays URP freed the base camera's TAA history every frame (shapez 2).
+// How it works: docs/DESIGN.md, "Overlay cameras and the base camera's TAA history".
 static void (*g_origUpdateHistory)(void* renderer, uint8_t* cd, const MethodInfo* method);
 
 static void HookedUpdateCameraHistory(void* renderer, uint8_t* cd, const MethodInfo* method)
@@ -1414,15 +1373,8 @@ static void InstallUrpStackTaa(void* cameraData)
 }
 
 // --- Stacked UI at output resolution (UrpOverlayUi) ---
-// Overlay cameras draw into the base camera's color target, which TAA upscaling renders at render scale, so UI drawn by
-// a stacked UI camera is upscaled with the scene. While upscaling runs, root canvases in Screen Space - Camera mode
-// whose camera is a stacked overlay are switched to Screen Space - Overlay, which URP draws after its final pass,
-// straight to the back buffer at output size. Overlay canvases sort by order alone, so the sorting layer is folded into
-// the order; mode and order go back when upscaling stops or the option is unticked. A switched canvas is kept alive by
-// a GC handle so its entry stays valid. Layout only stays in place when the UI camera maps world units to screen pixels
-// (an orthographic camera with size half its height), hence opt-in and a per-game default; a canvas whose camera does
-// not is left alone (shapez 2's HUD camera, size 5 at 1440 px, lost its whole HUD as Screen Space - Overlay). The
-// switch runs before CanvasScaler.Handle, which uGUI calls for every root canvas with a scaler before canvases render.
+// A canvas whose camera does not map world units to screen pixels is left alone (shapez 2's HUD camera lost its whole
+// HUD). How it works: docs/DESIGN.md, "Stacked UI at output resolution (UrpOverlayUi)".
 static struct
 {
     size_t canvas; // CanvasScaler.m_Canvas

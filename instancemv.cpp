@@ -1,28 +1,9 @@
-// instancemv.cpp: object motion vectors for instanced draws that come without a previous transform
-// (InstanceMotionVectors). Graphics.RenderMeshInstanced takes per-instance structs whose layout says where
-// objectToWorld and, optionally, prevObjectToWorld sit; with the previous matrix and RenderParams.motionVectorMode =
-// Object, URP's motion-vector pass draws each instance's own motion. Games that draw everything this way with plain
-// Matrix4x4 arrays (shapez 2: belt items, trains, building animations, rebuilt from the simulation every frame) give
-// URP no previous matrix, so all of it carries camera motion only and ghosts under the upscaler. Every such draw ends
-// in Graphics.Internal_RenderMeshInstanced(rparams, mesh, submesh, data, layout, count). Its matrices are swapped for
-// {objectToWorld, prevObjectToWorld} pairs, the previous matrix being that of the instance of the same mesh, material
-// and submesh last frame found by:
-// - the nearest within kReach of where it should be now (its position plus the motion it was matched with last frame):
-//   things move a fraction of their spacing per frame, so that is the same thing; a rotating part matches itself;
-// - else the one at the same index within kIndexReach: the game rebuilds its lists in the same order every frame, which
-//   catches a fast object (the main menu's trains) before it has a motion to predict from.
-// - else, when the draw names its camera, the one where it is now less the camera's own movement since last frame,
-//   within kCameraTolerance: backdrops placed at the camera's position plus an offset (shapez 2's background cylinders
-//   and dark matter) travel with the camera, farther than kReach while zooming. Unmatched, they counted as standing
-//   still in the world and showed the whole zoom as their motion.
-// An instance known to have stood still last frame matches nothing farther than kStart (except with the camera): a belt
-// piece placed next to others, with no previous self, took its neighbour's (one unit off) and kept that motion as its
-// own, so static belts moved. Unmatched, it has no known motion, and matches itself the next frame.
-// Among candidates the one also closest in rotation and scale wins, and on a tie the one at the same index: pieces of
-// one mesh stacked at one spot (shapez 2's hub portal layers) otherwise swapped, and the difference between two layers
-// showed as motion.
-// Instances without a match keep their current matrix (no motion). Only materials whose shader has a MotionVectors pass
-// are changed: URP draws object motion with that pass only.
+// instancemv.cpp: object motion vectors for instanced draws that come without a previous transform (option
+// InstanceMotionVectors).
+//
+// Matrices are swapped for {objectToWorld, prevObjectToWorld} pairs so URP's motion-vector pass draws each
+// instance's own motion.
+// How it works: docs/DESIGN.md, "Instance motion vectors".
 #include "bridge.h"
 #include <memory>
 #include <unordered_map>
@@ -117,7 +98,6 @@ uint64_t CellKey(int x, int y, int z)
 }
 int CellOf(float v) { return static_cast<int>(floorf(v / kCell)); }
 
-// Where last frame's instance `i` should be now.
 Vec Predicted(const Track& t, size_t i)
 {
     const float* m = t.previous[i].m;

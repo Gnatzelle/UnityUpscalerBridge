@@ -3,18 +3,9 @@
 #include "unity.h"
 
 // --- Built-in pipeline without a TAA pass: TAA of our own (ForceTaa) ---
-// Games on the built-in pipeline with no post-processing stack (MSAA / FXAA / SMAA only). For Camera.main, rendering
-// to the screen without MSAA, Unity's per-camera callbacks (static Camera.FireOnPreCull / FireOnPostRender, called
-// for every camera) carry it:
-//   before culling: request depth + motion vectors, jitter the projection (Halton, as PPv1/PPv2; the unjittered one
-//                   goes to nonJitteredProjectionMatrix, which Unity's motion vectors use), transparents jittered too
-//   after rendering (before the game's onPostRender callbacks and image effects): a command buffer copies the
-//                   camera's image into a texture of ours, NGX writes a random-write texture of ours, which is copied
-//                   back; projection reset.
-// Both run before the original (PreHook): no frame of ours is on the stack while game callbacks run (Mono crash rule).
-// Textures go as render-buffer references like PPv1's, depth and motion vectors are Unity's camera globals, so
-// D3D11, D3D12 and Vulkan all work. Managed methods only (Mono keeps them all; an IL2CPP build that stripped one
-// gets the path off, named in the log).
+// Both camera callbacks run before the original (PreHook): no frame of ours is on the stack while game callbacks run
+// (Mono crash rule).
+// How it works: docs/DESIGN.md, "Built-in TAA (Force TAA)".
 static struct
 {
     void* origPreCull; // PreHook trampolines
@@ -60,10 +51,10 @@ static struct
     DWORD mainThread;   // the thread the camera hooks run on
 } g_bt;
 
-// PPv1 does not count: games ship it with TAA they never turn on (Life is Strange: Before the Storm Remastered), and
-// its TAA, when on, replaces ours frame by frame (BuiltinTaaOn).
 constexpr int kDepthModeDepth = 1, kDepthModeMotionVectors = 4; // Camera.depthTextureMode
 
+// PPv1 does not count: games ship it with TAA they never turn on (Life is Strange: Before the Storm Remastered), and
+// its TAA, when on, replaces ours frame by frame (BuiltinTaaOn).
 static bool BuiltinOnly() { return !g_found.hdrp && !g_found.urp && !g_found.ppv2; }
 
 static void GetProjection(void* camera, float m[16]) { GetMatrix(g_bt.getProjection, camera, m); }
@@ -467,12 +458,8 @@ bool BuiltinTaaHooked() { return g_bt.hooked; }
 bool GroundBodyAvailable() { return g_bt.getLastGroundBody.found(); }
 
 // --- Kerbal Space Program's Scatterer mod: its own TAA and SMAA off while built-in Force TAA runs ---
-// Scatterer ships a TAA of its own (PPv2's, jittering the same camera) and SMAA. Under ours the image jitters (the
-// upscaler is told only our offset), blurs (two temporal resolves), and Scatterer's motion-vector shader keeps old
-// vectors in the sky. Scatterer.Init sets both up from its MainSettingsReadWrite in every scene: they are turned off
-// in memory just before it. On each scene change Scatterer writes its settings file when those values differ from the
-// file (saveMainSettingsIfChanged); just before that the file's values go back, so the file stays as the user left it.
-// Main thread.
+// Under ours Scatterer's own TAA / SMAA would jitter, blur (two temporal resolves) and keep old sky motion vectors.
+// How it works: docs/DESIGN.md, "Scatterer mod". Main thread.
 static struct
 {
     size_t settings, taa, smaa; // Scatterer.mainSettings; MainSettingsReadWrite's two bools

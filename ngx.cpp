@@ -386,7 +386,6 @@ static bool Evaluate(const Frame& f, Feature& feature, void* target, void* outpu
     int r = g_ngx.evaluate(target, feature.handle, p, nullptr);
     if (!NgxOk(r))
         return Disable("NGX EvaluateFeature failed", r), false;
-    // First frames of a feature are transitional (HDRP's jitter starts at ~0); ~2 s later shows steady state.
     feature.source = f.source;
     feature.last = f.exec;
     feature.mask = f.mask != nullptr;
@@ -401,6 +400,7 @@ static bool Evaluate(const Frame& f, Feature& feature, void* target, void* outpu
             feature.key, f.source, jitterX, jitterY);
     if (reset && !f.exec.reset && feature.evaluations)
         Log("camera %p: history reset after a %.0f ms gap", feature.key, gapMs);
+    // First frames of a feature are transitional (HDRP's jitter starts at ~0); ~2 s later shows steady state.
     unsigned n = feature.evaluations++;
     if (n < 2 || n == 120 || n == 121)
         Log("evaluate ok (camera %p #%u): render %ux%u, jitter %.3f,%.3f, mv scale %.0f,%.0f, preExposure %.3f, reset "
@@ -483,7 +483,6 @@ static IUnityInterfaces* InterfacesFromLoadedPlugin()
     return nullptr;
 }
 
-// Which backend: a native texture answers QueryInterface for its own API only. Render thread, first event.
 // With graphics jobs Unity records D3D12 command lists on worker threads and submits them later, so a list handed to
 // ExecuteCommandList from the plugin event can land out of order with the pass it replaces (PEAK flickered).
 // IUnityGraphicsD3D12v6/v7's ConfigureEvent makes Unity sync its workers and submit what it recorded before our event.
@@ -560,6 +559,7 @@ int MainThreadRenderer()
     return type;
 }
 
+// Which backend: a native texture answers QueryInterface for its own API only. Render thread, first event.
 static bool DetectApi(void* anyGameResource)
 {
     if (g_d3d12)
@@ -609,7 +609,6 @@ static bool DetectApi(void* anyGameResource)
 
 // NGX upscalers write their output from compute shaders (UAV). A plain render target (PPv2's TAA destination) gets a
 // UAV-capable twin of the same size and format, copied back after the evaluation. Render thread only.
-// D3D12 has its own twin (Dx12Twin below).
 // One twin per size/format (several cameras of different sizes run each frame), least recently used one replaced:
 // recreating a twin every frame would also hand OptiScaler freed resources at reused addresses.
 struct Twin

@@ -60,10 +60,8 @@ void EnsureGlobalIds()
 
 bool HasGlobalTexture() { return g_gt.getGlobal.found(); }
 
-// The texture object currently set globally under `id` (null if none).
 void* GlobalTexture(int id) { return CallManaged<void*>(g_gt.getGlobal, id); }
 
-// Native resource of the texture currently set globally under `id` (null if none or not a Texture object).
 void* GlobalNative(int id)
 {
     void* texture = GlobalTexture(id);
@@ -97,7 +95,6 @@ void* GlobalDepthNative(int id)
     return depth ? depth : native;
 }
 
-// Size and HDR-ness of a native D3D11 or D3D12 texture.
 bool TextureSize(void* native, uint32_t& w, uint32_t& h, bool& hdr)
 {
     auto unknown = static_cast<IUnknown*>(native);

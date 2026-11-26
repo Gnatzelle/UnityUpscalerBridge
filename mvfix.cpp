@@ -19,7 +19,7 @@ struct Constants
 };
 static_assert(sizeof(Constants) == 144, "matches the shader's cbuffer");
 
-// A readable view format for a depth or motion-vector texture's format.
+// Readable view formats for depth / motion-vector textures; UNKNOWN: not supported.
 DXGI_FORMAT DepthView(DXGI_FORMAT f)
 {
     switch (f)

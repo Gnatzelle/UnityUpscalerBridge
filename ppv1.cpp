@@ -2,11 +2,7 @@
 #include "unity.h"
 
 // --- Post Processing Stack v1 (built-in pipeline): TaaComponent.Render(RenderTexture source, RenderTexture
-// destination) --- v1 renders in OnRenderImage with real RenderTextures: source, destination and Unity's camera motion
-// vectors and depth (which v1's TAA requests from the camera, found by global name as for PPv2) go as render-buffer
-// references (TextureRef), sized from the managed RenderTexture, so the main thread never waits for the render thread.
-// v1 records no command buffer: NGX is queued with GL.IssuePluginEvent, whose callback only gets an event id, which
-// carries the g_frames slot.
+// destination) --- How it works: docs/DESIGN.md, "PPv1 TAA".
 
 static struct
 {

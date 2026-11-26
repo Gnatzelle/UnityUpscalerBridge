@@ -202,7 +202,7 @@ static void LoadIniFallback()
         return Log("UnityUpscalerBridge " UUB_VERSION_STR " loaded, no OptiScaler.ini found: options at defaults");
     ReadOptions(ini, section);
     Log("UnityUpscalerBridge " UUB_VERSION_STR " loaded, options from [%ls] of %ls (no OptiScaler plugin API): "
-                                               "BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d",
+        "BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d",
         section, ini, g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(),
         g_opt.forceTaa.load());
 }
@@ -492,7 +492,7 @@ static void DrawStatusTab(void*)
                "Unticked: the game's motion vectors (URP 17: rebuilt only for the\n"
                "most distant pixels of cameras with a far plane 100 000x the near).");
     if (Urp17TaaHooked())
-    { // URP 17's render-graph TAA only
+    {
         toggle("Object motion for instanced draws (URP 17)", g_opt.instanceMotionVectors, "InstanceMotionVectors",
                InstanceMotionAvailable(),
                "Ticked: objects drawn with Graphics.RenderMeshInstanced and no\n"
@@ -616,7 +616,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
     g_optiPlugin = plugin;
     g_opti = api;
     Log("UnityUpscalerBridge " UUB_VERSION_STR " loaded, OptiScaler plugin API v%u: BridgeTaa %d, BridgeFsr2 %d, "
-                                               "BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, Reflex %d, Hudless %d",
+        "BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, Reflex %d, Hudless %d",
         api->version, g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(),
         g_opt.forceTaa.load(), g_opt.reflex.load(), g_opt.hudless.load());
     return api->RegisterTab(plugin, "Unity Bridge", "Unity's TAA and upscalers to OptiScaler, plus Reflex and Hudless",

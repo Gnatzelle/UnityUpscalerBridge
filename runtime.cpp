@@ -96,11 +96,9 @@ bool LoadIl2cppExports(HMODULE ga)
 }
 
 // --- Mono backend: the il2cpp table above filled from Mono's embedding API (il2cpp's API mirrors it) ---
-// Mono methods have no native code until JIT-compiled, so they are handed out as {code, MonoMethod*} with the code
-// filled later. Never compile from the install thread: Mono runs the class's static constructor on compile, and
-// HDRenderPipeline's queries the graphics device before it exists (Cities: Skylines II crashed there). Hooks are
-// installed when the game itself compiles the method (profiler JIT callback); methods we call are compiled on
-// first use, from inside our hooks on the game's main thread.
+// Never compile from the install thread: Mono runs the class's static constructor on compile, and HDRenderPipeline's
+// queries the graphics device before it exists (Cities: Skylines II crashed there).
+// How it works: docs/DESIGN.md, "Mono backend".
 // Mono on Win64 uses the MS x64 ABI (large structs by pointer); the trailing MethodInfo* the hooks forward is an
 // extra argument Mono code ignores.
 // shortcut: a managed exception thrown through one of our native frames cannot be unwound by Mono (crash); fine
@@ -151,13 +149,11 @@ static struct
     bool recording = true;
 } g_jit;
 
-// MinHook puts a hook's trampoline within 1 GB of the hooked code. Mono's JIT code sits among the GC heap's sections,
-// which can take all of that range by the time a hook is installed (Risk of Rain 2: OnPreCull, MH_ERROR_MEMORY_ALLOC
-// on some launches). So one 64 KB granule is reserved near each JIT code region as it first shows up, while memory is
-// still free, and released just before MinHook needs it. Under g_jit.lock.
-// A search that finds no free granule is remembered too: JitDone runs for every method compiled, on the game's main
-// thread, and walking a fragmented GC heap region by region each time stalled the game for minutes (ATLYSS, JIT
-// code inside the GC heap).
+// MinHook's trampoline must sit within 1 GB of the hooked code, which Mono's GC heap can fill (Risk of Rain 2:
+// OnPreCull, MH_ERROR_MEMORY_ALLOC on some launches). How it works: docs/DESIGN.md, "Spare memory for hook
+// trampolines". Under g_jit.lock. A search that finds no free granule is remembered too: JitDone runs for every method
+// compiled, on the game's main thread, and walking a fragmented GC heap region by region each time stalled the game for
+// minutes (ATLYSS, JIT code inside the GC heap).
 struct AddressList
 {
     uintptr_t at[64];

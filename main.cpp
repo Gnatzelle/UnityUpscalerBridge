@@ -74,12 +74,12 @@ enum : int
 };
 static std::atomic<int> g_invokeRoute { kInvokeUnknown }; // decided once; inline leaves later lookups alone
 static std::atomic<bool> g_runtimeReady { false };
-// It stays hooked: Unity calls it on the main thread every frame (MonoBehaviour messages), the one place a plugin
-// reaches the main thread without game-specific hooks (Reflex sets the player loop from there).
 // First MonoBehaviour Update invoke (GetTickCount64): the player loop runs, so Unity is rendering frames and a
 // scriptable render pipeline has been created, its assembly loaded (Mono loads assemblies as they are first used).
 static std::atomic<ULONGLONG> g_firstUpdate;
 
+// It stays hooked: Unity calls it on the main thread every frame (MonoBehaviour messages), the one place a plugin
+// reaches the main thread without game-specific hooks (Reflex sets the player loop from there).
 static void* HookedRuntimeInvoke(const MethodInfo* method, void* obj, void** params, void** exc)
 {
     if (!g_runtimeReady.load(std::memory_order_relaxed))

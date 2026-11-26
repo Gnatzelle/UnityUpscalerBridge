@@ -1,26 +1,9 @@
 // UnityUpscalerBridge: routes Unity's own temporal AA and upscaling passes to NGX (the DLSS API), which OptiScaler
-// turns into FSR / XeSS / DLSS. Pipelines: HDRP 12-17 (below), URP 14-17 TAA and STP, Post Processing v1 / v2 TAA
+// turns into FSR / XeSS / DLSS. Pipelines: HDRP 12-17, URP 14-17 TAA and STP, Post Processing v1 / v2 TAA
 // (built-in); URP TAA can also upscale (UrpRenderScale). APIs: D3D11, D3D12, Vulkan (TAA paths without a UAV output:
 // D3D11 only).
 //
-// Every capture point queues a render-thread plugin event that evaluates NGX through its D3D11 / D3D12 / Vulkan
-// exports. HDRP picks one of these per camera in DoUpscalingAndAntiAliasing:
-//  - DLSS: DLSSPass.Render, always bridged (whatever device HDRP has: NVIDIA module, TND's stand-in, none).
-//    DLSSPass.SetupFeature is forced true so HDRP offers DLSS anywhere, and SetupDRSScaling sizes the render
-//    target from NGX's optimal-settings query.
-//  - FSR2: FSR2Pass.Render, always bridged (same inputs as DLSS). Skipped when the build compiled FSR2 out.
-//  - STP: DoStpPasses re-records HDRP's DLSS pass instead, so it is bridged in DLSSPass.Render.
-//  - TAA/TAAU: the TAA render-graph pass is replaced (DLAA at native resolution).
-//  - TND framework, fallback only when DLSSPass.Render cannot be hooked (House Flipper 2's "DLSS" mode has no
-//    TND DLSS plugin and silently runs TND's FSR3): HDRP fills a DLSSContext with NGX-ready data and calls the
-//    virtual TND UpscalerContext.Execute; we replace that vtable slot for DLSSContext.
-// Everything is resolved by name through the IL2CPP or Mono runtime API, so no per-build addresses are needed
-// (HDRP 12 / Unity 2021.2 and HDRP 17 / Unity 6 layouts).
-// D3D11: NGX runs on the immediate context inside the plugin event. D3D12: NGX records into our own command
-// list, handed to Unity's IUnityGraphicsD3D12::ExecuteCommandList with the resource states it needs, so Unity
-// inserts the barriers and orders it with its own work (IUnityInterfaces is caught from a native plugin's
-// UnityPluginLoad). Vulkan: NGX records into Unity's own command buffer (ngx_vk.cpp).
-// Loaded by OptiScaler as an .asi plugin (Plugins.LoadAsiPlugins = true).
+// How it works: docs/DESIGN.md, "What the plugin does and how each API evaluates NGX".
 //
 // bridge.h: what the modules share. main.cpp (install thread, logging, DllMain), runtime.cpp (IL2CPP / Mono name
 // resolution and hooking), ngx.cpp (NGX and the D3D11/D3D12 evaluation), textures.cpp (native textures,
@@ -28,7 +11,9 @@
 // ppv2.cpp / ppv1.cpp (Post Processing Stack v2 / v1), builtin_taa.cpp (built-in pipeline Force TAA), urp10.cpp (URP
 // 10-13 Force TAA), unity.h / unity.cpp (their shared managed helpers), urp.cpp (URP STP, TAA, Force TAA, TAA
 // upscaling, Compatibility Mode, stacked cameras), optiscaler.cpp (options, per-game defaults, menu tab, OptiPatcher
-// exports), pure.h (conversion rules, checked by selftest.cpp at build time).
+// exports), reflex.cpp (Reflex, player loop steps), hudless.cpp (frame without UI), mvfix.cpp / mvrebuild.hlsl (camera
+// motion rebuilt from depth), instancemv.cpp (instanced draw motion), pure.h (conversion rules, checked by
+// selftest.cpp).
 #pragma once
 
 #include <windows.h>
@@ -182,7 +167,7 @@ extern std::atomic<IUnityInterfaces*> g_unityInterfaces;
 using GetProcAddressFn = FARPROC(WINAPI*)(HMODULE, LPCSTR);
 extern GetProcAddressFn g_origGetProcAddress; // set once our GetProcAddress hook is in
 extern IUnityGraphicsD3D12v2* g_d3d12;        // set before any hook on D3D12, null on D3D11
-DWORD FirstThread();                          // the process's primary thread: Unity's main thread
+DWORD FirstThread();                          // reflex.cpp: the process's primary thread, Unity's main thread
 
 // Camera motion rebuilt from depth (mvfix.cpp / mvrebuild.hlsl), in the shader's constant layout.
 struct MvRebuild
@@ -314,7 +299,7 @@ struct DisabledFlag
         return u == 0 || GetTickCount64() < u;
     }
 };
-extern DisabledFlag g_disabled;
+extern DisabledFlag g_disabled; // main.cpp
 
 // What the install thread found, for the one-line compatibility summary (log and menu tab).
 struct Found
@@ -324,8 +309,8 @@ struct Found
     std::atomic<bool> hdrp { false }, ppv1 { false }, ppv2 { false };
     std::atomic<int> urp { 0 }; // 0 none, 1 found (layout not known), 13 before 14, 14 (14-16), 17
 };
-extern Found g_found;
-const char* CompatSummary(char* buf, size_t size); // one line: compatible or not, and why
+extern Found g_found;                              // main.cpp
+const char* CompatSummary(char* buf, size_t size); // optiscaler.cpp: one line: compatible or not, and why
 
 // reflex.cpp: NVIDIA Reflex markers and sleep (nvapi64.dll: the driver, or OptiScaler's low-latency layer).
 void InstallReflex();                               // install thread, attached: resolves the player loop API and nvapi
@@ -441,8 +426,8 @@ void* FindClass(const char* ns, const char* name);
 size_t FieldOffset(void* klass, const char* name, bool valueType, bool& ok);
 size_t OptionalOffset(void* klass, const char* name, bool valueType);
 void* FieldClass(void* klass, const char* name);
-bool UnityVersion(int& year, int& minor, int& patch); // runtime.cpp: UnityPlayer.dll's file version
-void* ObjectClass(void* object);                      // a managed object's class
+bool UnityVersion(int& year, int& minor, int& patch); // UnityPlayer.dll's file version
+void* ObjectClass(void* object);
 bool IsStub(const MethodInfo* m);
 bool Hook(const MethodInfo* m, void* detour, void* original);
 bool PreHook(const MethodInfo* m, void (*pre)(void*, void*, void*, void*),
