@@ -22,7 +22,8 @@
 // Loaded by OptiScaler as an .asi plugin (Plugins.LoadAsiPlugins = true).
 //
 // bridge.h: what the modules share. main.cpp (install thread, logging, DllMain), runtime.cpp (IL2CPP / Mono name
-// resolution and hooking), ngx.cpp (NGX and the D3D11/D3D12 evaluation), ngx_vk.cpp (Vulkan), hdrp.cpp (HDRP and TND),
+// resolution and hooking), ngx.cpp (NGX and the D3D11/D3D12 evaluation), textures.cpp (native textures,
+// render-buffer references), ngx_vk.cpp (Vulkan), hdrp.cpp (HDRP and TND),
 // ppv2.cpp / ppv1.cpp (Post Processing Stack v2 / v1), builtin_taa.cpp (built-in pipeline Force TAA), urp10.cpp (URP
 // 10-13 Force TAA), unity.h / unity.cpp (their shared managed helpers), urp.cpp (URP STP, TAA, Force TAA, TAA
 // upscaling, Compatibility Mode, stacked cameras), optiscaler.cpp (options, per-game defaults, menu tab, OptiPatcher exports), pure.h (conversion rules,
@@ -341,10 +342,37 @@ void Pause(const char* why, int result, unsigned ms);  // off for `ms`, unless a
 // ngx.cpp
 void SetCamera(Frame& f, void* camera);  // main thread: near/far/FOV from a UnityEngine.Camera
 void JitterTransparents(void* camera);   // main thread: Camera.useJitteredProjectionMatrixForTransparentRendering
-void IssueCopyEvent(void* cmd, void* dst, void* src);
+void IssueCopyEvent(void* cmd, void* dst, void* src);  // D3D11 / D3D12 CopyResource on the render thread, in cmd's order
 int RenderThreadApi(void* native);  // render thread: 11, 12, 1 (Vulkan), -1 unusable
 int D3D12OpenList(ID3D12GraphicsCommandList** list);  // render thread: slot, or -1
 void D3D12SubmitList(int slot, UnityD3D12ResourceState* states, int count);
+bool D3D12CopyToOwn(ID3D12Resource* own, ID3D12Resource* src);  // render thread; own stays in COPY_SOURCE
+bool D3D12CopyInUnityList(ID3D12Resource* own, ID3D12Resource* src);  // render thread, configured event only
+UINT64 D3D12Submitted();  // our last ExecuteCommandList's frame fence value
+UINT64 D3D12NextFence();  // the value the frame being recorded signals
+UINT64 D3D12Completed();
+int UnityRenderer();       // UnityGfxRenderer, -1 without Unity's plugin interfaces
+int MainThreadRenderer();  // main thread: UnityRenderer(), else SystemInfo.graphicsDeviceType
+float RenderFraction(uint32_t outW, uint32_t outH, uint32_t quality);
+void IssueEvent(void* cmd, void(__stdcall* callback)(int, void*), int eventId, void* data);
+void IssueNgxEvent(void* cmd, Frame* frame);
+void __stdcall OnRenderEvent(int, void* data);
+// textures.cpp
+void* NativeTexture(void* texture);  // main thread; waits for Unity's render thread
+// Main thread, for a Frame or copy event: a RenderTexture as a tagged reference to its render buffers (no wait),
+// anything else (or on Vulkan / without Unity's plugin interfaces) its native texture. Resolved on the render thread.
+void* TextureRef(void* texture, bool depthBuffer = false);  // depthBuffer: the RenderTexture's depth buffer only
+struct RenderBuffers {
+    void *color, *depth;  // UnityRenderBuffer handles
+    void* check;          // GetNativeTexturePtr's answer for the first textures, compared on the render thread
+};
+const RenderBuffers* RenderBuffersOf(const void* ref);  // null unless `ref` is a render-buffer reference
+void* ResolveTexture(void* ref);         // render thread: the GPU resource (null if a render buffer has none)
+void* ResolveRenderBuffer(void* proxy);  // render thread: Unity's resource behind its own render buffer (null if unknown)
+// A render-graph TextureHandle (by value in pass data) -> TextureRef, through TextureHandle -> RenderTexture.
+void* TextureHandleRef(const uint8_t* handle, const MethodInfo* toRenderTexture, int32_t handleSize);
+bool Dx11Desc(void* resource, D3D11_TEXTURE2D_DESC& desc);  // false (desc zeroed) unless a D3D11 2D texture
+void LogFrameTextures(const Frame& f);                       // the frame's four textures, one log line each
 // instancemv.cpp
 void InstallInstanceMotion();
 bool InstanceMotionAvailable();
@@ -356,33 +384,6 @@ bool FillRebuild(MvRebuild& r, const Mat4 proj, const Mat4 view, const Mat4 prev
 void IssueRebuildEvent(void* cmd, Frame* f);  // f's depth / motion vectors into textures of ours, camera motion rebuilt
 bool RebuildInputs(Frame& f);                  // the same, on the render thread now (PPv1's GL event)
 bool IsRebuiltInput(const void* native);
-bool D3D12CopyToOwn(ID3D12Resource* own, ID3D12Resource* src);  // render thread; own stays in COPY_SOURCE
-UINT64 D3D12Submitted();  // our last ExecuteCommandList's frame fence value
-UINT64 D3D12NextFence();  // the value the frame being recorded signals
-UINT64 D3D12Completed();  // D3D11 / D3D12 CopyResource on the render thread, in cmd's order
-int UnityRenderer();       // UnityGfxRenderer, -1 without Unity's plugin interfaces
-int MainThreadRenderer();  // main thread: UnityRenderer(), else SystemInfo.graphicsDeviceType
-float RenderFraction(uint32_t outW, uint32_t outH, uint32_t quality);
-void* NativeTexture(void* texture);  // main thread; waits for Unity's render thread
-// Main thread, for a Frame or copy event: a RenderTexture as a tagged reference to its render buffers (no wait),
-// anything else (or on Vulkan / without Unity's plugin interfaces) its native texture. Resolved on the render thread.
-void* TextureRef(void* texture, bool depthBuffer = false);  // depthBuffer: the RenderTexture's depth buffer only
-void* NativeDepthBuffer(void* renderTexture);              // main thread; RenderTexture.GetNativeDepthBufferPtr
-struct RenderBuffers {
-    void *color, *depth;  // UnityRenderBuffer handles
-    void* check;          // GetNativeTexturePtr's answer for the first textures, compared on the render thread
-};
-const RenderBuffers* RenderBuffersOf(const void* ref);  // null unless `ref` is a render-buffer reference
-void* ResolveTexture(void* ref);
-void* ResolveRenderBuffer(void* proxy);
-bool D3D12CopyInUnityList(ID3D12Resource* own, ID3D12Resource* src);  // render thread, configured event only  // render thread: Unity's resource behind its own render buffer (null if unknown)  // render thread: the GPU resource (null if a render buffer has none)
-// A render-graph TextureHandle (by value in pass data) -> TextureRef, through TextureHandle -> RenderTexture.
-void* TextureHandleRef(const uint8_t* handle, const MethodInfo* toRenderTexture, int32_t handleSize);
-bool Dx11Desc(void* resource, D3D11_TEXTURE2D_DESC& desc);  // false (desc zeroed) unless a D3D11 2D texture
-void LogFrameTextures(const Frame& f);                       // the frame's four textures, one log line each
-void IssueEvent(void* cmd, void(__stdcall* callback)(int, void*), int eventId, void* data);
-void IssueNgxEvent(void* cmd, Frame* frame);
-void __stdcall OnRenderEvent(int, void* data);
 // ngx_vk.cpp
 extern bool g_vulkan;
 bool VulkanAttach(IUnityInterfaces* interfaces);
@@ -424,6 +425,7 @@ bool ResolveGlobalTextureApi();  // install thread: Shader.PropertyToID / GetGlo
 int ShaderPropertyId(const char* name);  // main thread
 void* GlobalNative(int id);  // native texture set globally under `id`, or null (main thread)
 bool TextureSize(void* native, uint32_t& w, uint32_t& h, bool& hdr);  // D3D11 / D3D12 textures
+void* NativeDepthBuffer(void* renderTexture);  // main thread; RenderTexture.GetNativeDepthBufferPtr
 // ppv2.cpp
 void InstallPpv2Hooks();
 bool Ppv2Hooked();
