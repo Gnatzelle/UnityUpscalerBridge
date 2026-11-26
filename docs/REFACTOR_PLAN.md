@@ -53,6 +53,8 @@ docs/CHANGELOG.md        the README's changelog (about 220 of its 304 lines)
 Progress (2026-11-26): steps 1 and 2 done as one move (string literals of the build unchanged). Left out of them, not
 pure moves: Scatterer and the ground body stay in builtin_taa.cpp; the `Needs` helper, one `CameraApi`, and merging
 `LogCamera` / `U10LogCamera`, `IsViewCamera` / `U10IsView`, the other `Halton`s.
+Steps 3 and 4 done the same day. Copy events stayed in ngx.cpp: they record into its D3D12 command lists (`g_d12`).
+bridge.h's ngx.cpp declarations sat under `// mvfix.cpp` with comments on the wrong lines; regrouped.
 
 1. Extract `unity.h/.cpp` from postprocessing.cpp (unblocks the rest; drop `static`, move; `g_bt.cbCtor/cbClear` to the
    shared command-buffer helper).
