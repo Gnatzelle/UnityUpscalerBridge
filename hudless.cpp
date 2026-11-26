@@ -538,10 +538,10 @@ const char* CameraName(void* camera, char (&text)[64])
 {
     strcpy_s(text, "?");
     if (auto* s = CallManaged<uint8_t*>(g_builtin.name, camera))
-    { // managed string: length +0x10, UTF-16 +0x14
-        int len = (std::min)(*reinterpret_cast<int*>(s + 0x10), 63);
+    {
+        int len = (std::min)(*reinterpret_cast<int*>(s + kStringLength), 63);
         for (int k = 0; k < len; ++k)
-            text[k] = static_cast<char>(reinterpret_cast<wchar_t*>(s + 0x14)[k]);
+            text[k] = static_cast<char>(reinterpret_cast<wchar_t*>(s + kStringChars)[k]);
         text[len] = 0;
     }
     return text;
@@ -568,7 +568,7 @@ void AttachCapture()
         size_t count = *reinterpret_cast<size_t*>(array + 0x18); // managed array: length +0x18, elements +0x20
         for (size_t i = 0; i < count; ++i)
         {
-            void* c = reinterpret_cast<void**>(array + 0x20)[i];
+            void* c = reinterpret_cast<void**>(array + kArrayItems)[i];
             if (!c || CallManaged<void*>(g_builtin.target, c))
                 continue;
             float depth = CallManaged<float>(g_builtin.depth, c);

@@ -33,7 +33,8 @@ struct RtApi
 };
 extern RtApi g_rt;
 constexpr int kCameraTarget = 2, kDepth = 3, kMotionVectors = 15; // BuiltinRenderTextureType
-constexpr int kArgbHalf = 2, kRgHalf = 13, kRFloat = 14;          // RenderTextureFormat
+constexpr int kArgbHalf = 2, kDefaultHdr = 9, kArgbFloat = 11, kRgHalf = 13, kRFloat = 14,
+              kRgb111110Float = 22; // RenderTextureFormat
 // A RenderTargetIdentifier (by value: callers pass a pointer to this copy) from a built-in target or a texture.
 struct Rti
 {

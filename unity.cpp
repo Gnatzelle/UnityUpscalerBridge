@@ -469,8 +469,8 @@ void Ascii(void* str, char* out, size_t size)
     size_t n = 0;
     if (str)
     {
-        int32_t length = *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(str) + 0x10);
-        auto chars = reinterpret_cast<const char16_t*>(static_cast<uint8_t*>(str) + 0x14);
+        int32_t length = *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(str) + kStringLength);
+        auto chars = reinterpret_cast<const char16_t*>(static_cast<uint8_t*>(str) + kStringChars);
         for (int32_t i = 0; i < length && n + 1 < size; i++)
             out[n++] = chars[i] < 0x80 ? static_cast<char>(chars[i]) : '?';
     }

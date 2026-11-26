@@ -62,6 +62,8 @@ static struct
 
 // PPv1 does not count: games ship it with TAA they never turn on (Life is Strange: Before the Storm Remastered), and
 // its TAA, when on, replaces ours frame by frame (BuiltinTaaOn).
+constexpr int kDepthModeDepth = 1, kDepthModeMotionVectors = 4; // Camera.depthTextureMode
+
 static bool BuiltinOnly() { return !g_found.hdrp && !g_found.urp && !g_found.ppv2; }
 
 static void GetProjection(void* camera, float m[16]) { GetMatrix(g_bt.getProjection, camera, m); }
@@ -181,7 +183,7 @@ static void PreFireOnPreCull(void* camera, void*, void*, void*)
                 CallManaged<void>(g_bt.reset, g_bt.camera);
             g_bt.camera = nullptr;
             CallManaged<void>(g_bt.setDepthMode, camera,
-                              CallManaged<int>(g_bt.getDepthMode, camera) | 1 | 4); // Depth | MotionVectors
+                              CallManaged<int>(g_bt.getDepthMode, camera) | kDepthModeDepth | kDepthModeMotionVectors);
             float p[16];
             GetProjection(camera, p);
             CallManaged<void>(g_bt.setNonJittered, camera, p);
@@ -279,7 +281,7 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*)
     f.key = camera;
     SetCamera(f, camera);
     f.source = "Built-in TAA (Force TAA)";
-    f.init = { w, h, w, h, QualityFor(w, w), {}, 0x2 | 0x8 | (hdr ? 0x1u | kAutoExposure : 0u), 0 };
+    f.init = { w, h, w, h, QualityFor(w, w), {}, TaaFlags(hdr), 0 };
     // As PPv1: the image is shifted by -offset (pixels), NGX gets -offset.
     f.exec = {
         0, 0.0f, -static_cast<float>(w), -static_cast<float>(h), -g_bt.jitterX, -g_bt.jitterY, 1.0f, 0, 0, w, h, 0, 0, 0

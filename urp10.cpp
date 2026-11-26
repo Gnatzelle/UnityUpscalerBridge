@@ -37,7 +37,7 @@ static struct
     uint32_t texW, texH;
 } g_u10;
 
-static int CameraTypeU10(void* camera) { return CallManaged<int>(g_u10.type, camera); } // Game = 1
+static int CameraTypeU10(void* camera) { return CallManaged<int>(g_u10.type, camera); }
 
 static Rti RtiOfId(int nameId)
 {
@@ -158,7 +158,7 @@ static void U10LogPasses(uint8_t* cd, uint8_t* additional)
         auto* array = *reinterpret_cast<uint8_t**>(l + items);
         int n = *reinterpret_cast<int*>(l + size);
         for (int i = 0; array && i < n && i < 64; i++)
-            if (auto* item = reinterpret_cast<uint8_t**>(array + 0x20)[i]) each(item);  // managed array data at +0x20
+            if (auto* item = reinterpret_cast<uint8_t**>(array + kArrayItems)[i]) each(item);
         return true;
     };
     static char line[2048];
@@ -197,7 +197,7 @@ static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8
     if (g_u10.camera)
         U10GiveBack(); // an EndCameraRendering that never came
     bool want = camera && additional && g_opt.forceTaa && g_opt.taa && !g_disabled &&
-                (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12) && CameraTypeU10(camera) == 1 /* Game */;
+                (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12) && CameraTypeU10(camera) == kCameraGame;
     // Why the view camera is left alone, once each: the log is all a remote report has
     auto skip = [&](int why, const char* text)
     {
@@ -320,7 +320,7 @@ static void U10Upscale(uint8_t* self, uint64_t context, void* camera)
     f.key = camera;
     SetCamera(f, camera);
     f.source = "URP 10-13 TAA (Force TAA)";
-    f.init = { w, h, w, h, QualityFor(w, w), {}, 0x2 | 0x8 | (g_u10.hdr ? 0x1u | kAutoExposure : 0u), 0 };
+    f.init = { w, h, w, h, QualityFor(w, w), {}, TaaFlags(g_u10.hdr), 0 };
     // The jitter went in at the camera's size; at a render scale that is the same fraction of a render pixel.
     float jx = g_u10.jx * static_cast<float>(w) / static_cast<float>(g_u10.jw);
     float jy = g_u10.jy * static_cast<float>(h) / static_cast<float>(g_u10.jh);

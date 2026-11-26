@@ -36,7 +36,7 @@ static const char* ColorSpaceName()
     return space == 0 ? "Gamma" : space == 1 ? "Linear" : "unknown";
 }
 
-// Camera.cameraType (Game = 1), by method or (stripped IL2CPP) icall. Main thread.
+// Camera.cameraType, by method or (stripped IL2CPP) icall. Main thread.
 static int CameraTypeOf(void* camera)
 {
     static const Managed getter =
@@ -95,7 +95,7 @@ static AssetSwap SwapAsset(void* camera, bool taa, bool explicitOutput, bool dro
     if (taa && !dropsMsaa && g_asset.msaa != kNoField && *reinterpret_cast<int*>(asset + g_asset.msaa) > 1 &&
         allowMsaa.found() && CallManaged<bool>(allowMsaa, camera))
         taa = false;
-    if ((stp ? !slider : !taa) || CameraTypeOf(camera) != 1 /* Game */)
+    if ((stp ? !slider : !taa) || CameraTypeOf(camera) != kCameraGame)
         return swap;
     // Clamped: a zero or tiny scale would size URP's targets to nothing.
     float scale = ClampRenderScale(slider ? g_opt.urpRenderScale.load() : own);
@@ -176,7 +176,7 @@ static Frame* CameraFrame(const uint8_t* cd, bool upscale, const char* source)
     f.key = *reinterpret_cast<void* const*>(cd + g_urp.camera);
     SetCamera(f, const_cast<void*>(f.key));
     f.source = source;
-    f.init = { w, h, ow, oh, QualityFor(w, ow), {}, 0x2 | 0x8 | (hdr ? 0x1u | kAutoExposure : 0u), 0 };
+    f.init = { w, h, ow, oh, QualityFor(w, ow), {}, TaaFlags(hdr), 0 };
     f.exec = { reset ? 1 : 0,
                0.0f,
                -static_cast<float>(w),
@@ -701,7 +701,7 @@ static bool CanForceTaa()
 // is what URP sizes the camera's attachments from and what IsTemporalAAEnabled checks (shapez 2 defaults to MSAA 4x and
 // offers no TAA). Plain TAA rather than STP: builds that never use STP strip its compute shaders (Timberborn threw in
 // STP.Execute).
-constexpr int kCameraGame = 1, kUrpTaa = 3;
+constexpr int kUrpTaa = 3;
 // CreateCameraData(frameData, camera, additionalData) since Unity 6.1; Unity 6.0 (URP 17.0) adds resolveFinalTarget.
 using CreateCameraData3Fn = uint8_t* (*) (void* frameData, void* camera, void* additionalData,
                                           const MethodInfo* method);

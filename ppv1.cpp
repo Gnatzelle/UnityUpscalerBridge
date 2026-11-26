@@ -101,7 +101,7 @@ static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, c
             SetCamera(f, camera);
             PpFillRebuild(f, camera, "PPv1"); // CameraMotionVectors; OnGlEvent rebuilds before NGX
             f.source = "PPv1 TAA pass";
-            f.init = { w, h, w, h, QualityFor(w, w), {}, 0x2 | 0x8 | (hdr ? 0x1u | kAutoExposure : 0u), 0 };
+            f.init = { w, h, w, h, QualityFor(w, w), {}, TaaFlags(hdr), 0 };
             // v1 shifts the image by -offset (pixels) like HDRP, and HDRP hands DLSS -taaJitter.
             f.exec = { self[g_pp1.reset] ? 1 : 0,
                        0.0f,

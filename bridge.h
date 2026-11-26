@@ -240,8 +240,8 @@ struct Options
     std::atomic<bool> instanceMotionVectors { false }; // instanced draws get previous matrices, URP draws their motion
     std::atomic<bool> groundBodyMotion {
         false
-    };                              // built-in TAA's rebuilt motion relative to the player's ground body (Outer Wilds)
-    std::atomic<bool> log { true }; // UnityUpscalerBridge.log and its copy in OptiScaler's log
+    }; // built-in TAA's rebuilt motion relative to the player's ground body (Outer Wilds)
+    std::atomic<bool> log { true };           // UnityUpscalerBridge.log and its copy in OptiScaler's log
     std::atomic<bool> reflex { false };       // Reflex markers + sleep from Unity's player loop (D3D11 / D3D12)
     std::atomic<bool> reactiveMask { false }; // opt-in: HDRP's DLSS bias colour mask handed on as the reactive mask
     std::atomic<bool> hudless { false };      // frame without UI for OptiScaler's frame generation ("Opti.Hudless")
@@ -361,9 +361,18 @@ constexpr int kNgxEvent = 0x48463244;        // plugin event id of the NGX evalu
 constexpr int kHudlessEvent = kNgxEvent + 2; // capture: configured like NGX (flush recorded work, sync workers)
 constexpr int kGlEvent = 0x48463260;         // PPv1: + g_frames slot (GL.IssuePluginEvent carries no data pointer)
 constexpr size_t kNoField = ~size_t { 0 };   // optional field absent in this HDRP version
-// Unity DLSSFeatureFlags as HDRP's DLSS pass sets them (IsHDR | MVLowRes | DepthInverted), plus AutoExposure
-// for passes that have no exposure value to hand over.
-constexpr uint32_t kHdrpFlags = 0x1 | 0x2 | 0x8, kAutoExposure = 0x20;
+// Unity DLSSFeatureFlags (pure.h maps them to NGX's)
+constexpr uint32_t kFlagHdr = 0x1, kFlagMvLowRes = 0x2, kFlagDepthInverted = 0x8, kAutoExposure = 0x20;
+// As HDRP's DLSS pass sets them; AutoExposure is added for passes that have no exposure value to hand over.
+constexpr uint32_t kHdrpFlags = kFlagHdr | kFlagMvLowRes | kFlagDepthInverted;
+// Our TAA paths: auto exposure only for HDR input, on an LDR frame it can darken the result (R.E.P.O.'s 8-bit cameras).
+constexpr uint32_t TaaFlags(bool hdr)
+{
+    return kFlagMvLowRes | kFlagDepthInverted | (hdr ? kFlagHdr | kAutoExposure : 0u);
+}
+constexpr int kCameraGame = 1; // Camera.cameraType
+// Managed object layout (Mono and IL2CPP, x64)
+constexpr size_t kStringLength = 0x10, kStringChars = 0x14, kArrayItems = 0x20;
 
 // main.cpp
 void Log(const char* fmt, ...);

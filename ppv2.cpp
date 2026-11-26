@@ -209,16 +209,14 @@ static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* met
     if (largest < 0.01f)
         jitter[0] *= static_cast<float>(w), jitter[1] *= static_cast<float>(h);
     int format = *reinterpret_cast<int*>(ctx + g_pp.format); // RenderTextureFormat
-    bool hdr =
-        format == 2 || format == 9 || format == 11 || format == 22; // ARGBHalf, DefaultHDR, ARGBFloat, RGB111110Float
+    bool hdr = format == kArgbHalf || format == kDefaultHdr || format == kArgbFloat || format == kRgb111110Float;
     Frame& f = g_frames[g_frameIndex++ % 16];
     f = {};
     f.key = *reinterpret_cast<void**>(ctx + g_pp.camera);
     SetCamera(f, const_cast<void*>(f.key));
     f.source = "PPv2 TAA pass";
     f.optional = true;
-    // Auto exposure is for HDR input; on an LDR frame (R.E.P.O.'s 8-bit cameras) it can darken the result.
-    f.init = { w, h, w, h, QualityFor(w, w), {}, 0x2 | 0x8 | (hdr ? 0x1u | kAutoExposure : 0u), 0 };
+    f.init = { w, h, w, h, QualityFor(w, w), {}, TaaFlags(hdr), 0 };
     // PPv2 shifts the image by -jitter (pixels) like HDRP, and HDRP hands DLSS -taaJitter. Read before PPv2's Render
     // consumes its reset flag.
     f.exec = { self[g_pp.reset] ? 1 : 0,
@@ -244,8 +242,8 @@ static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* met
     {
         g_pp.orig(self, ctx, method); // PPv2's own TAA, kept when NGX cannot run
         // A 4x32-bit float frame (R.E.P.O.'s screen camera) comes back black, as on D3D11: it keeps PPv2's result.
-        if (g_pp.copy && format != 11)
-            QueuePpCopy(cmd, ctx, f, w, h, format); // ARGBFloat
+        if (g_pp.copy && format != kArgbFloat)
+            QueuePpCopy(cmd, ctx, f, w, h, format);
         return;
     }
     // Configured names (games with their own motion vectors, e.g. The Long Dark) on the main thread; a candidate must
