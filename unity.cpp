@@ -14,8 +14,7 @@ bool ResolveGlobalTextureApi() {
     if (done) return ok;
     done = true;
     void* shader = FindClass("UnityEngine", "Shader");
-    g_gt.propertyToId = shader ? il2cpp.methodFromName(shader, "PropertyToID", 1) : nullptr;
-    if (!g_gt.propertyToId && il2cpp.resolveIcall) g_gt.propertyToIdIcall = il2cpp.resolveIcall("UnityEngine.Shader::PropertyToID");
+    g_gt.propertyToId = FindManaged("UnityEngine", "Shader", "PropertyToID", 1, "UnityEngine.Shader::PropertyToID");
     void* renderTexture = FindClass("UnityEngine", "RenderTexture");
     g_gt.depthBufferPtr = renderTexture ? il2cpp.methodFromName(renderTexture, "GetNativeDepthBufferPtr", 0) : nullptr;
     if (g_gt.depthBufferPtr && IsStub(g_gt.depthBufferPtr)) g_gt.depthBufferPtr = nullptr;
@@ -24,19 +23,18 @@ bool ResolveGlobalTextureApi() {
     while (const MethodInfo* m = shader ? il2cpp.classGetMethods(shader, &iter) : nullptr)  // GetGlobalTexture(int), not (string)
         if (!strcmp(il2cpp.methodGetName(m), "GetGlobalTexture") && il2cpp.methodGetParamCount(m) == 1 &&
             il2cpp.classFromType(il2cpp.methodGetParam(m, 0)) == int32 && !IsStub(m))
-            g_gt.getGlobal = m;
+            g_gt.getGlobal.method = m;
     // Unity 2019.4 IL2CPP builds strip GetGlobalTexture(int) when the game never calls it (Life is Strange: Before the
     // Storm Remastered); the engine still registers its binding, which returns the Texture object.
-    if (!g_gt.getGlobal && il2cpp.resolveIcall) g_gt.getGlobalIcall = il2cpp.resolveIcall("UnityEngine.Shader::GetGlobalTextureImpl");
-    return ok = (g_gt.propertyToId || g_gt.propertyToIdIcall) && il2cpp.stringNew;
+    if (!g_gt.getGlobal.method && il2cpp.resolveIcall) g_gt.getGlobal.icall = il2cpp.resolveIcall("UnityEngine.Shader::GetGlobalTextureImpl");
+    return ok = g_gt.propertyToId.found() && il2cpp.stringNew;
 }
 
 // The configured motion-vector / depth names as shader property ids; main thread, once.
 // Shader.PropertyToID(name); main thread, after ResolveGlobalTextureApi.
 int ShaderPropertyId(const char* name) {
     void* text = il2cpp.stringNew(name);
-    return g_gt.propertyToId ? reinterpret_cast<int (*)(void*, const MethodInfo*)>(Code(g_gt.propertyToId))(text, g_gt.propertyToId)
-                             : reinterpret_cast<int (*)(void*)>(g_gt.propertyToIdIcall)(text);
+    return CallManaged<int>(g_gt.propertyToId, text);
 }
 
 void EnsureGlobalIds() {
@@ -51,12 +49,11 @@ void EnsureGlobalIds() {
         g_opt.ppMotionVectors, g_opt.ppDepth);
 }
 
-bool HasGlobalTexture() { return g_gt.getGlobal || g_gt.getGlobalIcall; }
+bool HasGlobalTexture() { return g_gt.getGlobal.found(); }
 
 // The texture object currently set globally under `id` (null if none).
 void* GlobalTexture(int id) {
-    if (g_gt.getGlobal) return reinterpret_cast<void* (*)(int, const MethodInfo*)>(Code(g_gt.getGlobal))(id, g_gt.getGlobal);
-    return g_gt.getGlobalIcall ? reinterpret_cast<void* (*)(int)>(g_gt.getGlobalIcall)(id) : nullptr;
+    return CallManaged<void*>(g_gt.getGlobal, id);
 }
 
 // Native resource of the texture currently set globally under `id` (null if none or not a Texture object).

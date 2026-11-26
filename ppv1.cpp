@@ -9,8 +9,7 @@
 
 static struct {
     void (*orig)(uint8_t* self, void* source, void* destination, const MethodInfo* method);
-    const MethodInfo* issue;  // GL.IssuePluginEvent(IntPtr, int)
-    void* issueIcall;
+    Managed issue;  // GL.IssuePluginEvent(IntPtr, int)
     size_t jitter, reset;  // TaaComponent: jitterVector (UV units), m_ResetHistory
     size_t context, camera;  // TaaComponent.context (PostProcessingContext), its camera; optional
     void (*origSetProjection)(uint8_t* self, void* jitteredFunc, const MethodInfo* method);
@@ -92,10 +91,7 @@ static void HookedPp1TaaRender(uint8_t* self, void* source, void* destination, c
             self[g_pp1.reset] = 0;  // consumed, as v1's own Render does
             g_pp1.bridged = true;
             auto callback = reinterpret_cast<void*>(&OnGlEvent);
-            if (g_pp1.issue)
-                reinterpret_cast<void (*)(void*, int, const MethodInfo*)>(Code(g_pp1.issue))(callback, kGlEvent + static_cast<int>(slot), g_pp1.issue);
-            else
-                reinterpret_cast<void (*)(void*, int)>(g_pp1.issueIcall)(callback, kGlEvent + static_cast<int>(slot));
+            CallManaged<void>(g_pp1.issue, callback, kGlEvent + static_cast<int>(slot));
             return;  // NGX writes v1's destination instead of its TAA shader
         }
     }
@@ -107,11 +103,8 @@ void InstallPpv1Hooks() {
     if (!taa) return;  // no Post Processing Stack v1
     g_found.ppv1 = true;
     const MethodInfo* render = il2cpp.methodFromName(taa, "Render", 2);
-    void* gl = FindClass("UnityEngine", "GL");
-    g_pp1.issue = gl ? il2cpp.methodFromName(gl, "IssuePluginEvent", 2) : nullptr;
-    if (g_pp1.issue && IsStub(g_pp1.issue)) g_pp1.issue = nullptr;
-    if (!g_pp1.issue && il2cpp.resolveIcall) g_pp1.issueIcall = il2cpp.resolveIcall("UnityEngine.GL::GLIssuePluginEvent");
-    bool ok = render && !IsStub(render) && (g_pp1.issue || g_pp1.issueIcall) && ResolveGlobalTextureApi() && HasGlobalTexture();
+    g_pp1.issue = FindManaged("UnityEngine", "GL", "IssuePluginEvent", 2, "UnityEngine.GL::GLIssuePluginEvent");
+    bool ok = render && !IsStub(render) && g_pp1.issue.found() && ResolveGlobalTextureApi() && HasGlobalTexture();
     g_pp1.jitter = FieldOffset(taa, "<jitterVector>k__BackingField", false, ok);
     g_pp1.reset = FieldOffset(taa, "m_ResetHistory", false, ok);
     g_pp1.context = OptionalOffset(taa, "context", false);
@@ -127,7 +120,7 @@ void InstallPpv1Hooks() {
     if (!ok)
         return Log("PPv1 present but its TAA API changed, PPv1 TAA path off (Render %s, IssuePluginEvent %s, global "
                    "textures %s, jitter %s, reset %s)",
-                   !render ? "missing" : IsStub(render) ? "stub" : "ok", g_pp1.issue || g_pp1.issueIcall ? "ok" : "missing",
+                   !render ? "missing" : IsStub(render) ? "stub" : "ok", g_pp1.issue.found() ? "ok" : "missing",
                    HasGlobalTexture() ? "ok" : "missing",
                    il2cpp.fieldFromName(taa, "<jitterVector>k__BackingField") ? "ok" : "missing",
                    il2cpp.fieldFromName(taa, "m_ResetHistory") ? "ok" : "missing");

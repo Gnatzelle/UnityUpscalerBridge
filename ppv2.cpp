@@ -23,9 +23,9 @@ using SetRtSingleFn = void (*)(void* cmd, const void* rt, int colorLoad, int col
 
 static struct {
     void (*orig)(uint8_t* self, uint8_t* ctx, const MethodInfo* method);
-    const MethodInfo *setRt, *whiteTexture;               // CommandBuffer.SetRenderTarget(rt), Texture2D.whiteTexture
+    const MethodInfo* setRt;                              // CommandBuffer.SetRenderTarget(rt)
     const MethodInfo* setRtSingle;                        // CommandBuffer.SetRenderTargetSingle_Internal, if setRt is stripped
-    void* whiteIcall;
+    Managed white;  // Texture2D.whiteTexture
     size_t cmd, source, width, height, camera, format;  // PostProcessRenderContext (destination is read bound)
     size_t destination;                                 // PostProcessRenderContext, D3D12 only (kNoField: no D3D12)
     bool copy;                                          // D3D12: the copy route (textures of ours)
@@ -96,9 +96,7 @@ static bool PpReady() {
                                              : "path off (PostProcessRenderContext.destination or texture API missing)");
         return g_pp.copy;
     }
-    void* white = g_pp.whiteTexture
-                      ? reinterpret_cast<void* (*)(const MethodInfo*)>(Code(g_pp.whiteTexture))(g_pp.whiteTexture)
-                      : reinterpret_cast<void* (*)()>(g_pp.whiteIcall)();
+    void* white = CallManaged<void*>(g_pp.white);
     ID3D11Resource* resource = nullptr;
     void* native = NativeTexture(white);
     if (!native || FAILED(static_cast<IUnknown*>(native)->QueryInterface(IID_PPV_ARGS(&resource))))
@@ -336,9 +334,8 @@ void InstallPpv2Hooks() {
     if (const MethodInfo* m = ok && !g_pp.setRt ? il2cpp.methodFromName(commandBuffer, "SetRenderTargetSingle_Internal", 5) : nullptr;
         m && m->methodPointer && !IsStub(m) && il2cpp.classFromType(il2cpp.methodGetParam(m, 0)) == rti)
         g_pp.setRtSingle = m;
-    g_pp.whiteTexture = ok ? il2cpp.methodFromName(texture2d, "get_whiteTexture", 0) : nullptr;
+    g_pp.white = FindManaged("UnityEngine", "Texture2D", "get_whiteTexture", 0, "UnityEngine.Texture2D::get_whiteTexture");
     if (!ResolveGlobalTextureApi()) ok = false;
-    if (!g_pp.whiteTexture && il2cpp.resolveIcall) g_pp.whiteIcall = il2cpp.resolveIcall("UnityEngine.Texture2D::get_whiteTexture");
     g_pp.cmd = FieldOffset(ctx, "<command>k__BackingField", false, ok);
     g_pp.source = FieldOffset(ctx, "<source>k__BackingField", false, ok);
     g_pp.width = FieldOffset(ctx, "<width>k__BackingField", false, ok);
@@ -348,7 +345,7 @@ void InstallPpv2Hooks() {
     g_pp.destination = OptionalOffset(ctx, "<destination>k__BackingField", false);
     g_pp.jitter = FieldOffset(taa, "<jitter>k__BackingField", false, ok);
     g_pp.reset = FieldOffset(taa, "m_ResetHistory", false, ok);
-    if (!ok || (!g_pp.setRt && !g_pp.setRtSingle) || (!g_pp.whiteTexture && !g_pp.whiteIcall) ||
+    if (!ok || (!g_pp.setRt && !g_pp.setRtSingle) || !g_pp.white.found() ||
         g_pp.rtiSize <= 0 ||
         g_pp.rtiSize > 64) {
         char missing[256] = "";
@@ -359,7 +356,7 @@ void InstallPpv2Hooks() {
         return Log("PPv2 present but its TAA / CommandBuffer API changed, PPv2 TAA path off (Render %s, "
                    "SetRenderTarget(RenderTargetIdentifier) %s, whiteTexture %s, PropertyToID %s, RenderTargetIdentifier %d "
                    "bytes, missing fields:%s)", !render ? "missing" : IsStub(render) ? "stub" : "ok", g_pp.setRt ? "ok" : g_pp.setRtSingle ? "internal" : "missing",
-                   g_pp.whiteTexture || g_pp.whiteIcall ? "ok" : "missing", ResolveGlobalTextureApi() ? "ok" : "missing",
+                   g_pp.white.found() ? "ok" : "missing", ResolveGlobalTextureApi() ? "ok" : "missing",
                    g_pp.rtiSize, *missing ? missing : " none");
     }
     if (!Hook(render, reinterpret_cast<void*>(&HookedPpTaaRender), &g_pp.orig)) return Log("PPv2 TAA path off");

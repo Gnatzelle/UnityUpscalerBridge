@@ -5,10 +5,8 @@
 
 // Global textures: Shader.PropertyToID / GetGlobalTexture(int), RenderTexture.GetNativeDepthBufferPtr
 struct GlobalTextureApi {
-    const MethodInfo* propertyToId;                       // Shader.PropertyToID(string)
-    void* propertyToIdIcall;
-    const MethodInfo* getGlobal;                          // Shader.GetGlobalTexture(int)
-    void* getGlobalIcall;  // its native binding, when IL2CPP stripped the managed method
+    Managed propertyToId;  // Shader.PropertyToID(string)
+    Managed getGlobal;     // Shader.GetGlobalTexture(int), or its native binding when IL2CPP stripped it
     const MethodInfo* depthBufferPtr;                     // RenderTexture.GetNativeDepthBufferPtr()
     int mvId, depthId;
     bool mvNamed, depthNamed;  // configured names differing from Unity's
