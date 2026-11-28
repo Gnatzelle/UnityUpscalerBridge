@@ -3,7 +3,7 @@
 #include "bridge.h"
 
 // 16-byte handles go by pointer (to a copy), 8-byte ones by value.
-void* TextureHandleRef(const uint8_t* handle, const MethodInfo* toRenderTexture, int32_t handleSize)
+void* TextureHandleObject(const uint8_t* handle, const MethodInfo* toRenderTexture, int32_t handleSize)
 {
     uint8_t copy[16] = {};
     memcpy(copy, handle, static_cast<size_t>(handleSize));
@@ -11,7 +11,12 @@ void* TextureHandleRef(const uint8_t* handle, const MethodInfo* toRenderTexture,
     void* rt = handleSize > 8 ? reinterpret_cast<void* (*) (const void*, const MethodInfo*)>(fn)(copy, toRenderTexture)
                               : reinterpret_cast<void* (*) (uint64_t, const MethodInfo*)>(fn)(
                                     *reinterpret_cast<uint64_t*>(copy), toRenderTexture);
-    return TextureRef(rt);
+    return rt;
+}
+
+void* TextureHandleRef(const uint8_t* handle, const MethodInfo* toRenderTexture, int32_t handleSize)
+{
+    return TextureRef(TextureHandleObject(handle, toRenderTexture, handleSize));
 }
 
 bool Dx11Desc(void* resource, D3D11_TEXTURE2D_DESC& desc)
@@ -150,7 +155,7 @@ const RenderBuffers* RenderBuffersOf(const void* ref)
 }
 
 // How many bytes from `p` (up to `want`) are committed and readable, without touching them.
-static size_t ReadableBytes(const void* p, size_t want)
+size_t ReadableBytes(const void* p, size_t want)
 {
     MEMORY_BASIC_INFORMATION mbi;
     if (reinterpret_cast<uintptr_t>(p) < 0x10000 || (reinterpret_cast<uintptr_t>(p) & 7) ||

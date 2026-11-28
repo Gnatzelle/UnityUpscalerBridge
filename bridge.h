@@ -397,6 +397,9 @@ void* ResolveRenderBuffer(
     void* proxy); // render thread: Unity's resource behind its own render buffer (null if unknown)
 // A render-graph TextureHandle (by value in pass data) -> TextureRef, through TextureHandle -> RenderTexture.
 void* TextureHandleRef(const uint8_t* handle, const MethodInfo* toRenderTexture, int32_t handleSize);
+void* TextureHandleObject(const uint8_t* handle, const MethodInfo* toRenderTexture,
+                          int32_t handleSize);    // RenderTexture
+size_t ReadableBytes(const void* p, size_t want); // committed, readable bytes from p (at most want), touching none
 bool Dx11Desc(void* resource, D3D11_TEXTURE2D_DESC& desc); // false (desc zeroed) unless a D3D11 2D texture
 void LogFrameTextures(const Frame& f);                     // the frame's four textures, one log line each
 // instancemv.cpp
