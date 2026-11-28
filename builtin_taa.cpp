@@ -55,7 +55,7 @@ constexpr int kDepthModeDepth = 1, kDepthModeMotionVectors = 4; // Camera.depthT
 
 // PPv1 does not count: games ship it with TAA they never turn on (Life is Strange: Before the Storm Remastered), and
 // its TAA, when on, replaces ours frame by frame (BuiltinTaaOn).
-static bool BuiltinOnly() { return !g_found.hdrp && !g_found.urp && !g_found.ppv2; }
+static bool BuiltinOnly() { return !g_found.hdrp && !g_found.urp && !g_found.ppv2 && !g_found.waaagh; }
 
 static void GetProjection(void* camera, float m[16]) { GetMatrix(g_bt.getProjection, camera, m); }
 

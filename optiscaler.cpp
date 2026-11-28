@@ -303,7 +303,11 @@ const char* CompatSummary(char* buf, size_t size)
     if (urp == 13)
         return snprintf(buf, size, "Not compatible: LWRP / URP before 14 has no TAA, jitter or motion vectors"), buf;
     // A scriptable pipeline that is neither HDRP nor URP (Rogue Trader: Owlcat's own): built-in hooks never run there
-    if (const char* srp = SrpRunning(); srp && !g_found.hdrp && !urp)
+    if (WaaaghTaaHooked())
+        return snprintf(buf, size, "Compatible (Owlcat's Waaagh pipeline), idle: %s",
+                        g_opt.taa ? "turn on TAA in the game's settings" : "Bridge TAA is unticked"),
+               buf;
+    if (const char* srp = SrpRunning(); srp && !g_found.hdrp && !urp && !g_found.waaagh)
         return snprintf(buf, size, "Not compatible: the game's own render pipeline (%s), no pass the bridge knows",
                         *srp ? srp : "?"),
                buf;

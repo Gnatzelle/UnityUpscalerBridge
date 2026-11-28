@@ -147,7 +147,7 @@ static struct
     int32_t handleSize;
     int camSlot;                       // HookedTaaRecord argument slot of hdCamera
     std::atomic<ULONGLONG> lastRecord; // when HDRP last recorded its TAA pass
-    size_t cmd, wrapped; // context.cmd (-> m_WrappedCommandBuffer on HDRP 17; already a CommandBuffer on HDRP 12)
+    GraphCmd cmd;
 } g_taa;
 
 // il2cpp methods are free functions: a 16-byte TextureHandle return puts MSVC's hidden return pointer first,
@@ -169,9 +169,7 @@ static void HookedTaaExecute(void* self, uint8_t* data, uint8_t* ctx, const Meth
     if (!g_disabled && cam && g_opt.taa)
     {
         auto native = [&](size_t off) { return TextureHandleRef(data + off, g_taa.handleToRt, g_taa.handleSize); };
-        void* cmd = *reinterpret_cast<void**>(ctx + g_taa.cmd);
-        if (cmd && g_taa.wrapped != kNoField)
-            cmd = *reinterpret_cast<void**>(static_cast<uint8_t*>(cmd) + g_taa.wrapped);
+        void* cmd = GraphCmdOf(ctx, g_taa.cmd);
         // Plain TAA writes at render size and a later filter (FSR1, CAS...) upscales; only TAAU outputs at
         // finalViewport. So DLAA at render size unless TAAU runs.
         float renderRect[4] = { 0.0f, 0.0f, static_cast<float>(*reinterpret_cast<int*>(cam + g_cam.width)),
@@ -414,7 +412,7 @@ static void* HookedStp(void* ret, void* self, void* renderGraph, void* hdCamera,
     return g_up.origStp(ret, self, renderGraph, hdCamera, color, depth, mv, stencil, method);
 }
 
-static const MethodInfo* FindTaaExecute(void* hdrp)
+const MethodInfo* FindTaaExecute(void* hdrp)
 {
     void* iter = nullptr;
     while (void* nested = il2cpp.classGetNestedTypes(hdrp, &iter))
@@ -428,6 +426,33 @@ static const MethodInfo* FindTaaExecute(void* hdrp)
                 return m;
     }
     return nullptr;
+}
+
+// The context's cmd: a field on HDRP 12/14 (RenderGraphContext class) and Unity 6.3 (UnsafeGraphContext).
+// Unity 6.0's RenderGraphContext is an 8-byte struct wrapping InternalRenderGraphContext*, passed by value, so
+// the argument is that pointer and cmd is its field.
+bool ResolveGraphCmd(void* ctxClass, GraphCmd& out)
+{
+    bool ok = true;
+    void* cmdOwner = ctxClass;
+    out.cmd = OptionalOffset(ctxClass, "cmd", false);
+    uint32_t ctxAlign = 0;
+    if (out.cmd == kNoField && il2cpp.classValueSize && il2cpp.classValueSize(ctxClass, &ctxAlign) == 8)
+    {
+        cmdOwner = FieldClass(ctxClass, "wrappedContext");
+        out.cmd = FieldOffset(cmdOwner, "cmd", false, ok);
+    }
+    // m_WrappedCommandBuffer on HDRP 17; already a CommandBuffer on HDRP 12
+    out.wrapped = OptionalOffset(FieldClass(cmdOwner, "cmd"), "m_WrappedCommandBuffer", false);
+    return ok && out.cmd != kNoField;
+}
+
+void* GraphCmdOf(const uint8_t* ctx, const GraphCmd& g)
+{
+    void* cmd = *reinterpret_cast<void* const*>(ctx + g.cmd);
+    if (cmd && g.wrapped != kNoField)
+        cmd = *reinterpret_cast<void**>(static_cast<uint8_t*>(cmd) + g.wrapped);
+    return cmd;
 }
 
 const MethodInfo* FindHandleToRenderTexture(void* textureHandle)
@@ -641,20 +666,8 @@ static bool InstallTaaHooks(void* hdrp)
                       FieldOffset(FieldClass(dataClass, "parameters"), "resetPostProcessingHistory", true, ok);
     g_taa.runsTaau = OptionalOffset(dataClass, "runsTAAU", false); // HDRP 10 has no TAAU
     g_taa.viewport = g_taa.runsTaau != kNoField ? FieldOffset(dataClass, "finalViewport", false, ok) : kNoField;
-    // The context's cmd: a field on HDRP 12/14 (RenderGraphContext class) and Unity 6.3 (UnsafeGraphContext).
-    // Unity 6.0's RenderGraphContext is an 8-byte struct wrapping InternalRenderGraphContext*, passed by value, so
-    // the argument is that pointer and cmd is its field.
-    void* cmdOwner = ctxClass;
-    g_taa.cmd = OptionalOffset(ctxClass, "cmd", false);
-    uint32_t ctxAlign = 0;
-    if (g_taa.cmd == kNoField && il2cpp.classValueSize && il2cpp.classValueSize(ctxClass, &ctxAlign) == 8)
-    {
-        cmdOwner = FieldClass(ctxClass, "wrappedContext");
-        g_taa.cmd = FieldOffset(cmdOwner, "cmd", false, ok);
-    }
-    if (g_taa.cmd == kNoField)
+    if (!ResolveGraphCmd(ctxClass, g_taa.cmd))
         ok = false;
-    g_taa.wrapped = OptionalOffset(FieldClass(cmdOwner, "cmd"), "m_WrappedCommandBuffer", false);
     void* textureHandle = FieldClass(dataClass, "source");
     g_taa.handleToRt = textureHandle ? FindHandleToRenderTexture(textureHandle) : nullptr;
     uint32_t align = 0;
@@ -672,7 +685,8 @@ static bool InstallTaaHooks(void* hdrp)
     Log("hooked HDRP TAA (%s, TextureHandle %d bytes): data src +0x%zX dst +0x%zX mv +0x%zX depth +0x%zX reset +0x%zX "
         "viewport +0x%zX, cmd +0x%zX/+0x%zX, HDCamera jitter +0x%zX size +0x%zX/+0x%zX viewport +0x%zX",
         il2cpp.methodGetName(execute), g_taa.handleSize, g_taa.source, g_taa.destination, g_taa.mv, g_taa.depth,
-        g_taa.reset, g_taa.viewport, g_taa.cmd, g_taa.wrapped, g_cam.jitter, g_cam.width, g_cam.height, g_cam.viewport);
+        g_taa.reset, g_taa.viewport, g_taa.cmd.cmd, g_taa.cmd.wrapped, g_cam.jitter, g_cam.width, g_cam.height,
+        g_cam.viewport);
     return true;
 }
 

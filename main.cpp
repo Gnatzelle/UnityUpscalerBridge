@@ -256,9 +256,11 @@ static DWORD Install()
         bool rendering = update && GetTickCount64() - update > 3000;
         if (!hdrpTried && (!g_mono || (i >= 300 && rendering) || i >= 1800 ||
                            FindClass("UnityEngine.Rendering.HighDefinition", "HDRenderPipeline") ||
-                           FindClass("UnityEngine.Rendering.Universal", "UniversalRenderPipeline")))
+                           FindClass("UnityEngine.Rendering.Universal", "UniversalRenderPipeline") ||
+                           FindClass("Owlcat.Runtime.Visual.Waaagh", "WaaaghPipeline")))
         {
-            InstallHdrpHooks(), InstallUrpHooks(), InstallPpv2Hooks(), InstallPpv1Hooks(), hdrpTried = true;
+            InstallHdrpHooks(), InstallUrpHooks(), InstallPpv2Hooks(), InstallPpv1Hooks(), InstallWaaaghHooks();
+            hdrpTried = true;
             InstallHudless();    // Mono: needs the pipeline assemblies loaded (URP UI pass, PPv1)
             InstallBuiltinTaa(); // after the others: only when none of their pipelines is there
             g_found.done = true;

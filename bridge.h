@@ -10,10 +10,10 @@
 // render-buffer references), ngx_vk.cpp (Vulkan), hdrp.cpp (HDRP and TND),
 // ppv2.cpp / ppv1.cpp (Post Processing Stack v2 / v1), builtin_taa.cpp (built-in pipeline Force TAA), urp10.cpp (URP
 // 10-13 Force TAA), unity.h / unity.cpp (their shared managed helpers), urp.cpp (URP STP, TAA, Force TAA, TAA
-// upscaling, Compatibility Mode, stacked cameras), optiscaler.cpp (options, per-game defaults, menu tab, OptiPatcher
-// exports), reflex.cpp (Reflex, player loop steps), hudless.cpp (frame without UI), mvfix.cpp / mvrebuild.hlsl (camera
-// motion rebuilt from depth), instancemv.cpp (instanced draw motion), pure.h (conversion rules, checked by
-// selftest.cpp).
+// upscaling, Compatibility Mode, stacked cameras), waaagh.cpp (Owlcat's pipeline: Rogue Trader), optiscaler.cpp
+// (options, per-game defaults, menu tab, OptiPatcher exports), reflex.cpp (Reflex, player loop steps), hudless.cpp
+// (frame without UI), mvfix.cpp / mvrebuild.hlsl (camera motion rebuilt from depth), instancemv.cpp (instanced draw
+// motion), pure.h (conversion rules, checked by selftest.cpp).
 #pragma once
 
 #include <windows.h>
@@ -306,7 +306,7 @@ struct Found
 {
     std::atomic<const char*> stop { nullptr }; // install ended early: why (string literal)
     std::atomic<bool> done { false };          // every pipeline looked up
-    std::atomic<bool> hdrp { false }, ppv1 { false }, ppv2 { false };
+    std::atomic<bool> hdrp { false }, ppv1 { false }, ppv2 { false }, waaagh { false };
     std::atomic<int> urp { 0 }; // 0 none, 1 found (layout not known), 13 before 14, 14 (14-16), 17
 };
 extern Found g_found;                              // main.cpp
@@ -448,6 +448,16 @@ bool HdrpStpHooked();
 bool HdrpTaaHooked();
 bool Fsr1SwapAvailable();
 const MethodInfo* FindHandleToRenderTexture(void* textureHandle);
+const MethodInfo* FindTaaExecute(void* owner); // its <>c lambda <DoTemporalAntialiasing>b__* (pass data, context)
+struct GraphCmd
+{
+    size_t cmd, wrapped; // a render-graph context's CommandBuffer: field, and the wrapped one inside (kNoField: none)
+};
+bool ResolveGraphCmd(void* contextClass, GraphCmd& out); // install thread
+void* GraphCmdOf(const uint8_t* context, const GraphCmd& g);
+// waaagh.cpp
+void InstallWaaaghHooks();
+bool WaaaghTaaHooked();
 // unity.cpp (the rest of its helpers: unity.h)
 bool ResolveGlobalTextureApi();         // install thread: Shader.PropertyToID / GetGlobalTexture available
 int ShaderPropertyId(const char* name); // main thread
