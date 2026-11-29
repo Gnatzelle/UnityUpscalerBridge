@@ -5,7 +5,6 @@
 // How it works: docs/DESIGN.md, "Hudless capture points".
 #include "bridge.h"
 #include <dxgi1_4.h>
-#include "hudless_cs.h" // kHudlessCs: hudless.hlsl, compiled by build.bat
 
 namespace
 {
@@ -220,93 +219,6 @@ void CaptureD3D12(Slot& slot)
 }
 
 std::atomic<bool> g_fromBoundTarget; // built-in: capturing at a UI camera's start
-std::atomic<bool> g_linearSpace;     // QualitySettings.activeColorSpace is linear
-
-bool FloatFormat(DXGI_FORMAT f)
-{
-    return f == DXGI_FORMAT_R16G16B16A16_FLOAT || f == DXGI_FORMAT_R32G32B32A32_FLOAT ||
-           f == DXGI_FORMAT_R11G11B10_FLOAT || f == DXGI_FORMAT_R16G16B16A16_TYPELESS ||
-           f == DXGI_FORMAT_R32G32B32A32_TYPELESS;
-}
-
-// Render thread: a float capture into `dst` in the screen's format (hudless.hlsl). The source may be the render
-// target Unity has bound, which a shader cannot read while it is: it is copied into a float texture of ours first.
-// The compute state is put back.
-bool ConvertD3D11(ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11Texture2D* src, DXGI_FORMAT srcFormat,
-                  ID3D11Texture2D* dst, DXGI_FORMAT dstFormat)
-{
-    static ID3D11Device* owner;
-    static ID3D11ComputeShader* cs;
-    static ID3D11Buffer* cb;
-    static ID3D11Texture2D* staging;
-    if (owner != device)
-    {
-        for (IUnknown* old :
-             { static_cast<IUnknown*>(cs), static_cast<IUnknown*>(cb), static_cast<IUnknown*>(staging) })
-            if (old)
-                old->Release();
-        cs = nullptr, cb = nullptr, staging = nullptr, owner = device;
-        D3D11_BUFFER_DESC b { 16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
-        if (FAILED(device->CreateComputeShader(kHudlessCs, sizeof(kHudlessCs), nullptr, &cs)) ||
-            FAILED(device->CreateBuffer(&b, nullptr, &cb)))
-            return false;
-    }
-    if (!cs || !cb)
-        return false;
-    D3D11_TEXTURE2D_DESC sd, have {};
-    src->GetDesc(&sd);
-    sd.Format = srcFormat, sd.BindFlags = D3D11_BIND_SHADER_RESOURCE, sd.MiscFlags = 0, sd.Usage = D3D11_USAGE_DEFAULT;
-    sd.CPUAccessFlags = 0, sd.MipLevels = 1, sd.ArraySize = 1;
-    if (staging)
-        staging->GetDesc(&have);
-    if (!staging || have.Width != sd.Width || have.Height != sd.Height || have.Format != sd.Format)
-    {
-        if (staging)
-            staging->Release(), staging = nullptr;
-        if (FAILED(device->CreateTexture2D(&sd, nullptr, &staging)))
-            return false;
-    }
-    ctx->CopyResource(staging, src);
-    ID3D11ShaderResourceView* srv = nullptr;
-    ID3D11UnorderedAccessView* uav = nullptr;
-    D3D11_SHADER_RESOURCE_VIEW_DESC v {};
-    v.Format = srcFormat, v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, v.Texture2D.MipLevels = 1;
-    D3D11_UNORDERED_ACCESS_VIEW_DESC u {};
-    u.Format = dstFormat, u.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-    bool ok = SUCCEEDED(device->CreateShaderResourceView(staging, &v, &srv)) &&
-              SUCCEEDED(device->CreateUnorderedAccessView(dst, &u, &uav));
-    if (ok)
-    {
-        UINT constants[4] = { g_linearSpace ? 1u : 0u, 0, 0, 0 };
-        ctx->UpdateSubresource(cb, 0, nullptr, constants, 0, 0);
-        ID3D11ComputeShader* oldCs = nullptr;
-        ID3D11Buffer* oldCb = nullptr;
-        ID3D11ShaderResourceView* oldSrv = nullptr;
-        ID3D11UnorderedAccessView* oldUav = nullptr;
-        ctx->CSGetShader(&oldCs, nullptr, nullptr);
-        ctx->CSGetConstantBuffers(0, 1, &oldCb);
-        ctx->CSGetShaderResources(0, 1, &oldSrv);
-        ctx->CSGetUnorderedAccessViews(0, 1, &oldUav);
-        ctx->CSSetShader(cs, nullptr, 0);
-        ctx->CSSetConstantBuffers(0, 1, &cb);
-        ctx->CSSetShaderResources(0, 1, &srv);
-        ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-        ctx->Dispatch((sd.Width + 7) / 8, (sd.Height + 7) / 8, 1);
-        ctx->CSSetShader(oldCs, nullptr, 0);
-        ctx->CSSetConstantBuffers(0, 1, &oldCb);
-        ctx->CSSetShaderResources(0, 1, &oldSrv);
-        ctx->CSSetUnorderedAccessViews(0, 1, &oldUav, nullptr);
-        for (IUnknown* old : { static_cast<IUnknown*>(oldCs), static_cast<IUnknown*>(oldCb),
-                               static_cast<IUnknown*>(oldSrv), static_cast<IUnknown*>(oldUav) })
-            if (old)
-                old->Release();
-    }
-    if (srv)
-        srv->Release();
-    if (uav)
-        uav->Release();
-    return ok;
-}
 
 // source: a pipeline's own capture texture (AddRef'd; a render texture, so upside down), else Unity's screen.
 void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
@@ -321,12 +233,6 @@ void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
     ID3D11DeviceContext* context = nullptr;
     device->GetImmediateContext(&context);
     ID3D11Texture2D* chain = D3D11SwapChainBuffer(reinterpret_cast<void* const*>(api));
-    DXGI_FORMAT chainFormat = DXGI_FORMAT_UNKNOWN;
-    if (chain)
-    {
-        D3D11_TEXTURE2D_DESC c;
-        chain->GetDesc(&c), chainFormat = c.Format;
-    }
     ID3D11Texture2D* back = source ? source : UnityScreen<ID3D11Texture2D>();
     static bool told; // render thread
     if (!source && back && chain && back != chain && !told)
@@ -409,22 +315,11 @@ void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
     default:
         break;
     }
-    // A float source (a camera's HDR target) under an 8 / 10-bit screen is converted, not copied: OptiScaler compares
-    // the Hudless frame with the screen's, and a float copy differed on every pixel (an HDR screen keeps the copy)
-    DXGI_FORMAT floatView = want.Format;
-    bool convert = FloatFormat(want.Format) && chainFormat != DXGI_FORMAT_UNKNOWN && !FloatFormat(chainFormat);
-    if (convert)
-    {
-        bool tenBit = chainFormat == DXGI_FORMAT_R10G10B10A2_TYPELESS || chainFormat == DXGI_FORMAT_R10G10B10A2_UNORM;
-        want.Format = tenBit ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
-        want.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
-    }
     auto own = static_cast<ID3D11Texture2D*>(slot.texture);
     D3D11_TEXTURE2D_DESC have {};
     if (own)
         own->GetDesc(&have);
-    if (!own || have.Width != want.Width || have.Height != want.Height || have.Format != want.Format ||
-        have.BindFlags != want.BindFlags)
+    if (!own || have.Width != want.Width || have.Height != want.Height || have.Format != want.Format)
     {
         Retire(slot.texture, g_renderFrame + 4), slot.texture = own = nullptr;
         if (FAILED(device->CreateTexture2D(&want, nullptr, &own)))
@@ -433,16 +328,9 @@ void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
         sprintf_s(g_lastDesc, "D3D11 %ux%u format %d", want.Width, want.Height, want.Format);
         Log("Hudless: %s texture %p created", g_lastDesc, static_cast<void*>(own));
     }
-    if (!convert)
-        context->CopyResource(own, back);
-    else if (!ConvertD3D11(device, context, back, floatView, own, want.Format))
-        return back->Release(), context->Release(), Skip("cannot convert the HDR capture to the screen's format");
+    context->CopyResource(own, back);
     back->Release();
     context->Release();
-    static bool toldConvert; // render thread
-    if (convert && !toldConvert)
-        toldConvert = true, Log("Hudless: HDR capture converted to the screen's format (%d -> %d%s)", floatView,
-                                want.Format, g_linearSpace ? ", sRGB-encoded" : "");
     slot.frame = g_renderFrame, slot.flipped = flipped, g_captures++, g_problem = nullptr;
 }
 
@@ -705,8 +593,7 @@ void AttachCapture()
     g_fromBoundTarget = pick.event == kBeforeForwardOpaque;
     static Managed space = FindManaged("UnityEngine", "QualitySettings", "get_activeColorSpace", 0,
                                        "UnityEngine.QualitySettings::get_activeColorSpace");
-    g_linearSpace = space.found() && CallManaged<int>(space) == 1;
-    Log("Hudless: color space %s", !space.found() ? "?" : g_linearSpace ? "linear" : "gamma");
+    Log("Hudless: color space %s", !space.found() ? "?" : CallManaged<int>(space) == 1 ? "linear" : "gamma");
     char name[64], sceneName[64];
     if (pick.event == kBeforeForwardOpaque)
         Log("Hudless: capture at the start of UI camera %s, after scene camera %s%s", CameraName(pick.camera, name),
