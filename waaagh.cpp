@@ -11,6 +11,7 @@ constexpr int kScaled = 0, kNonScaled = 1; // CameraRenderTargetType
 constexpr int kResolveNone = 0;            // CameraResolveTargetType: None (a scaled overlay follows), else
                                            // NonScaled (into the full-size buffer: overlays follow) or Backbuffer
 constexpr int kUpscaling = 1;              // ImageScalingMode.Upscaling
+constexpr int kAfterRendering = 1000, kBeforePostProcessing = 550; // RenderPassEvent
 
 struct WaaaghUpscale
 {
@@ -26,6 +27,8 @@ static struct
     void (*origPost)(void* self, void* renderingData, const MethodInfo* method);
     void (*origFinalBlit)(void* self, uint8_t* data, void* ctx, const MethodInfo* method);
     size_t blitIn, blitOut; // FinalBlitPass.PassData.InputTexture / OutputTexture
+    void (*origExecuteRenderer)(void* self, void* context, void* renderingData, const MethodInfo* method);
+    size_t passQueue, passEvent; // ScriptableRenderer.m_ActiveRenderPassQueue, ScriptableRenderPass's event
     const MethodInfo* handleToRt;
     int32_t handleSize;
     size_t source, destination, mv, depth, history; // TaaPassData
@@ -45,6 +48,42 @@ static struct
     bool hooked;
 } g_wa;
 
+// Upscaling for this camera's frame: TAA on, rendering scaled below the output, resolved (not into a scaled overlay).
+static bool WantsUpscale(uint8_t* cd)
+{
+    auto value = [&](size_t off) { return *reinterpret_cast<int*>(cd + off); };
+    return !g_disabled && g_opt.taa && value(g_wa.aa) == kWaaaghTaa && value(g_wa.targetType) == kScaled &&
+           value(g_wa.scalingMode) == kUpscaling;
+}
+
+// ScriptableRenderer.Execute(context, ref RenderingData), before it sorts the queued passes. The highlight passes run
+// after post-processing and draw with the camera's depth buffer, which stays at render size: upscaled, they ran
+// before post-processing instead (as RogueTrader_DLSS does), into the scaled buffer they match.
+static void HookedWaaaghRenderer(void* self, void* context, void* renderingData, const MethodInfo* method)
+{
+    bool upscale = WantsUpscale(static_cast<uint8_t*>(renderingData) + g_wa.cameraData);
+    auto* list = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(self) + g_wa.passQueue);
+    static size_t items = kNoField, size = kNoField; // main thread; List<T> layout, read on first use
+    if (list && items == kNoField)
+        items = OptionalOffset(ObjectClass(list), "_items", false),
+        size = OptionalOffset(ObjectClass(list), "_size", false);
+    auto* array = list && items != kNoField ? *reinterpret_cast<uint8_t**>(list + items) : nullptr;
+    int n = array && size != kNoField ? *reinterpret_cast<int*>(list + size) : 0;
+    for (int i = 0; i < n; i++)
+    {
+        auto* pass = reinterpret_cast<uint8_t**>(array + kArrayItems)[i];
+        const char* name = pass ? il2cpp.classGetName(ObjectClass(pass)) : "";
+        if (strcmp(name, "HighlighterPass") != 0 && strcmp(name, "OccludedObjectHighlighterPass") != 0)
+            continue;
+        int& event = *reinterpret_cast<int*>(pass + g_wa.passEvent);
+        if (upscale && event == kAfterRendering)
+            event = kBeforePostProcessing - 1;
+        else if (!upscale && event == kBeforePostProcessing - 1)
+            event = kAfterRendering;
+    }
+    g_wa.origExecuteRenderer(self, context, renderingData, method);
+}
+
 // PostProcessPass.RecordRenderGraph(ref RenderingData): CameraData is the caller's, changed for the passes recorded
 // after it this frame (Waaagh sets it up again each frame).
 static void HookedWaaaghPost(void* self, void* renderingData, const MethodInfo* method)
@@ -55,8 +94,7 @@ static void HookedWaaaghPost(void* self, void* renderingData, const MethodInfo* 
     auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_wa.renderer);
     auto* res = renderer ? *reinterpret_cast<uint8_t**>(renderer + g_wa.resources) : nullptr;
     WaaaghUpscale& up = g_wa.pending;
-    bool wanted = !g_disabled && g_opt.taa && value(g_wa.aa) == kWaaaghTaa && value(g_wa.targetType) == kScaled &&
-                  value(g_wa.scalingMode) == kUpscaling;
+    bool wanted = WantsUpscale(cd);
     up.on = wanted && res && value(g_wa.resolveType) != kResolveNone && outW >= 1.0f && outH >= 1.0f;
     static bool toldWhy; // main thread
     if (wanted && !up.on && !toldWhy && (toldWhy = true))
@@ -204,6 +242,9 @@ static bool ResolveUpscaling(void* cameraData, const MethodInfo* finalBlitRender
     void* blitData = finalBlitRender ? il2cpp.classFromType(il2cpp.methodGetParam(finalBlitRender, 0)) : nullptr;
     g_wa.blitIn = FieldOffset(blitData, "InputTexture", false, ok);
     g_wa.blitOut = FieldOffset(blitData, "OutputTexture", false, ok);
+    g_wa.passQueue = FieldOffset(FindClass(ns, "ScriptableRenderer"), "m_ActiveRenderPassQueue", false, ok);
+    g_wa.passEvent = FieldOffset(FindClass("Owlcat.Runtime.Visual.Waaagh.Passes", "ScriptableRenderPass"),
+                                 "<RenderPassEvent>k__BackingField", false, ok);
     if (!ok)
         Log("Waaagh TAA upscaling unavailable: camera data / resources changed, native resolution only");
     return ok;
@@ -249,9 +290,13 @@ void InstallWaaaghHooks()
     g_wa.rtApi = ResolveRtApi(); // the history blit; logs what is missing
     void* finalBlit = FindClass("Owlcat.Runtime.Visual.Waaagh.Passes", "FinalBlitPass");
     const MethodInfo* blitRender = finalBlit ? il2cpp.methodFromName(finalBlit, "Render", 2) : nullptr;
+    void* rendererClass = FindClass("Owlcat.Runtime.Visual.Waaagh", "ScriptableRenderer");
+    const MethodInfo* rendererExecute = rendererClass ? il2cpp.methodFromName(rendererClass, "Execute", 2) : nullptr;
     // The final-blit guard first: without it, upscaling under overlay cameras would blit a texture onto itself
     g_wa.upscaling = g_wa.hooked && post && blitRender && ResolveUpscaling(cameraData, blitRender) &&
                      Hook(blitRender, reinterpret_cast<void*>(&HookedWaaaghFinalBlit), &g_wa.origFinalBlit) &&
+                     rendererExecute &&
+                     Hook(rendererExecute, reinterpret_cast<void*>(&HookedWaaaghRenderer), &g_wa.origExecuteRenderer) &&
                      Hook(post, reinterpret_cast<void*>(&HookedWaaaghPost), &g_wa.origPost);
     Log("Waaagh TAA (%s, TextureHandle %d bytes): %s, upscaling at the game's render scale %s; data src +0x%zX dst "
         "+0x%zX mv +0x%zX depth +0x%zX history +0x%zX, cmd +0x%zX/+0x%zX, camera data +0x%zX buffer +0x%zX jitter "
