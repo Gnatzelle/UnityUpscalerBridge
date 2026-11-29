@@ -48,7 +48,7 @@ it works or not.
 | Risk of Rain 2 | No (DLAA) | Automatic | DX11 | |
 | The Long Dark | No (DLAA) | TAA | DX11 | The game hands over poor depth information, which limits quality. Hudless works |
 | Outward: Definitive Edition | No (DLAA) | Force TAA | DX11 | The game's render scale only stretches the image. Hudless works at full render scale only |
-| Subnautica | No (DLAA) | Automatic | DX11 | Creatures and other things that move on their own can smear |
+| Subnautica | No (DLAA) | Automatic | DX11 | Creatures and other things that move on their own can smear. No Hudless: the game tonemaps and adds film grain after drawing its UI |
 | Outer Wilds | No (DLAA) | Automatic | DX11 | NPCs, foliage and particles can smear. Reflex works |
 | Bendy and the Dark Revival | No (DLAA) | TAA (tested with Force TAA on) | DX11 | Hudless and Reflex work |
 | Blue Prince | No (DLAA) | TAA | DX11 | No Hudless: the game colour-grades the screen after drawing its UI |
