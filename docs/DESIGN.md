@@ -290,8 +290,10 @@ COPY_SOURCE. Vulkan: not yet.
 _Source: hudless.cpp, before g_builtin_
 
 Built-in pipeline: the capture buffer goes on a camera once (Unity keeps it with the camera):
-  the scene camera: Camera.main, or without it the screen camera drawn last that is not UI-only (The Long Dark
-  in-game: CameraGlobalRT draws its padded texture to the screen, an NGUI camera on the UI layer draws on top);
+  the scene camera: Camera.main, or a screen camera drawn after it without the UI layer in its culling mask (a
+  first-person weapon camera with image effects of its own: Turbo Overkill); without Camera.main the screen camera
+  drawn last that is not UI-only (The Long Dark in-game: CameraGlobalRT draws its padded texture to the screen, an
+  NGUI camera on the UI layer draws on top);
   when a UI-only screen camera draws after the scene camera, the start of that camera (The Long Dark: the scene
   camera reaches the screen only after its AfterEverything, which still holds the last frame, UI included);
   otherwise the end of the scene camera, after its image effects.

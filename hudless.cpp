@@ -568,12 +568,15 @@ void AttachCapture()
             if (!c || CallManaged<void*>(g_builtin.target, c))
                 continue;
             float depth = CallManaged<float>(g_builtin.depth, c);
-            if (CallManaged<int>(g_builtin.mask, c) == kUiLayer)
+            int mask = CallManaged<int>(g_builtin.mask, c);
+            if (mask == kUiLayer)
             {
                 if (uis < 16)
                     ui[uis++] = { c, depth };
             }
-            else if (!main && (!scene || depth > sceneDepth))
+            // A camera drawing after the main one without the UI layer is still the scene (a first-person weapon
+            // camera with image effects of its own: Turbo Overkill); one that also draws UI is not.
+            else if ((!main || !(mask & kUiLayer)) && (!scene || depth > sceneDepth))
             {
                 scene = c, sceneDepth = depth;
             }
@@ -600,7 +603,9 @@ void AttachCapture()
             CameraName(scene, sceneName), main ? "" : " (no Camera.main)");
     else
         Log("Hudless: capture after camera %s's image effects (%s)", CameraName(scene, name),
-            main ? "the main camera" : "no Camera.main: the last screen camera that is not UI-only");
+            scene == main ? "the main camera"
+            : main        ? "the last scene camera after the main one, without the UI layer"
+                          : "no Camera.main: the last screen camera that is not UI-only");
     for (auto& g : g_builtin.given)
         if (g.camera == pick.camera && g.event == pick.event)
             return;
