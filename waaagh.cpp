@@ -8,7 +8,8 @@
 // input stays the scaled colour, and the final blit no longer upscales with FSR 1.
 constexpr int kWaaaghTaa = 3;              // AntialiasingMode.TemporalAntialiasing
 constexpr int kScaled = 0, kNonScaled = 1; // CameraRenderTargetType
-constexpr int kResolveToBackbuffer = 2;    // CameraResolveTargetType.Backbuffer: the last camera
+constexpr int kResolveNone = 0;            // CameraResolveTargetType: None (a scaled overlay follows), else
+                                           // NonScaled (into the full-size buffer: overlays follow) or Backbuffer
 constexpr int kUpscaling = 1;              // ImageScalingMode.Upscaling
 
 struct WaaaghUpscale
@@ -23,6 +24,8 @@ static struct
     void* (*origRecord)(void*, void*, void*, void*, void*, void*);
     void (*origExecute)(void* self, uint8_t* data, uint8_t* ctx, const MethodInfo* method);
     void (*origPost)(void* self, void* renderingData, const MethodInfo* method);
+    void (*origFinalBlit)(void* self, uint8_t* data, void* ctx, const MethodInfo* method);
+    size_t blitIn, blitOut; // FinalBlitPass.PassData.InputTexture / OutputTexture
     const MethodInfo* handleToRt;
     int32_t handleSize;
     size_t source, destination, mv, depth, history; // TaaPassData
@@ -52,9 +55,13 @@ static void HookedWaaaghPost(void* self, void* renderingData, const MethodInfo* 
     auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_wa.renderer);
     auto* res = renderer ? *reinterpret_cast<uint8_t**>(renderer + g_wa.resources) : nullptr;
     WaaaghUpscale& up = g_wa.pending;
-    up.on = !g_disabled && g_opt.taa && res && value(g_wa.aa) == kWaaaghTaa && value(g_wa.targetType) == kScaled &&
-            value(g_wa.resolveType) == kResolveToBackbuffer && value(g_wa.scalingMode) == kUpscaling && outW >= 1.0f &&
-            outH >= 1.0f;
+    bool wanted = !g_disabled && g_opt.taa && value(g_wa.aa) == kWaaaghTaa && value(g_wa.targetType) == kScaled &&
+                  value(g_wa.scalingMode) == kUpscaling;
+    up.on = wanted && res && value(g_wa.resolveType) != kResolveNone && outW >= 1.0f && outH >= 1.0f;
+    static bool toldWhy; // main thread
+    if (wanted && !up.on && !toldWhy && (toldWhy = true))
+        Log("Waaagh TAA upscaling not run: resolve target %d, output %.0fx%.0f, resources %p", value(g_wa.resolveType),
+            outW, outH, res);
     if (up.on)
     {
         auto n = static_cast<size_t>(g_wa.handleSize);
@@ -71,6 +78,14 @@ static void HookedWaaaghPost(void* self, void* renderingData, const MethodInfo* 
         value(g_wa.targetType) = kNonScaled;
     }
     g_wa.origPost(self, renderingData, method);
+}
+
+// FinalBlitPass.Render: after the swap its input is its output (the full-size buffer, already post-processed at
+// output size) when overlay cameras follow; a blit onto itself would read the texture it writes.
+static void HookedWaaaghFinalBlit(void* self, uint8_t* data, void* ctx, const MethodInfo* method)
+{
+    if (memcmp(data + g_wa.blitIn, data + g_wa.blitOut, static_cast<size_t>(g_wa.handleSize)) != 0)
+        g_wa.origFinalBlit(self, data, ctx, method);
 }
 
 // (this, ref RenderingData, source, destination): forwarded slot by slot. Upscaling: source and destination are
@@ -165,7 +180,7 @@ static void HookedWaaaghTaa(void* self, uint8_t* data, uint8_t* ctx, const Metho
 }
 
 // The fields upscaling changes; false (logged) leaves the native-resolution path alone.
-static bool ResolveUpscaling(void* cameraData)
+static bool ResolveUpscaling(void* cameraData, const MethodInfo* finalBlitRender)
 {
     bool ok = true;
     const char* ns = "Owlcat.Runtime.Visual.Waaagh";
@@ -186,6 +201,9 @@ static bool ResolveUpscaling(void* cameraData)
     void* resources = FindClass(ns, "RenderGraphResources");
     g_wa.color = FieldOffset(resources, "CameraColorBuffer", false, ok);
     g_wa.fullColor = FieldOffset(resources, "m_CameraNonScaledColorBuffer", false, ok);
+    void* blitData = finalBlitRender ? il2cpp.classFromType(il2cpp.methodGetParam(finalBlitRender, 0)) : nullptr;
+    g_wa.blitIn = FieldOffset(blitData, "InputTexture", false, ok);
+    g_wa.blitOut = FieldOffset(blitData, "OutputTexture", false, ok);
     if (!ok)
         Log("Waaagh TAA upscaling unavailable: camera data / resources changed, native resolution only");
     return ok;
@@ -229,7 +247,11 @@ void InstallWaaaghHooks()
                   Hook(execute, reinterpret_cast<void*>(&HookedWaaaghTaa), &g_wa.origExecute);
     const MethodInfo* post = il2cpp.methodFromName(pass, "RecordRenderGraph", 1);
     g_wa.rtApi = ResolveRtApi(); // the history blit; logs what is missing
-    g_wa.upscaling = g_wa.hooked && post && ResolveUpscaling(cameraData) &&
+    void* finalBlit = FindClass("Owlcat.Runtime.Visual.Waaagh.Passes", "FinalBlitPass");
+    const MethodInfo* blitRender = finalBlit ? il2cpp.methodFromName(finalBlit, "Render", 2) : nullptr;
+    // The final-blit guard first: without it, upscaling under overlay cameras would blit a texture onto itself
+    g_wa.upscaling = g_wa.hooked && post && blitRender && ResolveUpscaling(cameraData, blitRender) &&
+                     Hook(blitRender, reinterpret_cast<void*>(&HookedWaaaghFinalBlit), &g_wa.origFinalBlit) &&
                      Hook(post, reinterpret_cast<void*>(&HookedWaaaghPost), &g_wa.origPost);
     Log("Waaagh TAA (%s, TextureHandle %d bytes): %s, upscaling at the game's render scale %s; data src +0x%zX dst "
         "+0x%zX mv +0x%zX depth +0x%zX history +0x%zX, cmd +0x%zX/+0x%zX, camera data +0x%zX buffer +0x%zX jitter "
