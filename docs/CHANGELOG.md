@@ -1,9 +1,14 @@
 # Changelog
 
-**Unreleased**
+**0.5.0**
 - Warhammer 40,000: Rogue Trader (Owlcat's Waaagh pipeline, a URP fork): its TAA goes to the upscaler, at native
-  resolution or upscaled from the game's own render scale (its FSR option). Post-processing then runs at output size
-  and the game's FSR 1 upscale is off.
+  resolution or upscaled from the game's own render scale (its FSR option). Post-processing then runs at output size,
+  the game's FSR 1 upscale is off and the texture mip bias goes one level lower. `Hudless` captures the frame before
+  the UI cameras; the UI camera grades the whole screen afterwards, so its colours differ slightly.
+- A stripped IL2CPP method without code counts as missing: its engine binding is used instead (no read through a null
+  pointer at install).
+- Source restructured (postprocessing.cpp split per path), OptiScaler's code style, design notes in `docs/DESIGN.md`;
+  GPL-3.0 license.
 
 **0.4.9**
 - URP 10-13 (no TAA, jitter or motion vectors of URP's own; Neon White, URP 10): the bridge's own TAA through
