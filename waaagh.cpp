@@ -28,7 +28,13 @@ static struct
     void (*origFinalBlit)(void* self, uint8_t* data, void* ctx, const MethodInfo* method);
     size_t blitIn, blitOut; // FinalBlitPass.PassData.InputTexture / OutputTexture
     void (*origExecuteRenderer)(void* self, void* context, void* renderingData, const MethodInfo* method);
-    size_t passQueue, passEvent; // ScriptableRenderer.m_ActiveRenderPassQueue, ScriptableRenderPass's event
+    size_t passQueue, passEvent;    // ScriptableRenderer.m_ActiveRenderPassQueue, ScriptableRenderPass's event
+    size_t materials, stopNaN;      // TaaPassData.Materials (MaterialLibrary), its .stopNaN (optional)
+    const MethodInfo* blitMaterial; // CommandBuffer.Blit(RenderTargetIdentifier, RenderTargetIdentifier, Material)
+    void* nanTex;                   // main thread: the render-size texture StopNaN writes for the upscaler
+    uintptr_t nanHandle;
+    uint32_t nanW, nanH;
+    bool nanFailed;
     const MethodInfo* handleToRt;
     int32_t handleSize;
     size_t source, destination, mv, depth, history; // TaaPassData
@@ -153,6 +159,32 @@ static void* HookedWaaaghRecord(void* self, void* renderingData, void* a2, void*
     return g_wa.origRecord(self, renderingData, a2, a3, a4, a5);
 }
 
+// Upscaling reads the scaled colour, which native TAA gets through post-processing's first pass, "StopNaN and
+// SRGBConversion": that pass's material runs on it here, into a render-size texture of ours. Without it the image
+// came out washed out. Missing material or texture: the scaled colour as it is.
+static void* StopNaNInput(void* cmd, uint8_t* data, const uint8_t* scaled, uint32_t w, uint32_t h)
+{
+    void* scaledRt = TextureHandleObject(scaled, g_wa.handleToRt, g_wa.handleSize);
+    auto* materials = g_wa.stopNaN != kNoField ? *reinterpret_cast<uint8_t**>(data + g_wa.materials) : nullptr;
+    void* material = materials ? *reinterpret_cast<void**>(materials + g_wa.stopNaN) : nullptr;
+    if (!scaledRt || !material || !g_wa.blitMaterial || !g_wa.rtApi || g_wa.nanFailed)
+        return TextureRef(scaledRt);
+    if (!Alive(g_wa.nanTex) || g_wa.nanW != w || g_wa.nanH != h)
+    {
+        FreeTexture(g_wa.nanTex, g_wa.nanHandle);
+        g_wa.nanTex = NewTexture(w, h, kArgbHalf, false, g_wa.nanHandle);
+        g_wa.nanW = w, g_wa.nanH = h, g_wa.nanFailed = !g_wa.nanTex;
+        Log("Waaagh TAA upscaling: %ux%u StopNaN texture %s", w, h,
+            g_wa.nanTex ? "created" : "FAILED, colour unfiltered");
+        if (!g_wa.nanTex)
+            return TextureRef(scaledRt);
+    }
+    Rti from = RtiOf(0, scaledRt), to = RtiOf(0, g_wa.nanTex);
+    reinterpret_cast<void (*)(void*, Rti*, Rti*, void*, const MethodInfo*)>(Code(g_wa.blitMaterial))(
+        cmd, &from, &to, material, g_wa.blitMaterial);
+    return TextureRef(g_wa.nanTex);
+}
+
 static bool QueueWaaaghTaa(uint8_t* data, uint8_t* ctx)
 {
     uint8_t* buffer = g_wa.recordedBuffer;
@@ -168,8 +200,8 @@ static bool QueueWaaaghTaa(uint8_t* data, uint8_t* ctx)
     auto ref = [&](size_t off) { return TextureHandleRef(data + off, g_wa.handleToRt, g_wa.handleSize); };
     void* output = ref(g_wa.destination);
     Frame& f = g_frames[g_frameIndex++ % 16];
-    f = { up.on ? TextureHandleRef(up.scaled, g_wa.handleToRt, g_wa.handleSize) : ref(g_wa.source), ref(g_wa.depth),
-          ref(g_wa.mv), nullptr, output };
+    f = { up.on ? StopNaNInput(cmd, data, up.scaled, w, h) : ref(g_wa.source), ref(g_wa.depth), ref(g_wa.mv), nullptr,
+          output };
     if (!f.color || !f.depth || !f.mv || !f.output)
         return false;
     // Translated in clip space as URP's jitter matrix: the same conversion to pixels
@@ -288,6 +320,13 @@ void InstallWaaaghHooks()
                   Hook(execute, reinterpret_cast<void*>(&HookedWaaaghTaa), &g_wa.origExecute);
     const MethodInfo* post = il2cpp.methodFromName(pass, "RecordRenderGraph", 1);
     g_wa.rtApi = ResolveRtApi(); // the history blit; logs what is missing
+    g_wa.materials = OptionalOffset(dataClass, "Materials", false);
+    g_wa.stopNaN =
+        g_wa.materials != kNoField ? OptionalOffset(FieldClass(dataClass, "Materials"), "stopNaN", false) : kNoField;
+    g_wa.blitMaterial = MethodWithParams(g_rt.cbClass, "Blit",
+                                         { FindClass("UnityEngine.Rendering", "RenderTargetIdentifier"),
+                                           FindClass("UnityEngine.Rendering", "RenderTargetIdentifier"),
+                                           FindClass("UnityEngine", "Material") });
     void* finalBlit = FindClass("Owlcat.Runtime.Visual.Waaagh.Passes", "FinalBlitPass");
     const MethodInfo* blitRender = finalBlit ? il2cpp.methodFromName(finalBlit, "Render", 2) : nullptr;
     void* rendererClass = FindClass("Owlcat.Runtime.Visual.Waaagh", "ScriptableRenderer");
@@ -298,12 +337,15 @@ void InstallWaaaghHooks()
                      rendererExecute &&
                      Hook(rendererExecute, reinterpret_cast<void*>(&HookedWaaaghRenderer), &g_wa.origExecuteRenderer) &&
                      Hook(post, reinterpret_cast<void*>(&HookedWaaaghPost), &g_wa.origPost);
-    Log("Waaagh TAA (%s, TextureHandle %d bytes): %s, upscaling at the game's render scale %s; data src +0x%zX dst "
+    Log("Waaagh TAA (%s, TextureHandle %d bytes): %s, upscaling at the game's render scale %s (StopNaN step %s); data "
+        "src +0x%zX dst "
         "+0x%zX mv +0x%zX depth +0x%zX history +0x%zX, cmd +0x%zX/+0x%zX, camera data +0x%zX buffer +0x%zX jitter "
         "+0x%zX size +0x%zX",
         il2cpp.methodGetName(execute), g_wa.handleSize, g_wa.hooked ? "hooked" : "hooks failed",
-        g_wa.upscaling ? "available" : "off", g_wa.source, g_wa.destination, g_wa.mv, g_wa.depth, g_wa.history,
-        g_wa.cmd.cmd, g_wa.cmd.wrapped, g_wa.cameraData, g_wa.buffer, g_wa.jitterMatrix, g_wa.renderSize);
+        g_wa.upscaling ? "available" : "off",
+        g_wa.stopNaN != kNoField && g_wa.blitMaterial && g_wa.rtApi ? "on" : "missing", g_wa.source, g_wa.destination,
+        g_wa.mv, g_wa.depth, g_wa.history, g_wa.cmd.cmd, g_wa.cmd.wrapped, g_wa.cameraData, g_wa.buffer,
+        g_wa.jitterMatrix, g_wa.renderSize);
 }
 
 bool WaaaghTaaHooked() { return g_wa.hooked; }
