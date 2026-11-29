@@ -45,9 +45,6 @@ static struct
     size_t postEnabled;        // CameraData.PostProcessEnabled
     bool captureArmed;         // main thread: recorded for the camera whose graph executes next
     uint8_t captureHandle[16]; // its colour buffer (TextureHandle)
-    void* hudTex;              // main thread: the capture in the screen's format, ours
-    uintptr_t hudHandle;
-    int hudW, hudH;
     const MethodInfo* handleToRt;
     int32_t handleSize;
     size_t source, destination, mv, depth, history; // TaaPassData
@@ -176,8 +173,7 @@ static void HookedWaaaghPost(void* self, void* renderingData, const MethodInfo* 
 
 // FinalBlitPass.Render: after the swap its input is its output (the full-size buffer, already post-processed at
 // output size) when overlay cameras follow; a blit onto itself would read the texture it writes.
-// The base camera's image (16-bit float, gamma-encoded as the final blit reads it) into an 8-bit texture of ours, as
-// the screen holds it: OptiScaler compares the Hudless frame with the screen's, and a float copy differed everywhere.
+// The base camera's image for Hudless: screen-sized only (another camera's texture, a portrait, is not the frame).
 static void CaptureForHudless(void* cmd, void* rt)
 {
     static const Managed width =
@@ -189,21 +185,9 @@ static void CaptureForHudless(void* cmd, void* rt)
     static const Managed screenH =
         FindManaged("UnityEngine", "Screen", "get_height", 0, "UnityEngine.Screen::get_height");
     int w = CallManaged<int>(width, rt), h = CallManaged<int>(height, rt);
-    // Screen-sized only: another camera's texture (a portrait) is not the frame
-    if (!cmd || !g_wa.rtApi || w <= 0 || h <= 0 || w != CallManaged<int>(screenW) || h != CallManaged<int>(screenH))
+    if (!cmd || w <= 0 || h <= 0 || w != CallManaged<int>(screenW) || h != CallManaged<int>(screenH))
         return;
-    if (!Alive(g_wa.hudTex) || g_wa.hudW != w || g_wa.hudH != h)
-    {
-        constexpr int kArgb32 = 0; // RenderTextureFormat; linear, so the gamma-encoded values are stored as they are
-        FreeTexture(g_wa.hudTex, g_wa.hudHandle);
-        g_wa.hudTex = NewTexture(static_cast<uint32_t>(w), static_cast<uint32_t>(h), kArgb32, false, g_wa.hudHandle);
-        g_wa.hudW = w, g_wa.hudH = h;
-        Log("Waaagh: Hudless %dx%d 8-bit texture %s", w, h, g_wa.hudTex ? "created" : "FAILED");
-    }
-    if (!g_wa.hudTex)
-        return;
-    Blit(cmd, RtiOf(0, rt), RtiOf(0, g_wa.hudTex));
-    HudlessCaptureTexture(cmd, TextureRef(g_wa.hudTex));
+    HudlessCaptureTexture(cmd, TextureRef(rt));
 }
 
 static void HookedWaaaghFinalBlit(void* self, uint8_t* data, void* ctx, const MethodInfo* method)
