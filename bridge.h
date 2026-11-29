@@ -326,6 +326,7 @@ void HudlessFrameStart(); // main thread, first step of the frame
 void* HudlessForEvaluate(
     bool* flipped); // render thread: this frame's texture (D3D11/D3D12 resource), or null; flipped: upside down
 const char* HudlessStatus(char* buf, size_t size);
+void HudlessCaptureTexture(void* cmd, void* textureRef); // a pipeline's UI-free image, in cmd's order (D3D11)
 const char* SrpRunning(); // the running scriptable pipeline asset's class, null if none ran
 
 // main.cpp, optiscaler.cpp, ngx.cpp: shared state

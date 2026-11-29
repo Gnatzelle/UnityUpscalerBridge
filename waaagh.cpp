@@ -38,6 +38,12 @@ static struct
     void (*origCameraVariables)(void* self, void* builder, uint8_t* data, void* renderingData,
                                 const MethodInfo* method);
     size_t mipBias; // SetCameraShaderVariablesPassData.GlobalMipBias (Vector4: bias, 2^bias)
+    // Hudless: the base camera's image before its overlay cameras draw the UI
+    void (*origInvokeSetup)(void* self, void* builder, void* data, void* renderingData, const MethodInfo* method);
+    void (*origInvokeRender)(void* self, void* data, uint8_t* ctx, const MethodInfo* method);
+    size_t renderType;         // CameraData.RenderType (Base 0, Overlay 1)
+    bool captureArmed;         // main thread: recorded for the camera whose graph executes next
+    uint8_t captureHandle[16]; // its colour buffer (TextureHandle)
     const MethodInfo* handleToRt;
     int32_t handleSize;
     size_t source, destination, mv, depth, history; // TaaPassData
@@ -150,6 +156,39 @@ static void HookedWaaaghFinalBlit(void* self, uint8_t* data, void* ctx, const Me
 {
     if (memcmp(data + g_wa.blitIn, data + g_wa.blitOut, static_cast<size_t>(g_wa.handleSize)) != 0)
         g_wa.origFinalBlit(self, data, ctx, method);
+    // Hudless: an output that is a texture (not the screen) is the base camera's resolve, which its overlay cameras
+    // (the UI) draw onto next
+    if (g_opt.hudless)
+        if (void* rt = TextureHandleObject(data + g_wa.blitOut, g_wa.handleToRt, g_wa.handleSize))
+            HudlessCaptureTexture(GraphCmdOf(static_cast<uint8_t*>(ctx), g_wa.cmd), TextureRef(rt));
+}
+
+// InvokeOnRenderObjectCallbackPass, queued right after post-processing for every camera. At full resolution with
+// overlay cameras following there is no final blit: the base camera's colour buffer is captured here instead.
+static void HookedWaaaghInvokeSetup(void* self, void* builder, void* data, void* renderingData,
+                                    const MethodInfo* method)
+{
+    g_wa.origInvokeSetup(self, builder, data, renderingData, method);
+    auto* cd = static_cast<uint8_t*>(renderingData) + g_wa.cameraData;
+    auto value = [&](size_t off) { return *reinterpret_cast<int*>(cd + off); };
+    auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_wa.renderer);
+    auto* res = renderer ? *reinterpret_cast<uint8_t**>(renderer + g_wa.resources) : nullptr;
+    constexpr int kBase = 0, kResolveNonScaled = 1, kNoScaling = 0;
+    g_wa.captureArmed = g_opt.hudless && res && value(g_wa.renderType) == kBase &&
+                        value(g_wa.resolveType) == kResolveNonScaled && value(g_wa.scalingMode) == kNoScaling;
+    if (g_wa.captureArmed)
+        memcpy(g_wa.captureHandle, res + g_wa.color, static_cast<size_t>(g_wa.handleSize));
+}
+
+static void HookedWaaaghInvokeRender(void* self, void* data, uint8_t* ctx, const MethodInfo* method)
+{
+    g_wa.origInvokeRender(self, data, ctx, method);
+    if (g_wa.captureArmed)
+    {
+        g_wa.captureArmed = false;
+        HudlessCaptureTexture(GraphCmdOf(ctx, g_wa.cmd),
+                              TextureHandleRef(g_wa.captureHandle, g_wa.handleToRt, g_wa.handleSize));
+    }
 }
 
 // (this, ref RenderingData, source, destination): forwarded slot by slot. Upscaling: source and destination are
@@ -357,6 +396,16 @@ void InstallWaaaghHooks()
                      rendererExecute &&
                      Hook(rendererExecute, reinterpret_cast<void*>(&HookedWaaaghRenderer), &g_wa.origExecuteRenderer) &&
                      Hook(post, reinterpret_cast<void*>(&HookedWaaaghPost), &g_wa.origPost);
+    // Hudless before the overlay cameras: optional
+    void* invoke = FindClass("Owlcat.Runtime.Visual.Waaagh.Passes", "InvokeOnRenderObjectCallbackPass");
+    const MethodInfo* invokeSetup = invoke ? il2cpp.methodFromName(invoke, "Setup", 3) : nullptr;
+    const MethodInfo* invokeRender = invoke ? il2cpp.methodFromName(invoke, "Render", 2) : nullptr;
+    g_wa.renderType = OptionalOffset(cameraData, "RenderType", true);
+    bool hudless = g_wa.upscaling && invokeSetup && invokeRender && g_wa.renderType != kNoField &&
+                   Hook(invokeRender, reinterpret_cast<void*>(&HookedWaaaghInvokeRender), &g_wa.origInvokeRender) &&
+                   Hook(invokeSetup, reinterpret_cast<void*>(&HookedWaaaghInvokeSetup), &g_wa.origInvokeSetup);
+    Log("Waaagh: Hudless %s", hudless ? "captures the base camera before its overlay cameras (UI), D3D11"
+                                      : "not available before the overlay cameras (the frame with UI)");
     // The mip bias: optional, upscaling works without it
     void* variablesPass = FindClass("Owlcat.Runtime.Visual.Waaagh.Passes.Base", "SetCameraShaderVariablesPass");
     const MethodInfo* variablesSetup = variablesPass ? il2cpp.methodFromName(variablesPass, "Setup", 3) : nullptr;

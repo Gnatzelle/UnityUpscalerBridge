@@ -220,7 +220,8 @@ void CaptureD3D12(Slot& slot)
 
 std::atomic<bool> g_fromBoundTarget; // built-in: capturing at a UI camera's start
 
-void CaptureD3D11(Slot& slot)
+// source: a pipeline's own capture texture (AddRef'd; a render texture, so upside down), else Unity's screen.
+void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
 {
     IUnityInterfaces* in = g_unityInterfaces;
     auto api = in ? static_cast<ID3D11Device*(__stdcall**) ()>(
@@ -228,13 +229,13 @@ void CaptureD3D11(Slot& slot)
                   : nullptr;
     ID3D11Device* device = api ? api[0]() : nullptr;
     if (!device)
-        return Skip("no D3D11 device");
+        return source ? source->Release() : 0, Skip("no D3D11 device");
     ID3D11DeviceContext* context = nullptr;
     device->GetImmediateContext(&context);
     ID3D11Texture2D* chain = D3D11SwapChainBuffer(reinterpret_cast<void* const*>(api));
-    ID3D11Texture2D* back = UnityScreen<ID3D11Texture2D>();
+    ID3D11Texture2D* back = source ? source : UnityScreen<ID3D11Texture2D>();
     static bool told; // render thread
-    if (back && chain && back != chain && !told)
+    if (!source && back && chain && back != chain && !told)
         told = true, Log("Hudless: D3D11 Unity's screen %p is not the swap chain's buffer %p (copying the former)",
                          static_cast<void*>(back), static_cast<void*>(chain));
     if (back && chain)
@@ -246,12 +247,14 @@ void CaptureD3D11(Slot& slot)
         if (b.Width != c.Width || b.Height != c.Height)
         {
             back->Release(), chain->Release(), context->Release();
+            if (source)
+                return; // another camera's texture (a portrait), not the frame
             return Skip("the game's resolution differs from the window's (Unity scales the screen): set it to the "
                         "window's resolution");
         }
     }
-    bool flipped = false;
-    if (g_fromBoundTarget && back)
+    bool flipped = source != nullptr;
+    if (g_fromBoundTarget && back && !source)
     {
         // Built-in HDR cameras share one intermediate texture, blitted to the screen only after the last camera: at
         // the UI camera's start the screen still holds the previous frame (UI included), the image is in its target.
@@ -347,6 +350,19 @@ void __stdcall OnCapture(int)
 
 void __stdcall OnCaptureInList(int id, void*) { OnCapture(id); }
 
+void __stdcall OnCaptureTexture(int, void* ref)
+{
+    if (!g_opt.hudless || g_disabled)
+        return;
+    auto* native = static_cast<IUnknown*>(ResolveTexture(ref));
+    ID3D11Texture2D* source = nullptr;
+    if (!native || FAILED(native->QueryInterface(IID_PPV_ARGS(&source))))
+        return Skip("the render pipeline's capture texture is not a D3D11 texture");
+    CaptureD3D11(g_slots[g_renderFrame % kSlots], source);
+}
+
+std::atomic<unsigned> g_ownCaptureFrame; // main thread: the frame a render pipeline queued its own capture in
+
 // Unity's screen (a render buffer) resolves only once one RenderTexture has calibrated the lookup (ngx.cpp
 // FindSurface); built-in paths without one (The Long Dark's PPv2) never do it, so Hudless does, with its own texture.
 std::atomic<void*> g_calibrationRef; // a TextureRef, main thread -> render thread
@@ -435,7 +451,8 @@ void HookedSubmit(void* self, const MethodInfo* method)
     bool uiBySrp = false; // the pipeline draws the UI (HDR output): no UI-free backbuffer
     if (g_opt.hudless && g_uiBySrp.found())
         CallManaged<void>(g_uiBySrp, &uiBySrp);
-    if (g_opt.hudless && !uiBySrp && FrameLoopReady() && EnsureCaptureBuffer())
+    // A capture the pipeline queued this frame comes before the UI: the screen at a later Submit has it
+    if (g_opt.hudless && !uiBySrp && FrameLoopReady() && g_ownCaptureFrame != g_mainFrame && EnsureCaptureBuffer())
     {
         UpdateScreenBuffer();
         reinterpret_cast<void (*)(void*, void*, const MethodInfo*)>(Code(g_submit.execute))(self, g_submit.cmd,
@@ -597,6 +614,16 @@ void AttachCapture()
 }
 
 } // namespace
+
+// A render pipeline's own capture point (Owlcat's: the base camera's image before its overlay cameras draw the UI),
+// in cmd's order; the Submit captures later in the frame step aside. D3D11 only (the screen capture elsewhere).
+void HudlessCaptureTexture(void* cmd, void* textureRef)
+{
+    if (!g_opt.hudless || !FrameLoopReady() || !cmd || !textureRef || UnityRenderer() != kRendererD3D11)
+        return;
+    IssueEvent(cmd, &OnCaptureTexture, kHudlessEvent, textureRef);
+    g_ownCaptureFrame = g_mainFrame.load();
+}
 
 void InstallHudless()
 {
