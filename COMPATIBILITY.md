@@ -52,7 +52,7 @@ it works or not.
 | Outer Wilds | No (DLAA) | Automatic | DX11 | NPCs, foliage and particles can smear. Reflex works |
 | Bendy and the Dark Revival | No (DLAA) | TAA (tested with Force TAA on) | DX11 | Hudless and Reflex work |
 | Blue Prince | No (DLAA) | TAA | DX11 | No Hudless: the game colour-grades the screen after drawing its UI |
-| Warhammer 40,000: Rogue Trader | Yes | TAA; for upscaling also the game's FSR option (its quality sets the render scale) | DX11 | The bridge replaces the game's FSR 1 upscale. While upscaling, selection highlights are drawn before post-processing |
+| Warhammer 40,000: Rogue Trader | Yes | TAA; for upscaling also the game's FSR option (its quality sets the render scale) | DX11 | The bridge replaces the game's FSR 1 upscale. While upscaling, selection highlights are drawn before post-processing. Hudless has no UI, but its colours differ slightly from the final frame: the game colour-grades the whole screen again after drawing its UI |
 
 *Hudless* and *Reflex* are optional, experimental extras: Hudless gives OptiScaler's frame generation a frame without
 the UI, Reflex lowers input latency. Both are off by default.
