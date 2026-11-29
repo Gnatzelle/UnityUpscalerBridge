@@ -69,6 +69,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | Outer Wilds | 2019.4 | Built-in + PPv1 (old) | Mono | TAA (as DLAA, via `ForceTaa`) | D3D11 | D3D11 | Unity renders no motion vectors here: camera motion rebuilt from depth, relative to the planet the player stands on (`GroundBodyMotion`; both on by default for it, 0.4.8). NPCs, foliage and particles get no motion. PPv1's own TAA is too old to take over. Reflex works |
 | Bendy and the Dark Revival | 2022.3 | Built-in + PPv2 | IL2CPP | TAA (as DLAA) | D3D11 | D3D11 | `SetRenderTarget(RenderTargetIdentifier)` stripped, as in Outward (0.4.7). Hudless and Reflex work. Tested with `ForceTaa` on |
 | Blue Prince | 6000.0 | Built-in + PPv2 | IL2CPP | TAA | D3D11 | | Unity 6's `CommandBuffer.IssuePluginEventAndDataInternal_Injected` (C# wrapper stripped). No `Hudless`: the last camera (`Brightness cam`) runs Beautify's grading over the whole screen after the HUD is drawn, so no graded frame without UI exists (a UI-free copy before it comes out ungraded, washed out) |
+| Warhammer 40,000: Rogue Trader | 6000.0 | Owlcat Waaagh (URP fork, render graph) | Mono | TAA (as DLAA); TAA upscaling at the game's render scale (its FSR option) | D3D11 | D3D11 | Owlcat's TAA render-graph pass (`<DoTemporalAntialiasing>b__59_0`) replaced as HDRP's. Upscaling: post-processing recorded at output size into the camera's full-size colour buffer, TAA reads the scaled colour after the game's StopNaN material, the final blit's FSR 1 off (skipped where overlay cameras follow), highlight passes moved before post-processing (render-size depth). Texture mip bias not adjusted. Approach after RogueTrader_DLSS (no code taken) |
 
 ## Reported by users (0.4.8)
 
@@ -103,7 +104,6 @@ Not working at 0.4.8:
 
 | Game | Unity | Pipeline | Why |
 |---|---|---|---|
-| Warhammer 40,000: Rogue Trader | ? | Owlcat's own render pipeline (scriptable, neither HDRP nor URP) | Mono; its render loop runs (DoRenderLoop_Internal) but no pass the bridge knows; the built-in camera hooks never fire under a scriptable pipeline, so 0.4.8 waited for a camera forever. 0.4.9 names the pipeline asset in the log and says not compatible |
 | Viewfinder | 2022.3 | URP 14 (modified) | No TAA option and post-processing is off on every camera; `ForceTaa` cannot help: the build has no URP camera motion-vector shader |
 | Golden Light | 2021.2 | URP 12 | URP before 14 has no TAA (FXAA / SMAA only). Not tried with 0.4.9's URP 10-13 Force TAA (as Neon White), which may change that |
 | DREDGE | 2021.3 | URP 12 | 32-bit game (OptiScaler and the bridge are 64-bit); URP 12 also has no TAA |

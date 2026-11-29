@@ -1,5 +1,10 @@
 # Changelog
 
+**Unreleased**
+- Warhammer 40,000: Rogue Trader (Owlcat's Waaagh pipeline, a URP fork): its TAA goes to the upscaler, at native
+  resolution or upscaled from the game's own render scale (its FSR option). Post-processing then runs at output size
+  and the game's FSR 1 upscale is off.
+
 **0.4.9**
 - URP 10-13 (no TAA, jitter or motion vectors of URP's own; Neon White, URP 10): the bridge's own TAA through
   `ForceTaa`. The view camera (of the game cameras drawing to the screen, the one with the most layers last frame,
