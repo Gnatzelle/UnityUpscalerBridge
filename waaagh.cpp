@@ -42,6 +42,7 @@ static struct
     void (*origInvokeSetup)(void* self, void* builder, void* data, void* renderingData, const MethodInfo* method);
     void (*origInvokeRender)(void* self, void* data, uint8_t* ctx, const MethodInfo* method);
     size_t renderType;         // CameraData.RenderType (Base 0, Overlay 1)
+    size_t postEnabled;        // CameraData.PostProcessEnabled
     bool captureArmed;         // main thread: recorded for the camera whose graph executes next
     uint8_t captureHandle[16]; // its colour buffer (TextureHandle)
     void* hudTex;              // main thread: the capture in the screen's format, ours
@@ -87,6 +88,26 @@ static void HookedWaaaghRenderer(void* self, void* context, void* renderingData,
         size = OptionalOffset(ObjectClass(list), "_size", false);
     auto* array = list && items != kNoField ? *reinterpret_cast<uint8_t**>(list + items) : nullptr;
     int n = array && size != kNoField ? *reinterpret_cast<int*>(list + size) : 0;
+    // Each camera once (main thread): what it is and what it runs, so a report shows what follows the base camera
+    static void* seen[8];
+    static unsigned seenCount;
+    auto* cd = static_cast<uint8_t*>(renderingData) + g_wa.cameraData;
+    void* camera = *reinterpret_cast<void**>(cd + g_wa.camera);
+    if (camera && seenCount < 8 && std::find(seen, seen + seenCount, camera) == seen + seenCount)
+    {
+        seen[seenCount++] = camera;
+        static const Managed objectName = FindManaged("UnityEngine", "Object", "get_name", 0, nullptr);
+        char cameraName[64], passes[1024] = "";
+        Ascii(CallManaged<void*>(objectName, camera), cameraName, sizeof cameraName);
+        for (int i = 0; i < n && i < 64; i++)
+            if (auto* pass = reinterpret_cast<uint8_t**>(array + kArrayItems)[i])
+                strcat_s(passes, *passes ? ", " : ""), strcat_s(passes, il2cpp.classGetName(ObjectClass(pass)));
+        auto value = [&](size_t off) { return off != kNoField ? *reinterpret_cast<int*>(cd + off) : -1; };
+        Log("Waaagh camera '%s': %s, post-processing %d, antialiasing %d, target %s, resolve %d; passes: %s",
+            cameraName, value(g_wa.renderType) == 1 ? "overlay" : "base", cd[g_wa.postEnabled], value(g_wa.aa),
+            value(g_wa.targetType) == kScaled ? "scaled" : "full size", value(g_wa.resolveType),
+            *passes ? passes : "none");
+    }
     for (int i = 0; i < n; i++)
     {
         auto* pass = reinterpret_cast<uint8_t**>(array + kArrayItems)[i];
@@ -359,6 +380,7 @@ static bool ResolveUpscaling(void* cameraData, const MethodInfo* finalBlitRender
     g_wa.viewW = viewAt + FieldOffset(rect, "m_Width", true, ok);
     g_wa.viewH = viewAt + FieldOffset(rect, "m_Height", true, ok);
     g_wa.renderer = FieldOffset(cameraData, "Renderer", true, ok);
+    g_wa.postEnabled = FieldOffset(cameraData, "PostProcessEnabled", true, ok);
     g_wa.resources = FieldOffset(FindClass(ns, "ScriptableRenderer"), "m_Resources", false, ok);
     void* resources = FindClass(ns, "RenderGraphResources");
     g_wa.color = FieldOffset(resources, "CameraColorBuffer", false, ok);
