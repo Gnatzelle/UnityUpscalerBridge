@@ -35,6 +35,9 @@ static struct
     uintptr_t nanHandle;
     uint32_t nanW, nanH;
     bool nanFailed;
+    void (*origCameraVariables)(void* self, void* builder, uint8_t* data, void* renderingData,
+                                const MethodInfo* method);
+    size_t mipBias; // SetCameraShaderVariablesPassData.GlobalMipBias (Vector4: bias, 2^bias)
     const MethodInfo* handleToRt;
     int32_t handleSize;
     size_t source, destination, mv, depth, history; // TaaPassData
@@ -88,6 +91,23 @@ static void HookedWaaaghRenderer(void* self, void* context, void* renderingData,
             event = kAfterRendering;
     }
     g_wa.origExecuteRenderer(self, context, renderingData, method);
+}
+
+// SetCameraShaderVariablesPass.Setup, recorded before the scene: Waaagh biases texture sampling by log2(render scale)
+// for its spatial FSR 1. Temporal upscalers want one level more (NVIDIA's DLSS and AMD's FSR guides: log2(render /
+// display) - 1; RogueTrader_DLSS does the same), so the textures keep their detail through the upscale.
+static void HookedWaaaghCameraVariables(void* self, void* builder, uint8_t* data, void* renderingData,
+                                        const MethodInfo* method)
+{
+    g_wa.origCameraVariables(self, builder, data, renderingData, method);
+    auto* bias = reinterpret_cast<float*>(data + g_wa.mipBias);
+    if (WantsUpscale(static_cast<uint8_t*>(renderingData) + g_wa.cameraData) && bias[0] < 0.0f)
+    {
+        bias[0] -= 1.0f, bias[1] = exp2f(bias[0]);
+        static bool logged; // main thread
+        if (!logged && (logged = true))
+            Log("Waaagh TAA upscaling: texture mip bias %.2f (the game's FSR 1 bias - 1)", bias[0]);
+    }
 }
 
 // PostProcessPass.RecordRenderGraph(ref RenderingData): CameraData is the caller's, changed for the passes recorded
@@ -337,15 +357,23 @@ void InstallWaaaghHooks()
                      rendererExecute &&
                      Hook(rendererExecute, reinterpret_cast<void*>(&HookedWaaaghRenderer), &g_wa.origExecuteRenderer) &&
                      Hook(post, reinterpret_cast<void*>(&HookedWaaaghPost), &g_wa.origPost);
-    Log("Waaagh TAA (%s, TextureHandle %d bytes): %s, upscaling at the game's render scale %s (StopNaN step %s); data "
-        "src +0x%zX dst "
+    // The mip bias: optional, upscaling works without it
+    void* variablesPass = FindClass("Owlcat.Runtime.Visual.Waaagh.Passes.Base", "SetCameraShaderVariablesPass");
+    const MethodInfo* variablesSetup = variablesPass ? il2cpp.methodFromName(variablesPass, "Setup", 3) : nullptr;
+    void* variablesData = variablesSetup ? il2cpp.classFromType(il2cpp.methodGetParam(variablesSetup, 1)) : nullptr;
+    g_wa.mipBias = variablesData ? OptionalOffset(variablesData, "GlobalMipBias", false) : kNoField;
+    bool mipBias =
+        g_wa.upscaling && g_wa.mipBias != kNoField &&
+        Hook(variablesSetup, reinterpret_cast<void*>(&HookedWaaaghCameraVariables), &g_wa.origCameraVariables);
+    Log("Waaagh TAA (%s, TextureHandle %d bytes): %s, upscaling at the game's render scale %s (StopNaN step %s, mip "
+        "bias %s); data src +0x%zX dst "
         "+0x%zX mv +0x%zX depth +0x%zX history +0x%zX, cmd +0x%zX/+0x%zX, camera data +0x%zX buffer +0x%zX jitter "
         "+0x%zX size +0x%zX",
         il2cpp.methodGetName(execute), g_wa.handleSize, g_wa.hooked ? "hooked" : "hooks failed",
         g_wa.upscaling ? "available" : "off",
-        g_wa.stopNaN != kNoField && g_wa.blitMaterial && g_wa.rtApi ? "on" : "missing", g_wa.source, g_wa.destination,
-        g_wa.mv, g_wa.depth, g_wa.history, g_wa.cmd.cmd, g_wa.cmd.wrapped, g_wa.cameraData, g_wa.buffer,
-        g_wa.jitterMatrix, g_wa.renderSize);
+        g_wa.stopNaN != kNoField && g_wa.blitMaterial && g_wa.rtApi ? "on" : "missing", mipBias ? "on" : "missing",
+        g_wa.source, g_wa.destination, g_wa.mv, g_wa.depth, g_wa.history, g_wa.cmd.cmd, g_wa.cmd.wrapped,
+        g_wa.cameraData, g_wa.buffer, g_wa.jitterMatrix, g_wa.renderSize);
 }
 
 bool WaaaghTaaHooked() { return g_wa.hooked; }
