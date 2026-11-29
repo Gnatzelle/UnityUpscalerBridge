@@ -565,6 +565,17 @@ void AttachCapture()
         for (size_t i = 0; i < count; ++i)
         {
             void* c = reinterpret_cast<void**>(array + kArrayItems)[i];
+            static void* seen[16]; // main thread: each camera logged once, what the choice is made from
+            static unsigned seenCount;
+            if (c && seenCount < 16 && std::find(seen, seen + seenCount, c) == seen + seenCount)
+            {
+                seen[seenCount++] = c;
+                char cameraName[64];
+                Log("Hudless: camera '%s' depth %.1f culling mask 0x%X, %s%s", CameraName(c, cameraName),
+                    CallManaged<float>(g_builtin.depth, c), CallManaged<int>(g_builtin.mask, c),
+                    CallManaged<void*>(g_builtin.target, c) ? "into a texture" : "to the screen",
+                    c == main ? " (Camera.main)" : "");
+            }
             if (!c || CallManaged<void*>(g_builtin.target, c))
                 continue;
             float depth = CallManaged<float>(g_builtin.depth, c);
