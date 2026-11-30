@@ -205,10 +205,22 @@ bool ResolveRtApi()
         g_rt.rtiMip = FieldOffset(rti, "m_MipLevel", true, fields);
         g_rt.rtiFace = FieldOffset(rti, "m_CubeFace", true, fields);
         g_rt.rtiSlice = FieldOffset(rti, "m_DepthSlice", true, fields);
-        g_rt.instanceId = FieldOffset(FindClass("UnityEngine", "Object"), "m_InstanceID", false, fields);
+        // Since Unity 2018 the id lives in the native object; GetInstanceID reads it there (no managed field)
+        g_rt.getInstanceId = FindManaged("UnityEngine", "Object", "GetInstanceID", 0, nullptr);
+        if (!g_rt.getInstanceId.found())
+        {
+            Managed offset = FindManaged("UnityEngine", "Object", "GetOffsetOfInstanceIDInCPlusPlusObject", 0,
+                                         "UnityEngine.Object::GetOffsetOfInstanceIDInCPlusPlusObject");
+            g_rt.cachedPtr = FieldOffset(FindClass("UnityEngine", "Object"), "m_CachedPtr", false, fields);
+            g_rt.instanceIdAt = offset.found() ? CallManaged<int>(offset) : -1;
+            fields = fields && g_rt.instanceIdAt >= 0;
+        }
         g_rt.rtiByFields = fields;
-        if (fields)
-            Log("textures of ours: RenderTargetIdentifier filled field by field (constructors stripped)");
+        Log("textures of ours: RenderTargetIdentifier constructors stripped, %s",
+            fields ? "filled field by field"
+            : g_rt.instanceIdAt < 0 && !g_rt.getInstanceId.found()
+                ? "no instance id (Object.GetInstanceID / GetOffsetOfInstanceIDInCPlusPlusObject)"
+                : "its fields not found by name");
     }
     uint32_t align = 0;
     g_rt.rtiSize = rti && il2cpp.classValueSize ? il2cpp.classValueSize(rti, &align) : 0;
@@ -237,6 +249,12 @@ bool ResolveRtApi()
     return g_rt.ok = true;
 }
 
+static int InstanceIdOf(void* object)
+{
+    auto* native = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(object) + g_rt.cachedPtr);
+    return native ? *reinterpret_cast<int*>(native + g_rt.instanceIdAt) : 0;
+}
+
 Rti RtiOf(int builtin, void* texture)
 {
     Rti r {};
@@ -249,7 +267,9 @@ Rti RtiOf(int builtin, void* texture)
                            : ObjectClass(texture) == g_rt.rtClass ? kRenderTexture
                                                                   : kBindableTexture;
         at(g_rt.rtiNameId) = -1;
-        at(g_rt.rtiInstance) = texture ? *reinterpret_cast<int*>(static_cast<uint8_t*>(texture) + g_rt.instanceId) : 0;
+        at(g_rt.rtiInstance) = !texture                     ? 0
+                               : g_rt.getInstanceId.found() ? CallManaged<int>(g_rt.getInstanceId, texture)
+                                                            : InstanceIdOf(texture);
         *reinterpret_cast<void**>(r.bytes + g_rt.rtiBuffer) = nullptr;
         at(g_rt.rtiMip) = 0, at(g_rt.rtiFace) = kCubeFaceUnknown, at(g_rt.rtiSlice) = 0;
         return r;
