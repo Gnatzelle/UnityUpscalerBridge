@@ -199,17 +199,21 @@ bool ResolveRtApi()
         const char* name;
         bool found;
     } needs[] = {
-        { "RenderTexture(w, h, depth, format, readWrite) / enableRandomWrite / Create",
-          g_rt.rtCtor && g_rt.rtRandomWrite && g_rt.rtCreate },
+        { "RenderTexture(w, h, depth, format, readWrite)", g_rt.rtCtor != nullptr },
+        { "RenderTexture.enableRandomWrite", g_rt.rtRandomWrite != nullptr },
+        { "RenderTexture.Create", g_rt.rtCreate != nullptr },
         { "Object.Destroy", g_rt.destroy != nullptr },
         { "CommandBuffer.Blit / CopyTexture", (g_rt.blitIds || g_rt.blitIcall) && (g_rt.copyIds || g_rt.copyIcall) },
         { "RenderTargetIdentifier constructors",
           g_rt.rtiFromType && g_rt.rtiFromTexture && g_rt.rtiSize > 0 && g_rt.rtiSize <= 64 },
         { "object creation", il2cpp.objectNew && il2cpp.gchandleNew },
     };
+    char missing[512] = "";
     for (const Need& n : needs)
         if (!n.found)
-            return Log("textures of ours unavailable: %s missing (stripped?)", n.name), false;
+            strcat_s(missing, *missing ? "; " : ""), strcat_s(missing, n.name);
+    if (*missing)
+        return Log("textures of ours unavailable, missing (stripped?): %s", missing), false;
     return g_rt.ok = true;
 }
 

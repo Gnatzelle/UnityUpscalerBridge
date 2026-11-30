@@ -418,10 +418,14 @@ void InstallBuiltinTaa()
           g_bt.cullingMask.found() && g_bt.frameCount.found() },
         { "Camera.pixelWidth/Height", g_bt.width.found() && g_bt.height.found() },
         { "Camera.depthTextureMode", g_bt.getDepthMode.found() && g_bt.setDepthMode.found() },
-        { "Camera.projectionMatrix",
-          g_bt.getProjection && g_bt.setProjection.found() && g_bt.setNonJittered.found() && g_bt.reset.found() },
-        { "Camera.targetTexture/allowHDR/allowMSAA/orthographic",
-          g_bt.targetTexture.found() && g_bt.allowHdr.found() && g_bt.allowMsaa.found() && g_bt.orthographic.found() },
+        { "Camera.projectionMatrix getter", g_bt.getProjection != nullptr },
+        { "Camera.projectionMatrix setter", g_bt.setProjection.found() },
+        { "Camera.nonJitteredProjectionMatrix setter", g_bt.setNonJittered.found() },
+        { "Camera.ResetProjectionMatrix", g_bt.reset.found() },
+        { "Camera.targetTexture", g_bt.targetTexture.found() },
+        { "Camera.allowHDR", g_bt.allowHdr.found() },
+        { "Camera.allowMSAA", g_bt.allowMsaa.found() },
+        { "Camera.orthographic", g_bt.orthographic.found() },
         { "QualitySettings.antiAliasing", g_bt.msaa.found() },
         { "Camera.FireOnPreCull/FireOnPostRender", preCull && postRender && !IsStub(preCull) && !IsStub(postRender) },
         { "textures of ours (see above)", rtApi },
@@ -434,9 +438,13 @@ void InstallBuiltinTaa()
         { "RenderTexture getters",
           FindClass("UnityEngine", "RenderTexture") && il2cpp.methodFromName(g_rt.rtClass, "get_width", 0) },
     };
+    // Every missing piece in one line: a remote log should not need another round to find the next one
+    char missing[1024] = "";
     for (const Need& n : needs)
         if (!n.found)
-            return Log("built-in TAA unavailable: %s missing (stripped?)", n.name);
+            strcat_s(missing, *missing ? "; " : ""), strcat_s(missing, n.name);
+    if (*missing)
+        return Log("built-in TAA unavailable, missing (stripped?): %s", missing);
     // RenderTexture size getters (TextureInput), unless PPv1 resolved them
     if (!g_rt.getWidth)
     {
