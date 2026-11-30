@@ -57,6 +57,19 @@ inline FsrPlanes FsrCameraPlanes(float nearPlane, float farPlane, bool invertedD
     return invertedDepth ? FsrPlanes { farPlane, nearPlane } : FsrPlanes { nearPlane, farPlane };
 }
 
+// FSR turns depth into distance for a perspective camera (near, far, vertical field of view). An orthographic camera's
+// depth is linear; a perspective camera far away with a narrow lens has nearly linear depth too, so an orthographic
+// camera is described as one: pulled back by 100 x its depth range, its lens seeing the view's height there (TUNIC).
+struct PerspectiveStandIn
+{
+    float nearPlane, farPlane, fovY;
+};
+inline PerspectiveStandIn OrthographicStandIn(float nearPlane, float farPlane, float size)
+{
+    float back = 100.0f * (farPlane - nearPlane);
+    return { back + nearPlane, back + farPlane, 2.0f * std::atan(size / (back + 0.5f * (nearPlane + farPlane))) };
+}
+
 // URP's m_JitterMatrix translates clip space by jitter * 2 / size: the image moves by +jitter pixels, which is what
 // NGX is handed (HDRP's -taaJitter is its image shift too).
 inline float UrpJitterPixels(float clipTranslation, uint32_t size)

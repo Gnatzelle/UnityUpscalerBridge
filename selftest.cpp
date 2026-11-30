@@ -40,6 +40,14 @@ int main()
     CHECK(inverted.cameraNear == 300.0f && inverted.cameraFar == 0.3f);
     CHECK(normal.cameraNear == 0.3f && normal.cameraFar == 300.0f);
 
+    // TUNIC's camera: orthographic, size 51.93, near 1, far 231.8. The stand-in's reversed perspective depth halfway
+    // through the range is within 1% of the orthographic one (0.5), and its lens sees the view height there.
+    PerspectiveStandIn s = OrthographicStandIn(1.0f, 231.8f, 51.93f);
+    float mid = 0.5f * (s.nearPlane + s.farPlane);
+    float reversed = s.nearPlane * (s.farPlane - mid) / (mid * (s.farPlane - s.nearPlane));
+    CHECK(s.nearPlane < s.farPlane && std::fabs(reversed - 0.5f) < 0.01f);
+    CHECK(std::fabs(2.0f * mid * std::tan(0.5f * s.fovY) - 2.0f * 51.93f) < 0.1f);
+
     CHECK(std::fabs(UrpJitterPixels(2.0f / 1920.0f, 1920) - 1.0f) < 1e-5f); // clip translation of one pixel
     CHECK(UrpJitterPixels(-0.5f * 2.0f / 1080.0f, 1080) < 0.0f);
 
