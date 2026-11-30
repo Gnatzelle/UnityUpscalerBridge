@@ -179,6 +179,20 @@ static void PreFireOnPreCull(void* camera, void*, void*, void*)
                               CallManaged<int>(g_bt.getDepthMode, camera) | kDepthModeDepth | kDepthModeMotionVectors);
             float p[16];
             GetProjection(camera, p);
+            // Diagnosis, once per camera: the planes the projection really uses (a game may set its own matrix while
+            // Camera.nearClipPlane / farClipPlane, which the upscaler gets, say otherwise). Unity's matrix,
+            // column-major.
+            static void* told[8];
+            static unsigned toldCount;
+            if (toldCount < 8 && std::find(told, told + toldCount, camera) == told + toldCount && p[11] == -1.0f)
+            {
+                told[toldCount++] = camera;
+                char name[64];
+                Ascii(g_bt.name.found() ? CallManaged<void*>(g_bt.name, camera) : nullptr, name, sizeof name);
+                float n = p[14] / (p[10] - 1.0f), f = p[14] / (p[10] + 1.0f);
+                Log("built-in TAA: camera '%s' projection implies near %.3f far %.1f fov %.1f, off-centre %.4f,%.4f",
+                    name, n, f, 2.0f * atanf(1.0f / p[5]) * 57.2957795f, p[8], p[9]);
+            }
             CallManaged<void>(g_bt.setNonJittered, camera, p);
             if (g_bt.getView)
             { // for a motion rebuild: the frame as rendered, before our jitter
