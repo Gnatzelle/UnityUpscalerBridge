@@ -179,20 +179,27 @@ static void PreFireOnPreCull(void* camera, void*, void*, void*)
                               CallManaged<int>(g_bt.getDepthMode, camera) | kDepthModeDepth | kDepthModeMotionVectors);
             float p[16];
             GetProjection(camera, p);
-            // Diagnosis, once per camera: the planes the projection really uses (a game may set its own matrix while
-            // Camera.nearClipPlane / farClipPlane, which the upscaler gets, say otherwise). Unity's matrix,
-            // column-major.
-            static void* told[8];
+            // Diagnosis: the projection a camera really uses (a game may set its own matrix while the camera's clip
+            // planes and field of view, which the upscaler gets, say otherwise), on first sight and when it changes
+            // noticeably (a camera mode: TUNIC's Shift), 20 lines at most. Unity's matrix, column-major.
+            static void* lastCamera;
+            static float last[16];
             static unsigned toldCount;
-            if (toldCount < 8 && std::find(told, told + toldCount, camera) == told + toldCount && p[11] == -1.0f)
+            bool changed = camera != lastCamera || fabsf(p[5] - last[5]) > 0.1f * fabsf(last[5]) || p[15] != last[15];
+            if (changed && toldCount < 20)
             {
-                told[toldCount++] = camera;
+                toldCount++;
                 char name[64];
                 Ascii(g_bt.name.found() ? CallManaged<void*>(g_bt.name, camera) : nullptr, name, sizeof name);
-                float n = p[14] / (p[10] - 1.0f), f = p[14] / (p[10] + 1.0f);
-                Log("built-in TAA: camera '%s' projection implies near %.3f far %.1f fov %.1f, off-centre %.4f,%.4f",
-                    name, n, f, 2.0f * atanf(1.0f / p[5]) * 57.2957795f, p[8], p[9]);
+                if (p[15] == 1.0f) // orthographic: m22 = -2 / (f - n), m23 = -(f + n) / (f - n)
+                    Log("built-in TAA: camera '%s' orthographic, size %.2f, near %.3f far %.1f", name, 1.0f / p[5],
+                        (p[14] + 1.0f) / p[10], (p[14] - 1.0f) / p[10]);
+                else
+                    Log("built-in TAA: camera '%s' perspective, near %.3f far %.1f fov %.1f, off-centre %.4f,%.4f",
+                        name, p[14] / (p[10] - 1.0f), p[14] / (p[10] + 1.0f), 2.0f * atanf(1.0f / p[5]) * 57.2957795f,
+                        p[8], p[9]);
             }
+            lastCamera = camera, memcpy(last, p, sizeof last);
             CallManaged<void>(g_bt.setNonJittered, camera, p);
             if (g_bt.getView)
             { // for a motion rebuild: the frame as rendered, before our jitter
