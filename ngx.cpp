@@ -409,6 +409,49 @@ static void LogDepthRange(ID3D11DeviceContext* ctx, void* depth, const void* key
     src->Release();
 }
 
+// Diagnosis next to the depth one: whether the colour input holds anything (share of pixels not all zero bytes).
+static void LogColorContent(ID3D11DeviceContext* ctx, void* color, const void* key)
+{
+    ID3D11Texture2D* src = nullptr;
+    if (!color || FAILED(static_cast<IUnknown*>(color)->QueryInterface(IID_PPV_ARGS(&src))))
+        return;
+    D3D11_TEXTURE2D_DESC d;
+    src->GetDesc(&d);
+    UINT stride = d.Format >= DXGI_FORMAT_R32G32B32A32_TYPELESS && d.Format <= DXGI_FORMAT_R32G32B32A32_SINT   ? 16
+                  : d.Format >= DXGI_FORMAT_R16G16B16A16_TYPELESS && d.Format <= DXGI_FORMAT_R16G16B16A16_SINT ? 8
+                                                                                                               : 4;
+    D3D11_TEXTURE2D_DESC s = d;
+    s.Usage = D3D11_USAGE_STAGING, s.BindFlags = 0, s.CPUAccessFlags = D3D11_CPU_ACCESS_READ, s.MiscFlags = 0;
+    s.MipLevels = 1, s.ArraySize = 1;
+    ID3D11Device* device = nullptr;
+    ctx->GetDevice(&device);
+    ID3D11Texture2D* staging = nullptr;
+    D3D11_MAPPED_SUBRESOURCE m {};
+    if (d.SampleDesc.Count == 1 && SUCCEEDED(device->CreateTexture2D(&s, nullptr, &staging)))
+    {
+        ctx->CopySubresourceRegion(staging, 0, 0, 0, 0, src, 0, nullptr);
+        if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
+        {
+            unsigned lit = 0, count = 0;
+            for (UINT y = 0; y < d.Height; y += 4)
+                for (UINT x = 0; x < d.Width; x += 4)
+                {
+                    const uint8_t* px = static_cast<const uint8_t*>(m.pData) + y * m.RowPitch + x * stride;
+                    bool any = false;
+                    for (UINT b = 0; b < stride && !any; ++b)
+                        any = px[b] != 0;
+                    lit += any, count++;
+                }
+            ctx->Unmap(staging, 0);
+            Log("camera %p: colour input %ux%u format %d: %.1f%% of pixels not zero", key, d.Width, d.Height, d.Format,
+                count ? 100.0f * static_cast<float>(lit) / static_cast<float>(count) : 0.0f);
+        }
+        staging->Release();
+    }
+    device->Release();
+    src->Release();
+}
+
 static bool Evaluate(const Frame& f, Feature& feature, void* target, void* output)
 {
     NVSDK_NGX_Parameter* p = g_ngx.params;
@@ -492,7 +535,8 @@ static bool Evaluate(const Frame& f, Feature& feature, void* target, void* outpu
             feature.key, n, f.exec.subW, f.exec.subH, f.exec.jitterX, f.exec.jitterY, f.exec.mvScaleX, f.exec.mvScaleY,
             f.exec.preExposure, reset, f.nearPlane, f.farPlane, f.fovY * 57.2957795f);
     if (n == 120 && !g_vulkan && !g_d3d12)
-        LogDepthRange(static_cast<ID3D11DeviceContext*>(target), f.depth, feature.key);
+        LogDepthRange(static_cast<ID3D11DeviceContext*>(target), f.depth, feature.key),
+            LogColorContent(static_cast<ID3D11DeviceContext*>(target), f.color, feature.key);
     return true;
 }
 

@@ -366,9 +366,10 @@ static void HookedU10Execute(uint8_t* self, uint64_t context, uint8_t* rendering
 static struct
 {
     void (*orig)(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method);
-    size_t feature, colorBack, depthFront, samples; // AfterRendering.feature; BlitRendererFeature's fields
-    size_t samplesSetting, samplesWarping;          // its MSAA levels (asset values, read each frame)
-    uint8_t* msaaOff;                               // main thread: the feature whose MSAA Force TAA turned off
+    size_t feature, colorBack, depthFront, samples;    // AfterRendering.feature; BlitRendererFeature's fields
+    size_t samplesSetting, samplesWarping;             // its MSAA levels (asset values, read each frame)
+    size_t temporaries, rtiType, rtiName, rtiInstance; // useCommandBufferTemporaries; RenderTargetIdentifier's fields
+    uint8_t* msaaOff;                                  // main thread: the feature whose MSAA Force TAA turned off
     int savedSamples, savedWarping;
 } g_cocoon;
 
@@ -412,6 +413,16 @@ static void HookedCocoonAfterRendering(uint8_t* self, uint64_t context, uint8_t*
             Ascii(CallManaged<void*>(g_u10.name, camera), name, sizeof name);
             Log("COCOON: camera '%s' composites its buffers (MSAA %dx)%s", name, samples,
                 camera == g_u10.camera ? ", the jittered view camera" : "");
+            auto rti = [&](size_t at, const char* what)
+            {
+                const uint8_t* r = feature + at;
+                Log("COCOON:   %s: type %d, name id %d, instance id %d", what,
+                    *reinterpret_cast<const int*>(r + g_cocoon.rtiType),
+                    *reinterpret_cast<const int*>(r + g_cocoon.rtiName),
+                    *reinterpret_cast<const int*>(r + g_cocoon.rtiInstance));
+            };
+            Log("COCOON:   command-buffer temporaries %d", feature[g_cocoon.temporaries]);
+            rti(g_cocoon.colorBack, "colorBack"), rti(g_cocoon.depthFront, "depthFront");
         }
         if (camera == g_u10.camera && !g_disabled && g_opt.taa)
         {
@@ -451,6 +462,12 @@ static void InstallCocoon()
     g_cocoon.samples = FieldOffset(blit, "samplesNow", false, ok);
     g_cocoon.samplesSetting = FieldOffset(blit, "samples", false, ok);
     g_cocoon.samplesWarping = FieldOffset(blit, "samplesWarping", false, ok);
+    bool diag = true; // the log's view of its buffers only
+    void* rtiClass = FindClass("UnityEngine.Rendering", "RenderTargetIdentifier");
+    g_cocoon.temporaries = FieldOffset(blit, "useCommandBufferTemporaries", false, diag);
+    g_cocoon.rtiType = FieldOffset(rtiClass, "m_Type", true, diag);
+    g_cocoon.rtiName = FieldOffset(rtiClass, "m_NameID", true, diag);
+    g_cocoon.rtiInstance = FieldOffset(rtiClass, "m_InstanceID", true, diag);
     g_u10.cocoon = ok && Hook(execute, reinterpret_cast<void*>(&HookedCocoonAfterRendering), &g_cocoon.orig);
     Log("COCOON: %s", g_u10.cocoon ? "upscaling in its compositor (BlitRendererFeature.AfterRendering), its own depth"
                                    : "its compositor changed, URP 10-13 path as is");
