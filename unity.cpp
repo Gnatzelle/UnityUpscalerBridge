@@ -164,6 +164,8 @@ bool ResolveRtApi()
                                    { intClass, intClass, intClass, FindClass("UnityEngine", "RenderTextureFormat"),
                                      FindClass("UnityEngine", "RenderTextureReadWrite") });
     g_rt.rtRandomWrite = MethodWithParams(g_rt.rtClass, "set_enableRandomWrite", { FindClass("System", "Boolean") });
+    if (!g_rt.rtRandomWrite && il2cpp.resolveIcall) // a property setter's binding: (this, value) in every version
+        g_rt.randomWriteIcall = il2cpp.resolveIcall("UnityEngine.RenderTexture::set_enableRandomWrite");
     g_rt.rtCreate = MethodWithParams(g_rt.rtClass, "Create", {});
     g_rt.destroy =
         MethodWithParams(FindClass("UnityEngine", "Object"), "Destroy", { FindClass("UnityEngine", "Object") });
@@ -183,13 +185,31 @@ bool ResolveRtApi()
         g_rt.blitIcall = il2cpp.resolveIcall("UnityEngine.Rendering.CommandBuffer::Blit_Identifier_Injected");
     if (known && il2cpp.resolveIcall && !g_rt.copyIds)
         g_rt.copyIcall = il2cpp.resolveIcall("UnityEngine.Rendering.CommandBuffer::CopyTexture_Internal");
-    if (g_rt.blitIcall || g_rt.copyIcall)
-        Log("textures of ours: CommandBuffer %s%s%s through the engine binding (stripped, Unity %d.%d)",
-            g_rt.blitIcall ? "Blit" : "", g_rt.blitIcall && g_rt.copyIcall ? " / " : "",
-            g_rt.copyIcall ? "CopyTexture" : "", year, minor);
+    if (known && il2cpp.resolveIcall && !g_rt.blitTexture) // TUNIC
+        g_rt.blitTextureIcall = il2cpp.resolveIcall("UnityEngine.Rendering.CommandBuffer::Blit_Texture_Injected");
+    if (g_rt.blitIcall || g_rt.copyIcall || g_rt.blitTextureIcall || g_rt.randomWriteIcall)
+        Log("textures of ours: %s%s%s%s through the engine binding (stripped, Unity %d.%d)",
+            g_rt.blitIcall ? "CommandBuffer.Blit(RTI, RTI) " : "", g_rt.copyIcall ? "CopyTexture " : "",
+            g_rt.blitTextureIcall ? "Blit(Texture, RTI) " : "", g_rt.randomWriteIcall ? "enableRandomWrite " : "", year,
+            minor);
     g_rt.rtiFromType =
         MethodWithParams(rti, ".ctor", { FindClass("UnityEngine.Rendering", "BuiltinRenderTextureType") });
     g_rt.rtiFromTexture = MethodWithParams(rti, ".ctor", { texture });
+    if (!g_rt.rtiFromType || !g_rt.rtiFromTexture)
+    { // TUNIC: both stripped; what they do is filling these
+        bool fields = true;
+        g_rt.rtiType = FieldOffset(rti, "m_Type", true, fields);
+        g_rt.rtiNameId = FieldOffset(rti, "m_NameID", true, fields);
+        g_rt.rtiInstance = FieldOffset(rti, "m_InstanceID", true, fields);
+        g_rt.rtiBuffer = FieldOffset(rti, "m_BufferPointer", true, fields);
+        g_rt.rtiMip = FieldOffset(rti, "m_MipLevel", true, fields);
+        g_rt.rtiFace = FieldOffset(rti, "m_CubeFace", true, fields);
+        g_rt.rtiSlice = FieldOffset(rti, "m_DepthSlice", true, fields);
+        g_rt.instanceId = FieldOffset(FindClass("UnityEngine", "Object"), "m_InstanceID", false, fields);
+        g_rt.rtiByFields = fields;
+        if (fields)
+            Log("textures of ours: RenderTargetIdentifier filled field by field (constructors stripped)");
+    }
     uint32_t align = 0;
     g_rt.rtiSize = rti && il2cpp.classValueSize ? il2cpp.classValueSize(rti, &align) : 0;
     g_rt.cbCtor = MethodWithParams(g_rt.cbClass, ".ctor", {});
@@ -200,12 +220,12 @@ bool ResolveRtApi()
         bool found;
     } needs[] = {
         { "RenderTexture(w, h, depth, format, readWrite)", g_rt.rtCtor != nullptr },
-        { "RenderTexture.enableRandomWrite", g_rt.rtRandomWrite != nullptr },
+        { "RenderTexture.enableRandomWrite", g_rt.rtRandomWrite || g_rt.randomWriteIcall },
         { "RenderTexture.Create", g_rt.rtCreate != nullptr },
         { "Object.Destroy", g_rt.destroy != nullptr },
         { "CommandBuffer.Blit / CopyTexture", (g_rt.blitIds || g_rt.blitIcall) && (g_rt.copyIds || g_rt.copyIcall) },
         { "RenderTargetIdentifier constructors",
-          g_rt.rtiFromType && g_rt.rtiFromTexture && g_rt.rtiSize > 0 && g_rt.rtiSize <= 64 },
+          ((g_rt.rtiFromType && g_rt.rtiFromTexture) || g_rt.rtiByFields) && g_rt.rtiSize > 0 && g_rt.rtiSize <= 64 },
         { "object creation", il2cpp.objectNew && il2cpp.gchandleNew },
     };
     char missing[512] = "";
@@ -221,6 +241,19 @@ Rti RtiOf(int builtin, void* texture)
 {
     Rti r {};
     const MethodInfo* ctor = texture ? g_rt.rtiFromTexture : g_rt.rtiFromType;
+    if (!ctor)
+    { // As RenderTargetIdentifier(BuiltinRenderTextureType) / (Texture) set them (Unity's C# reference source)
+        constexpr int kRenderTexture = -2, kBindableTexture = -1, kCubeFaceUnknown = -1; // BuiltinRenderTextureType
+        auto at = [&](size_t off) -> int& { return *reinterpret_cast<int*>(r.bytes + off); };
+        at(g_rt.rtiType) = !texture                               ? builtin
+                           : ObjectClass(texture) == g_rt.rtClass ? kRenderTexture
+                                                                  : kBindableTexture;
+        at(g_rt.rtiNameId) = -1;
+        at(g_rt.rtiInstance) = texture ? *reinterpret_cast<int*>(static_cast<uint8_t*>(texture) + g_rt.instanceId) : 0;
+        *reinterpret_cast<void**>(r.bytes + g_rt.rtiBuffer) = nullptr;
+        at(g_rt.rtiMip) = 0, at(g_rt.rtiFace) = kCubeFaceUnknown, at(g_rt.rtiSlice) = 0;
+        return r;
+    }
     if (texture)
         reinterpret_cast<void (*)(Rti*, void*, const MethodInfo*)>(Code(ctor))(&r, texture, ctor);
     else
@@ -248,8 +281,18 @@ void Copy(void* cmd, Rti from, Rti to)
     reinterpret_cast<void (*)(void*, Rti*, int, int, int, int, int, int, Rti*, int, int, int, int, int)>(
         g_rt.copyIcall)(cmd, &from, -1, -1, -1, -1, -1, -1, &to, -1, -1, -1, -1, 0x1);
 }
+// Blit(Texture, RTI) through its binding: no material, pass -1, the given scale and offset (by reference),
+// Texture2DArray.allSlices (-1), slice 0, as the C# overloads pass them
+static void BlitTextureBinding(void* cmd, void* texture, Rti* to, float sx, float sy, float ox, float oy)
+{
+    float scale[2] = { sx, sy }, offset[2] = { ox, oy };
+    reinterpret_cast<void (*)(void*, void*, Rti*, void*, int, float*, float*, int, int)>(g_rt.blitTextureIcall)(
+        cmd, texture, to, nullptr, -1, scale, offset, -1, 0);
+}
 void BlitTexture(void* cmd, void* texture, Rti to)
 {
+    if (!g_rt.blitTexture)
+        return BlitTextureBinding(cmd, texture, &to, 1.0f, 1.0f, 0.0f, 0.0f);
     reinterpret_cast<void (*)(void*, void*, Rti*, const MethodInfo*)>(Code(g_rt.blitTexture))(cmd, texture, &to,
                                                                                               g_rt.blitTexture);
 }
@@ -257,6 +300,8 @@ void BlitTexture(void* cmd, void* texture, Rti to)
 // Vector2 (8 bytes) goes by value in one register. Without that overload (stripped by IL2CPP), as it is.
 void BlitTextureFlipped(void* cmd, void* texture, Rti to)
 {
+    if (!g_rt.blitTextureScaled && g_rt.blitTextureIcall)
+        return BlitTextureBinding(cmd, texture, &to, 1.0f, -1.0f, 0.0f, 1.0f);
     if (!g_rt.blitTextureScaled)
         return BlitTexture(cmd, texture, to);
     auto vec2 = [](float x, float y)
@@ -294,8 +339,7 @@ void* NewTexture(uint32_t w, uint32_t h, int format, bool randomWrite, uintptr_t
         reinterpret_cast<void (*)(void*, int, const MethodInfo*)>(Code(g_rt.setHideFlags))(rt, kDontUnloadUnusedAsset,
                                                                                            g_rt.setHideFlags);
     if (randomWrite)
-        reinterpret_cast<void (*)(void*, bool, const MethodInfo*)>(Code(g_rt.rtRandomWrite))(rt, true,
-                                                                                             g_rt.rtRandomWrite);
+        CallManaged<void>(Managed { g_rt.rtRandomWrite, g_rt.randomWriteIcall }, rt, true);
     if (!reinterpret_cast<bool (*)(void*, const MethodInfo*)>(Code(g_rt.rtCreate))(rt, g_rt.rtCreate))
         return nullptr;
     handle = il2cpp.gchandleNew(rt, false);

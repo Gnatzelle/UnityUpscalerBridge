@@ -31,8 +31,8 @@ static struct
     void *body, *prevBody;             // main thread: this frame's ground body, the one prevView is relative to
     void* mvDummy; // the rebuild's motion input when the game has none (never read: every pixel is rebuilt)
     uintptr_t mvDummyHandle;
-    Managed active;            // RenderTexture.active: the camera's target in OnPostRender (null: backbuffer)
-    const MethodInfo* execute; // Graphics.ExecuteCommandBuffer
+    Managed active;  // RenderTexture.active: the camera's target in OnPostRender (null: backbuffer)
+    Managed execute; // Graphics.ExecuteCommandBuffer
     // main thread
     void* camera; // jittered by PreCull, finished by PostRender
     float jitterX, jitterY;
@@ -316,7 +316,7 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*)
     IssueNgxEvent(cmd, &f);
     target = RtiOf(kCameraTarget, active);
     BlitTexture(cmd, g_bt.out, target);
-    reinterpret_cast<void (*)(void*, const MethodInfo*)>(Code(g_bt.execute))(cmd, g_bt.execute);
+    CallManaged<void>(g_bt.execute, cmd);
 }
 
 // From runtime_invoke on every managed invoke: applies or undoes the MSAA change from an Update message.
@@ -368,9 +368,14 @@ void InstallBuiltinTaa()
     };
     g_bt.main = cam("get_main", 0), g_bt.width = cam("get_pixelWidth", 0), g_bt.height = cam("get_pixelHeight", 0);
     g_bt.getDepthMode = cam("get_depthTextureMode", 0), g_bt.setDepthMode = cam("set_depthTextureMode", 1);
-    g_bt.setProjection = cam("set_projectionMatrix", 1),
-    g_bt.setNonJittered = cam("set_nonJitteredProjectionMatrix", 1);
-    g_bt.reset = cam("ResetProjectionMatrix", 0), g_bt.targetTexture = cam("get_targetTexture", 0);
+    // With their engine bindings: IL2CPP strips the wrappers a game never calls (TUNIC)
+    g_bt.setProjection = FindManaged("UnityEngine", "Camera", "set_projectionMatrix", 1,
+                                     "UnityEngine.Camera::set_projectionMatrix_Injected");
+    g_bt.setNonJittered = FindManaged("UnityEngine", "Camera", "set_nonJitteredProjectionMatrix", 1,
+                                      "UnityEngine.Camera::set_nonJitteredProjectionMatrix_Injected");
+    g_bt.reset =
+        FindManaged("UnityEngine", "Camera", "ResetProjectionMatrix", 0, "UnityEngine.Camera::ResetProjectionMatrix");
+    g_bt.targetTexture = cam("get_targetTexture", 0);
     g_bt.allowHdr = cam("get_allowHDR", 0), g_bt.allowMsaa = cam("get_allowMSAA", 0);
     g_bt.orthographic = cam("get_orthographic", 0);
     g_bt.getProjection = cam("get_projectionMatrix", 0).method;
@@ -406,7 +411,11 @@ void InstallBuiltinTaa()
     bool rtApi = ResolveRtApi();
     const MethodInfo* active = g_rt.rtClass ? il2cpp.methodFromName(g_rt.rtClass, "get_active", 0) : nullptr;
     g_bt.active = { active && !IsStub(active) ? active : nullptr, nullptr };
-    g_bt.execute = MethodWithParams(FindClass("UnityEngine", "Graphics"), "ExecuteCommandBuffer", { g_rt.cbClass });
+    const MethodInfo* execute =
+        MethodWithParams(FindClass("UnityEngine", "Graphics"), "ExecuteCommandBuffer", { g_rt.cbClass });
+    g_bt.execute = { execute, !execute && il2cpp.resolveIcall
+                                  ? il2cpp.resolveIcall("UnityEngine.Graphics::ExecuteCommandBuffer")
+                                  : nullptr };
 
     struct Need
     {
@@ -429,11 +438,10 @@ void InstallBuiltinTaa()
         { "QualitySettings.antiAliasing", g_bt.msaa.found() },
         { "Camera.FireOnPreCull/FireOnPostRender", preCull && postRender && !IsStub(preCull) && !IsStub(postRender) },
         { "textures of ours (see above)", rtApi },
-        { "CommandBuffer.Blit(Texture, RenderTargetIdentifier)",
-          g_rt.blitTexture != nullptr }, // no engine-binding fallback
+        { "CommandBuffer.Blit(Texture, RenderTargetIdentifier)", g_rt.blitTexture || g_rt.blitTextureIcall },
         { "RenderTexture.active", g_bt.active.found() },
         { "CommandBuffer() / Clear", g_rt.cbCtor && g_rt.cbClear },
-        { "Graphics.ExecuteCommandBuffer", g_bt.execute != nullptr },
+        { "Graphics.ExecuteCommandBuffer", g_bt.execute.found() },
         { "global textures", ResolveGlobalTextureApi() && HasGlobalTexture() },
         { "RenderTexture getters",
           FindClass("UnityEngine", "RenderTexture") && il2cpp.methodFromName(g_rt.rtClass, "get_width", 0) },

@@ -26,6 +26,10 @@ struct RtApi
         *rtiFromType, *rtiFromTexture;
     const MethodInfo* setHideFlags; // Object.hideFlags: optional, keeps our textures through UnloadUnusedAssets
     void *blitIcall, *copyIcall; // engine bindings behind Blit(RTI, RTI) / CopyTexture(RTI, RTI), IL2CPP stripped them
+    void *blitTextureIcall, *randomWriteIcall; // ... behind Blit(Texture, RTI), RenderTexture.enableRandomWrite
+    // RenderTargetIdentifier's fields and Object.m_InstanceID: the constructors' work, when IL2CPP stripped them
+    size_t rtiType, rtiNameId, rtiInstance, rtiBuffer, rtiMip, rtiFace, rtiSlice, instanceId;
+    bool rtiByFields;
     const MethodInfo *cbCtor, *cbClear;                 // CommandBuffer() / Clear
     const MethodInfo *getWidth, *getHeight, *getFormat; // RenderTexture getters, all three or none (TextureInput)
     int32_t rtiSize;
