@@ -195,6 +195,11 @@ bool ResolveRtApi()
     g_rt.rtiFromType =
         MethodWithParams(rti, ".ctor", { FindClass("UnityEngine.Rendering", "BuiltinRenderTextureType") });
     g_rt.rtiFromTexture = MethodWithParams(rti, ".ctor", { texture });
+    if (!g_mono && g_rt.rtiFromType && g_rt.rtiFromTexture && RtiOf(kCameraTarget, nullptr).bytes[0] != kCameraTarget)
+    { // Prodeus: both kept with bodies that set nothing (every identifier all zeros)
+        g_rt.rtiFromType = g_rt.rtiFromTexture = nullptr;
+        Log("textures of ours: RenderTargetIdentifier constructors set nothing");
+    }
     if (!g_rt.rtiFromType || !g_rt.rtiFromTexture)
     { // TUNIC: both stripped; what they do is filling these
         bool fields = true;
