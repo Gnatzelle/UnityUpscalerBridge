@@ -69,12 +69,15 @@ static void U10LogCamera(void* camera, uint8_t* additional, void* main)
     int layers = 0;
     for (auto mask = static_cast<uint32_t>(CallManaged<int>(g_u10.mask, camera)); mask; mask &= mask - 1)
         layers++;
-    Log("URP 10-13 TAA: camera '%s'%s, %s, %d layers, near %.2f far %.1f fov %.1f%s, post-processing %d", name,
-        camera == main ? " (MainCamera)" : "",
-        CallManaged<void*>(g_u10.target, camera) ? "into a texture" : "to the screen", layers,
-        CallManaged<float>(g_u10.nearClip, camera), CallManaged<float>(g_u10.farClip, camera),
-        CallManaged<float>(g_u10.fov, camera), CallManaged<bool>(g_u10.ortho, camera) ? " orthographic" : "",
-        additional ? additional[g_u10.addPost] : -1);
+    static const Managed depth = FindManaged("UnityEngine", "Camera", "get_depth", 0, "UnityEngine.Camera::get_depth");
+    Log("URP 10-13 TAA: camera '%s'%s, %s, depth %.1f, %dx%d, %d layers, near %.2f far %.1f fov %.1f%s, "
+        "post-processing %d",
+        name, camera == main ? " (MainCamera)" : "",
+        CallManaged<void*>(g_u10.target, camera) ? "into a texture" : "to the screen",
+        CallManaged<float>(depth, camera), CallManaged<int>(g_u10.pixelW, camera),
+        CallManaged<int>(g_u10.pixelH, camera), layers, CallManaged<float>(g_u10.nearClip, camera),
+        CallManaged<float>(g_u10.farClip, camera), CallManaged<float>(g_u10.fov, camera),
+        CallManaged<bool>(g_u10.ortho, camera) ? " orthographic" : "", additional ? additional[g_u10.addPost] : -1);
 }
 
 // The camera whose image reaches the screen: of the cameras drawing to it, the one that drew the most layers last
@@ -105,7 +108,7 @@ static bool U10IsView(void* camera, uint8_t* additional, void* main)
             score += 2;
         if (camera == main)
             score++;
-        if (score > g_u10.bestScore)
+        if (score >= g_u10.bestScore) // a tie goes to the camera rendered later: its image is the one left (COCOON)
             g_u10.best = camera, g_u10.bestScore = score;
     }
     return g_u10.view ? camera == g_u10.view : false; // the first frame only looks
