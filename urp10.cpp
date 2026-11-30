@@ -29,9 +29,8 @@ static struct
     void *in, *out, *depth, *mvDummy, *cmd;
     uintptr_t inHandle, outHandle, depthHandle, mvHandle, cmdHandle;
     uint32_t texW, texH;
-    bool cocoon;             // COCOON's compositor hooked: the upscale runs there, not in URP's post-processing
-    void* compositor;        // main thread: the camera COCOON's compositor ran for last, the one on screen
-    const MethodInfo* setRt; // CommandBuffer.SetRenderTarget(RenderTargetIdentifier)
+    bool cocoon;      // COCOON's compositor hooked: the upscale runs there, not in URP's post-processing
+    void* compositor; // main thread: the camera COCOON's compositor ran for last, the one on screen
 } g_u10;
 
 static int CameraTypeU10(void* camera) { return CallManaged<int>(g_u10.type, camera); }
@@ -289,8 +288,7 @@ static bool U10Textures(uint32_t w, uint32_t h)
     return ok;
 }
 
-static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32_t w, uint32_t h, const char* source,
-                   bool screenAfter = false);
+static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32_t w, uint32_t h, const char* source);
 
 static void U10Upscale(uint8_t* self, uint64_t context, void* camera)
 {
@@ -322,8 +320,7 @@ static void U10Upscale(uint8_t* self, uint64_t context, void* camera)
 
 // The upscale itself: `src` and `depthSrc` copied into textures of ours, camera motion rebuilt from that depth, NGX,
 // its result copied back over `src`; recorded into a command buffer the render context executes now.
-static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32_t w, uint32_t h, const char* source,
-                   bool screenAfter)
+static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32_t w, uint32_t h, const char* source)
 {
     if (!w || !h || !U10Textures(w, h) || !EnsureCommandBuffer(g_u10.cmd, g_u10.cmdHandle))
         return;
@@ -348,12 +345,6 @@ static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32
     IssueRebuildEvent(cmd, &f);
     IssueNgxEvent(cmd, &f);
     Blit(cmd, RtiOf(0, g_u10.out), src);
-    // The blit leaves `src` bound; a pass drawing to the camera target right after (COCOON's compositor) needs it back
-    if (screenAfter && g_u10.setRt)
-    {
-        Rti screen = RtiOf(kCameraTarget, nullptr);
-        reinterpret_cast<void (*)(void*, Rti*, const MethodInfo*)>(Code(g_u10.setRt))(cmd, &screen, g_u10.setRt);
-    }
     reinterpret_cast<void (*)(uint64_t*, void*, const MethodInfo*)>(Code(g_u10.execute))(&context, cmd, g_u10.execute);
 }
 
@@ -370,13 +361,17 @@ static void HookedU10Execute(uint8_t* self, uint64_t context, uint8_t* rendering
 
 // --- COCOON (Geometric Interactive): its BlitRendererFeature renders the world into buffers of its own and composites
 // them to the screen in its AfterRendering pass, so URP's post-processing source never reaches the screen and URP's
-// depth texture stays empty. The upscale runs just before that composite instead, on its colour (colorBack) with its
-// depth (depthFront, which it binds as _CameraDepthTexture), and the composite goes on with the result.
+// depth texture stays empty. The upscale runs just before that composite instead, on its colour (colorBack) with the
+// depth its compositor samples (depthBack), and the composite goes on with the result.
 static struct
 {
     void (*orig)(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method);
-    size_t feature, colorBack, depthFront, depthBack, samples; // AfterRendering.feature; BlitRendererFeature's fields
-    size_t samplesSetting, samplesWarping;                     // its MSAA levels (asset values, read each frame)
+    size_t feature, colorBack, depthBack, samples; // AfterRendering.feature; BlitRendererFeature's fields (identifiers)
+    size_t colorBackRt, depthBackRt;               // its RenderTextures behind them
+    void *out, *mvDummy;                           // main thread: textures of ours
+    uintptr_t outHandle, mvHandle;
+    uint32_t texW, texH;
+    size_t samplesSetting, samplesWarping;             // its MSAA levels (asset values, read each frame)
     size_t temporaries, rtiType, rtiName, rtiInstance; // useCommandBufferTemporaries; RenderTargetIdentifier's fields
     uint8_t* msaaOff;                                  // main thread: the feature whose MSAA Force TAA turned off
     int savedSamples, savedWarping;
@@ -401,6 +396,46 @@ static void CocoonMsaa(uint8_t* feature)
         g_cocoon.msaaOff = nullptr;
         Log("COCOON: its MSAA back (%dx)", samples);
     }
+}
+
+// No Unity copy here: its compositor draws to the target URP bound before it, with URP's flip for that target, and a
+// blit would leave another bound (the screen froze; bound again by hand, upside down). Its colour and depth go to NGX
+// as they are (the rebuild copies depth on the render thread), the result comes back by a native copy.
+static void CocoonRun(uint64_t context, void* camera, uint8_t* feature, uint32_t w, uint32_t h)
+{
+    void* color = *reinterpret_cast<void**>(feature + g_cocoon.colorBackRt);
+    void* depth = *reinterpret_cast<void**>(feature + g_cocoon.depthBackRt);
+    if (!w || !h || !Alive(color) || !Alive(depth) || !EnsureCommandBuffer(g_u10.cmd, g_u10.cmdHandle))
+        return;
+    if (!Alive(g_cocoon.out) || !Alive(g_cocoon.mvDummy) || g_cocoon.texW != w || g_cocoon.texH != h)
+    {
+        FreeTexture(g_cocoon.out, g_cocoon.outHandle), FreeTexture(g_cocoon.mvDummy, g_cocoon.mvHandle);
+        // its colour's format (B10G11R11 float), so the result copies back as it is
+        g_cocoon.out = NewTexture(w, h, kRgb111110Float, true, g_cocoon.outHandle);
+        g_cocoon.mvDummy = NewTexture(16, 16, kRgHalf, false, g_cocoon.mvHandle); // never read: all rebuilt
+        g_cocoon.texW = w, g_cocoon.texH = h;
+        Log("COCOON TAA: %ux%u output texture %s", w, h, g_cocoon.out && g_cocoon.mvDummy ? "created" : "FAILED");
+    }
+    if (!g_cocoon.out || !g_cocoon.mvDummy)
+        return;
+    Frame& f = g_frames[g_frameIndex++ % 16];
+    f = { TextureRef(color), TextureRef(depth, true), TextureRef(g_cocoon.mvDummy), nullptr, TextureRef(g_cocoon.out) };
+    f.key = camera;
+    SetCamera(f, camera);
+    f.source = "COCOON TAA (Force TAA)";
+    f.init = { w, h, w, h, QualityFor(w, w), {}, TaaFlags(g_u10.hdr), 0 };
+    f.exec = {
+        0, 0.0f, -static_cast<float>(w), -static_cast<float>(h), -g_u10.jx, -g_u10.jy, 1.0f, 0, 0, w, h, 0, 0, 0
+    };
+    PpFillRebuild(f, camera, "COCOON", true);
+    if (!f.rebuild.on)
+        return; // no camera matrices this frame: its frame as it is
+    void* cmd = g_u10.cmd;
+    ClearCommandBuffer(cmd);
+    IssueRebuildEvent(cmd, &f);
+    IssueNgxEvent(cmd, &f);
+    IssueCopyEvent(cmd, TextureRef(color), TextureRef(g_cocoon.out));
+    reinterpret_cast<void (*)(uint64_t*, void*, const MethodInfo*)>(Code(g_u10.execute))(&context, cmd, g_u10.execute);
 }
 
 static void HookedCocoonAfterRendering(uint8_t* self, uint64_t context, uint8_t* renderingData,
@@ -442,12 +477,7 @@ static void HookedCocoonAfterRendering(uint8_t* self, uint64_t context, uint8_t*
                     Log("COCOON: frame with MSAA %dx skipped (MSAA goes off from the next frame)", samples);
             }
             else
-            {
-                Rti color {}, depth {};
-                memcpy(color.bytes, feature + g_cocoon.colorBack, static_cast<size_t>(g_rt.rtiSize));
-                memcpy(depth.bytes, feature + g_cocoon.depthBack, static_cast<size_t>(g_rt.rtiSize));
-                U10Run(context, camera, color, depth, g_u10.jw, g_u10.jh, "COCOON TAA (Force TAA)", true);
-            }
+                CocoonRun(context, camera, feature, g_u10.jw, g_u10.jh);
         }
     }
     g_cocoon.orig(self, context, renderingData, method);
@@ -467,11 +497,10 @@ static void InstallCocoon()
     bool ok = !IsStub(execute);
     g_cocoon.feature = FieldOffset(after, "feature", false, ok);
     g_cocoon.colorBack = FieldOffset(blit, "colorBackId", false, ok);
-    g_cocoon.depthFront = FieldOffset(blit, "depthFrontId", false, ok);
     g_cocoon.depthBack = FieldOffset(blit, "depthBackId", false, ok); // the depth its compositor samples
-    g_u10.setRt = MethodWithParams(g_rt.cbClass, "SetRenderTarget",
-                                   { FindClass("UnityEngine.Rendering", "RenderTargetIdentifier") });
-    ok = ok && g_u10.setRt;
+    g_cocoon.colorBackRt = FieldOffset(blit, "colorBack", false, ok);
+    g_cocoon.depthBackRt = FieldOffset(blit, "depthBack", false, ok);
+    ResolveGlobalTextureApi(); // RenderTexture.GetNativeDepthBufferPtr: its depth when render buffers cannot be read
     g_cocoon.samples = FieldOffset(blit, "samplesNow", false, ok);
     g_cocoon.samplesSetting = FieldOffset(blit, "samples", false, ok);
     g_cocoon.samplesWarping = FieldOffset(blit, "samplesWarping", false, ok);
