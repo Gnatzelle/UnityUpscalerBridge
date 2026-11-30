@@ -1,5 +1,6 @@
 // builtin_taa.cpp: TAA of our own on the built-in pipeline without a post-processing stack (Force TAA), and Kerbal
 // Space Program's Scatterer mod alongside it.
+#include <string>
 #include "unity.h"
 
 // --- Built-in pipeline without a TAA pass: TAA of our own (ForceTaa) ---
@@ -384,14 +385,14 @@ void InstallBuiltinTaa()
     if (!BuiltinOnly())
         return; // HDRP / URP / PPv2 have their own TAA paths
     void* camera = FindClass("UnityEngine", "Camera");
+    // With its engine binding: IL2CPP strips the wrappers a game never calls (TUNIC, Prodeus)
     auto cam = [&](const char* name, int params)
     {
-        const MethodInfo* m = camera ? il2cpp.methodFromName(camera, name, params) : nullptr;
-        return Managed { m && !IsStub(m) ? m : nullptr, nullptr };
+        std::string icall = std::string("UnityEngine.Camera::") + name;
+        return FindManaged("UnityEngine", "Camera", name, params, icall.c_str());
     };
     g_bt.main = cam("get_main", 0), g_bt.width = cam("get_pixelWidth", 0), g_bt.height = cam("get_pixelHeight", 0);
     g_bt.getDepthMode = cam("get_depthTextureMode", 0), g_bt.setDepthMode = cam("set_depthTextureMode", 1);
-    // With their engine bindings: IL2CPP strips the wrappers a game never calls (TUNIC)
     g_bt.setProjection = FindManaged("UnityEngine", "Camera", "set_projectionMatrix", 1,
                                      "UnityEngine.Camera::set_projectionMatrix_Injected");
     g_bt.setNonJittered = FindManaged("UnityEngine", "Camera", "set_nonJitteredProjectionMatrix", 1,
@@ -423,11 +424,10 @@ void InstallBuiltinTaa()
         const MethodInfo* name = il2cpp.methodFromName(object, "get_name", 0);
         g_bt.name = { name && !IsStub(name) ? name : nullptr, nullptr };
     }
-    void* quality = FindClass("UnityEngine", "QualitySettings");
-    const MethodInfo* aa = quality ? il2cpp.methodFromName(quality, "get_antiAliasing", 0) : nullptr;
-    g_bt.msaa = { aa && !IsStub(aa) ? aa : nullptr, nullptr };
-    const MethodInfo* setAa = quality ? il2cpp.methodFromName(quality, "set_antiAliasing", 1) : nullptr;
-    g_bt.setMsaa = { setAa && !IsStub(setAa) ? setAa : nullptr, nullptr };
+    g_bt.msaa = FindManaged("UnityEngine", "QualitySettings", "get_antiAliasing", 0,
+                            "UnityEngine.QualitySettings::get_antiAliasing");
+    g_bt.setMsaa = FindManaged("UnityEngine", "QualitySettings", "set_antiAliasing", 1,
+                               "UnityEngine.QualitySettings::set_antiAliasing");
     const MethodInfo* preCull = camera ? il2cpp.methodFromName(camera, "FireOnPreCull", 1) : nullptr;
     const MethodInfo* postRender = camera ? il2cpp.methodFromName(camera, "FireOnPostRender", 1) : nullptr;
 
