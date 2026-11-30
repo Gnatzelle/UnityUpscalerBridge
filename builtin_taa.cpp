@@ -479,11 +479,15 @@ void InstallBuiltinTaa()
     // RenderTexture size getters (TextureInput), unless PPv1 resolved them
     if (!g_rt.getWidth)
     {
-        auto getter = [&](const char* name) { return il2cpp.methodFromName(g_rt.rtClass, name, 0); };
+        auto getter = [&](const char* name)
+        {
+            const MethodInfo* m = il2cpp.methodFromName(g_rt.rtClass, name, 0);
+            return m && !IsStub(m) ? m : nullptr;
+        };
         g_rt.getWidth = getter("get_width"), g_rt.getHeight = getter("get_height"),
         g_rt.getFormat = getter("get_format");
-        if (!g_rt.getWidth || !g_rt.getHeight || !g_rt.getFormat)
-            return Log("built-in TAA unavailable: RenderTexture getters missing");
+        if (!g_rt.getWidth || !g_rt.getHeight || !g_rt.getFormat) // stripped (Prodeus): native sizes, D3D11 / D3D12
+            g_rt.getWidth = g_rt.getHeight = g_rt.getFormat = nullptr, Log("built-in TAA: sizes from native textures");
     }
     g_bt.hooked = PreHook(preCull, &PreFireOnPreCull, &g_bt.origPreCull) &&
                   PreHook(postRender, &PreFireOnPostRender, &g_bt.origPostRender);
