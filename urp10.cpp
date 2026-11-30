@@ -29,6 +29,7 @@ static struct
     void *in, *out, *depth, *mvDummy, *cmd;
     uintptr_t inHandle, outHandle, depthHandle, mvHandle, cmdHandle;
     uint32_t texW, texH;
+    bool cocoon; // COCOON's compositor hooked: the upscale runs there, not in URP's post-processing
 } g_u10;
 
 static int CameraTypeU10(void* camera) { return CallManaged<int>(g_u10.type, camera); }
@@ -237,7 +238,7 @@ static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8
     g_u10.origInit(camera, additional, resolve, cd, method);
     if (!want || !cd)
         return;
-    if (!cd[g_u10.cdPost])
+    if (!cd[g_u10.cdPost] && !g_u10.cocoon) // COCOON upscales in its own compositor, not URP's post-processing
     {
         // No post-processing on the camera (COCOON): PostProcessPass, where NGX runs, would never execute. Turned on
         // when the renderer has the pass; with no effects of the game's own in its volumes it changes little.
@@ -284,6 +285,8 @@ static bool U10Textures(uint32_t w, uint32_t h)
     return ok;
 }
 
+static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32_t w, uint32_t h, const char* source);
+
 static void U10Upscale(uint8_t* self, uint64_t context, void* camera)
 {
     uint32_t w = *reinterpret_cast<uint32_t*>(self + g_u10.ppDesc + g_u10.descW);
@@ -300,7 +303,7 @@ static void U10Upscale(uint8_t* self, uint64_t context, void* camera)
             id == -1   ? "is the camera target: not supported"
             : id == -2 ? "by identifier"
                        : "by name");
-    if (id == -1 || !w || !h || !U10Textures(w, h))
+    if (id == -1)
         return;
     Rti src {};
     if (g_u10.srcIsRti)
@@ -309,14 +312,21 @@ static void U10Upscale(uint8_t* self, uint64_t context, void* camera)
         memcpy(src.bytes, self + g_u10.source + g_u10.srcRtid, static_cast<size_t>(g_rt.rtiSize));
     else
         src = RtiOfId(id);
-    if (!EnsureCommandBuffer(g_u10.cmd, g_u10.cmdHandle))
+    U10Run(context, camera, src, RtiOfId(g_u10.depthId), w, h, "URP 10-13 TAA (Force TAA)");
+}
+
+// The upscale itself: `src` and `depthSrc` copied into textures of ours, camera motion rebuilt from that depth, NGX,
+// its result copied back over `src`; recorded into a command buffer the render context executes now.
+static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32_t w, uint32_t h, const char* source)
+{
+    if (!w || !h || !U10Textures(w, h) || !EnsureCommandBuffer(g_u10.cmd, g_u10.cmdHandle))
         return;
     unsigned slot = g_frameIndex++ % 16;
     Frame& f = g_frames[slot];
     f = { TextureRef(g_u10.in), TextureRef(g_u10.depth), TextureRef(g_u10.mvDummy), nullptr, TextureRef(g_u10.out) };
     f.key = camera;
     SetCamera(f, camera);
-    f.source = "URP 10-13 TAA (Force TAA)";
+    f.source = source;
     f.init = { w, h, w, h, QualityFor(w, w), {}, TaaFlags(g_u10.hdr), 0 };
     // The jitter went in at the camera's size; at a render scale that is the same fraction of a render pixel.
     float jx = g_u10.jx * static_cast<float>(w) / static_cast<float>(g_u10.jw);
@@ -328,7 +338,7 @@ static void U10Upscale(uint8_t* self, uint64_t context, void* camera)
     void* cmd = g_u10.cmd;
     ClearCommandBuffer(cmd);
     Blit(cmd, src, RtiOf(0, g_u10.in));
-    Blit(cmd, RtiOfId(g_u10.depthId), RtiOf(0, g_u10.depth));
+    Blit(cmd, depthSrc, RtiOf(0, g_u10.depth));
     IssueRebuildEvent(cmd, &f);
     IssueNgxEvent(cmd, &f);
     Blit(cmd, RtiOf(0, g_u10.out), src);
@@ -338,12 +348,81 @@ static void U10Upscale(uint8_t* self, uint64_t context, void* camera)
 static void HookedU10Execute(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method)
 {
     void* camera = renderingData ? *reinterpret_cast<void**>(renderingData + g_u10.rdCamera) : nullptr;
-    if (self && camera && camera == g_u10.camera && !g_disabled && g_opt.taa)
+    if (self && camera && camera == g_u10.camera && !g_disabled && g_opt.taa && !g_u10.cocoon)
     {
         U10LogPasses(renderingData + g_u10.rdCd, g_u10.additional);
         U10Upscale(self, context, camera);
     }
     g_u10.origExecute(self, context, renderingData, method);
+}
+
+// --- COCOON (Geometric Interactive): its BlitRendererFeature renders the world into buffers of its own and composites
+// them to the screen in its AfterRendering pass, so URP's post-processing source never reaches the screen and URP's
+// depth texture stays empty. The upscale runs just before that composite instead, on its colour (colorBack) with its
+// depth (depthFront, which it binds as _CameraDepthTexture), and the composite goes on with the result.
+static struct
+{
+    void (*orig)(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method);
+    size_t feature, colorBack, depthFront, samples; // AfterRendering.feature; BlitRendererFeature's fields
+} g_cocoon;
+
+static void HookedCocoonAfterRendering(uint8_t* self, uint64_t context, uint8_t* renderingData,
+                                       const MethodInfo* method)
+{
+    void* camera = renderingData ? *reinterpret_cast<void**>(renderingData + g_u10.rdCamera) : nullptr;
+    auto* feature = self ? *reinterpret_cast<uint8_t**>(self + g_cocoon.feature) : nullptr;
+    if (camera && feature)
+    {
+        static void* seen[8]; // main thread: each compositing camera once, what the view camera is chosen from
+        static unsigned seenCount;
+        int samples = *reinterpret_cast<int*>(feature + g_cocoon.samples);
+        if (seenCount < 8 && std::find(seen, seen + seenCount, camera) == seen + seenCount)
+        {
+            seen[seenCount++] = camera;
+            char name[64];
+            Ascii(CallManaged<void*>(g_u10.name, camera), name, sizeof name);
+            Log("COCOON: camera '%s' composites its buffers (MSAA %dx)%s", name, samples,
+                camera == g_u10.camera ? ", the jittered view camera" : "");
+        }
+        if (camera == g_u10.camera && !g_disabled && g_opt.taa)
+        {
+            static bool toldMsaa; // main thread
+            if (samples > 1)
+            {
+                if (!toldMsaa && (toldMsaa = true))
+                    Log("COCOON: its MSAA is on (%dx): turn the game's anti-aliasing off for the upscaler", samples);
+            }
+            else
+            {
+                Rti color {}, depth {};
+                memcpy(color.bytes, feature + g_cocoon.colorBack, static_cast<size_t>(g_rt.rtiSize));
+                memcpy(depth.bytes, feature + g_cocoon.depthFront, static_cast<size_t>(g_rt.rtiSize));
+                U10Run(context, camera, color, depth, g_u10.jw, g_u10.jh, "COCOON TAA (Force TAA)");
+            }
+        }
+    }
+    g_cocoon.orig(self, context, renderingData, method);
+}
+
+static void InstallCocoon()
+{
+    void* blit = FindClass("", "BlitRendererFeature");
+    void* after = nullptr;
+    void* iter = nullptr;
+    while (void* nested = blit ? il2cpp.classGetNestedTypes(blit, &iter) : nullptr)
+        if (!strcmp(il2cpp.classGetName(nested), "AfterRendering"))
+            after = nested;
+    const MethodInfo* execute = after ? il2cpp.methodFromName(after, "Execute", 2) : nullptr;
+    if (!execute)
+        return; // not COCOON
+    bool ok = !IsStub(execute);
+    g_cocoon.feature = FieldOffset(after, "feature", false, ok);
+    g_cocoon.colorBack = FieldOffset(blit, "colorBackId", false, ok);
+    g_cocoon.depthFront = FieldOffset(blit, "depthFrontId", false, ok);
+    g_cocoon.samples = FieldOffset(blit, "samplesNow", false, ok);
+    g_u10.cocoon = ok && Hook(execute, reinterpret_cast<void*>(&HookedCocoonAfterRendering), &g_cocoon.orig);
+    Log("COCOON: %s", g_u10.cocoon ? "upscaling in its compositor (BlitRendererFeature.AfterRendering), its own depth"
+                                   : "its compositor changed, URP 10-13 path as is");
 }
 
 void InstallUrp10Taa(void* cameraData)
@@ -438,6 +517,8 @@ void InstallUrp10Taa(void* cameraData)
     g_u10.hooked = Hook(init, reinterpret_cast<void*>(&HookedU10Init), &g_u10.origInit) &&
                    Hook(execute, reinterpret_cast<void*>(&HookedU10Execute), &g_u10.origExecute) &&
                    PreHook(end, &PreU10End, &g_u10.origEnd);
+    if (g_u10.hooked)
+        InstallCocoon();
     Log("URP 10-13 Force TAA: %s",
         g_u10.hooked ? "available (ForceTaa; camera motion rebuilt from depth, D3D11 / D3D12)" : "hooks failed");
 }
