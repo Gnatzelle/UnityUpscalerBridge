@@ -29,7 +29,8 @@ static struct
     void *in, *out, *depth, *mvDummy, *cmd;
     uintptr_t inHandle, outHandle, depthHandle, mvHandle, cmdHandle;
     uint32_t texW, texH;
-    bool cocoon; // COCOON's compositor hooked: the upscale runs there, not in URP's post-processing
+    bool cocoon;      // COCOON's compositor hooked: the upscale runs there, not in URP's post-processing
+    void* compositor; // main thread: the camera COCOON's compositor ran for last, the one on screen
 } g_u10;
 
 static int CameraTypeU10(void* camera) { return CallManaged<int>(g_u10.type, camera); }
@@ -109,6 +110,8 @@ static bool U10IsView(void* camera, uint8_t* additional, void* main)
             score += 2;
         if (camera == main)
             score++;
+        if (camera == g_u10.compositor) // COCOON: the camera its compositor draws to the screen
+            score += 1 << 20;
         if (score >= g_u10.bestScore) // a tie goes to the camera rendered later: its image is the one left (COCOON)
             g_u10.best = camera, g_u10.bestScore = score;
     }
@@ -364,7 +367,31 @@ static struct
 {
     void (*orig)(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method);
     size_t feature, colorBack, depthFront, samples; // AfterRendering.feature; BlitRendererFeature's fields
+    size_t samplesSetting, samplesWarping;          // its MSAA levels (asset values, read each frame)
+    uint8_t* msaaOff;                               // main thread: the feature whose MSAA Force TAA turned off
+    int savedSamples, savedWarping;
 } g_cocoon;
+
+// COCOON's buffers are 4x MSAA (asset values, no setting): off while Force TAA runs, as on the other Force TAA
+// paths, and put back after. Read when a camera's frame starts: the next frame's buffers follow.
+static void CocoonMsaa(uint8_t* feature)
+{
+    bool want = g_opt.forceTaa && g_opt.taa && !g_disabled;
+    int& samples = *reinterpret_cast<int*>(feature + g_cocoon.samplesSetting);
+    int& warping = *reinterpret_cast<int*>(feature + g_cocoon.samplesWarping);
+    if (want && g_cocoon.msaaOff != feature && (samples > 1 || warping > 1))
+    {
+        g_cocoon.msaaOff = feature, g_cocoon.savedSamples = samples, g_cocoon.savedWarping = warping;
+        Log("COCOON: its MSAA (%dx, %dx warping) off while Force TAA runs", samples, warping);
+        samples = warping = 1;
+    }
+    else if (!want && g_cocoon.msaaOff == feature)
+    {
+        samples = g_cocoon.savedSamples, warping = g_cocoon.savedWarping;
+        g_cocoon.msaaOff = nullptr;
+        Log("COCOON: its MSAA back (%dx)", samples);
+    }
+}
 
 static void HookedCocoonAfterRendering(uint8_t* self, uint64_t context, uint8_t* renderingData,
                                        const MethodInfo* method)
@@ -373,6 +400,8 @@ static void HookedCocoonAfterRendering(uint8_t* self, uint64_t context, uint8_t*
     auto* feature = self ? *reinterpret_cast<uint8_t**>(self + g_cocoon.feature) : nullptr;
     if (camera && feature)
     {
+        g_u10.compositor = camera;
+        CocoonMsaa(feature);
         static void* seen[8]; // main thread: each compositing camera once, what the view camera is chosen from
         static unsigned seenCount;
         int samples = *reinterpret_cast<int*>(feature + g_cocoon.samples);
@@ -390,7 +419,7 @@ static void HookedCocoonAfterRendering(uint8_t* self, uint64_t context, uint8_t*
             if (samples > 1)
             {
                 if (!toldMsaa && (toldMsaa = true))
-                    Log("COCOON: its MSAA is on (%dx): turn the game's anti-aliasing off for the upscaler", samples);
+                    Log("COCOON: frame with MSAA %dx skipped (MSAA goes off from the next frame)", samples);
             }
             else
             {
@@ -420,6 +449,8 @@ static void InstallCocoon()
     g_cocoon.colorBack = FieldOffset(blit, "colorBackId", false, ok);
     g_cocoon.depthFront = FieldOffset(blit, "depthFrontId", false, ok);
     g_cocoon.samples = FieldOffset(blit, "samplesNow", false, ok);
+    g_cocoon.samplesSetting = FieldOffset(blit, "samples", false, ok);
+    g_cocoon.samplesWarping = FieldOffset(blit, "samplesWarping", false, ok);
     g_u10.cocoon = ok && Hook(execute, reinterpret_cast<void*>(&HookedCocoonAfterRendering), &g_cocoon.orig);
     Log("COCOON: %s", g_u10.cocoon ? "upscaling in its compositor (BlitRendererFeature.AfterRendering), its own depth"
                                    : "its compositor changed, URP 10-13 path as is");
