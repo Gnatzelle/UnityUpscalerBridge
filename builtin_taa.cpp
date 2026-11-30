@@ -148,22 +148,10 @@ static bool BuiltinTaaCamera(void* camera)
     // move objects)
     if (camera == g_bt.offCamera)
         return false;
-    // Camera.main drawing into a screen-sized texture is still the view, which the game shows (TUNIC); the copy in and
-    // back goes through RenderTexture.active, the texture. A smaller one is a pixel-art buffer (Blasphemous 2: 640x360,
-    // turned black: its layer is blended by alpha, which the upscaler does not keep), and without Camera.main one is a
-    // mirror or a minimap.
-    if (CallManaged<void*>(g_bt.targetTexture, camera))
-    {
-        static const Managed screenW =
-            FindManaged("UnityEngine", "Screen", "get_width", 0, "UnityEngine.Screen::get_width");
-        static const Managed screenH =
-            FindManaged("UnityEngine", "Screen", "get_height", 0, "UnityEngine.Screen::get_height");
-        if (!main)
-            return skip("its camera renders into a texture, not to the screen");
-        if (CallManaged<int>(g_bt.width, camera) < CallManaged<int>(screenW) ||
-            CallManaged<int>(g_bt.height, camera) < CallManaged<int>(screenH))
-            return skip("its camera renders into a texture smaller than the screen (a pixel-art or effect buffer)");
-    }
+    // Camera.main drawing into a texture is still the view, which the game shows (TUNIC); the copy in and back goes
+    // through RenderTexture.active, the texture. Without Camera.main one is a mirror or a minimap.
+    if (CallManaged<void*>(g_bt.targetTexture, camera) && !main)
+        return skip("its camera renders into a texture, not to the screen");
     if (CallManaged<bool>(g_bt.allowMsaa, camera) && CallManaged<int>(g_bt.msaa) > 1)
     {
         g_bt.mainThread = GetCurrentThreadId();
