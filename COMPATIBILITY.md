@@ -35,6 +35,7 @@ it works or not.
 | Neptunia Riders VS Dogoos | No (DLAA) | Force TAA | DX11 | Reflex works |
 | Nunholy | No (DLAA) | Force TAA | | |
 | Neon White | No (DLAA) | Force TAA | DX11 | Things that move on their own can smear |
+| Darkest Dungeon II | Yes, see notes | TAA, or Force TAA | DX11 | The carriage's dust can show in the wrong place. TAA in fights: fix being tested |
 | Prodeus | No (DLAA) | Force TAA | DX11 | |
 | COCOON | No (DLAA) | Force TAA | DX11 | The game's MSAA is switched off while it runs. Things that move on their own (the player, creatures) can smear |
 | The Planet Crafter | Yes | Force TAA | DX11 | The game's MSAA is switched off while it runs. Hudless works |
@@ -77,7 +78,7 @@ Ultra Deluxe, Windblown, Hollow Knight: Silksong, Project Warlock II, Iron Harve
 - Skul, POSTAL: Brain Damaged, Prince of Persia: The Lost Crown: didn't work in 0.4.8; 0.4.9 adds support for their
   engine version, to be retested.
 - TUNIC, Blasphemous 2: the game's build leaves out parts the bridge needs.
-- The Last Campfire, Darkest Dungeon II, Viscerafest, Turbo Overkill: cause unknown; a report with logs would help.
+- The Last Campfire, Viscerafest, Turbo Overkill: cause unknown; a report with logs would help.
 
 ## Doesn't work
 

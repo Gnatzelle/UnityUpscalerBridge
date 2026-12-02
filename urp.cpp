@@ -819,7 +819,7 @@ static struct
     size_t rt;                         // RTHandle.m_RT
     size_t renderer;                   // CameraData.renderer
     void* universalRenderer;           // the class whose depth fields are read
-    size_t depthCopy, depthAttachment; // UniversalRenderer.m_DepthTexture / m_CameraDepthAttachment
+    size_t depthCopy, depthAttachment; // UniversalRenderer.m_DepthTexture (optional) / m_CameraDepthAttachment
 } g_urp14;
 
 static void* RtHandleNative(const uint8_t* handle)
@@ -887,7 +887,9 @@ static bool BridgeTaaPass(void* cmd, uint8_t* cd, uint8_t* source, uint8_t* dest
         return false;
     auto* renderer = *reinterpret_cast<uint8_t**>(cd + g_urp14.renderer);
     bool universal = renderer && ObjectClass(renderer) == g_urp14.universalRenderer;
-    void* depth = universal ? RtHandleNative(*reinterpret_cast<uint8_t**>(renderer + g_urp14.depthCopy)) : nullptr;
+    void* depth = universal && g_urp14.depthCopy != kNoField
+                      ? RtHandleNative(*reinterpret_cast<uint8_t**>(renderer + g_urp14.depthCopy))
+                      : nullptr;
     if (!depth && universal)
         depth = RtHandleNative(*reinterpret_cast<uint8_t**>(renderer + g_urp14.depthAttachment));
     f->color = RtHandleNative(source);
@@ -928,6 +930,15 @@ static void HookedTaa14(void* cmd, void* material, uint8_t* cd, uint8_t* source,
 }
 
 static void InstallUrp14ForceTaa(void* cameraData);
+static void InstallUrpStackTaa(void* cameraData, bool structData);
+
+// Darkest Dungeon II's URP 14 keeps both depth textures in a handle table of its own (no m_DepthTexture either): the
+// active attachment is the camera's depth whenever URP renders into a texture of its own.
+static size_t DepthAttachmentOffset(void* universalRenderer, bool& ok)
+{
+    size_t at = OptionalOffset(universalRenderer, "m_CameraDepthAttachment", false);
+    return at != kNoField ? at : FieldOffset(universalRenderer, "m_ActiveCameraDepthAttachment", false, ok);
+}
 
 static void InstallUrp14Taa(void* cameraData)
 {
@@ -944,8 +955,8 @@ static void InstallUrp14Taa(void* cameraData)
     g_urp14.rt = FieldOffset(FindClass("UnityEngine.Rendering", "RTHandle"), "m_RT", false, ok);
     g_urp14.renderer = FieldOffset(cameraData, "renderer", true, ok);
     g_urp14.universalRenderer = FindClass(ns, "UniversalRenderer");
-    g_urp14.depthCopy = FieldOffset(g_urp14.universalRenderer, "m_DepthTexture", false, ok);
-    g_urp14.depthAttachment = FieldOffset(g_urp14.universalRenderer, "m_CameraDepthAttachment", false, ok);
+    g_urp14.depthCopy = OptionalOffset(g_urp14.universalRenderer, "m_DepthTexture", false);
+    g_urp14.depthAttachment = DepthAttachmentOffset(g_urp14.universalRenderer, ok);
     if (!ok)
         return Log("URP 14-16 TAA found but its API changed, URP TAA path off");
     if (!Hook(execute, reinterpret_cast<void*>(&HookedTaa14), &g_urp14.orig))
@@ -954,6 +965,7 @@ static void InstallUrp14Taa(void* cameraData)
         "(D3D11 / D3D12 / Vulkan)",
         g_urp14.renderer, g_urp14.rt);
     InstallUrp14ForceTaa(cameraData);
+    InstallUrpStackTaa(cameraData, true);
 }
 
 // A camera that ends up without post-processing gets the game's mode back (forcing it turned Viewfinder's post-less
@@ -1136,8 +1148,8 @@ static void InstallUrp17Compat(void* cameraData)
     g_urp14.rt = FieldOffset(FindClass("UnityEngine.Rendering", "RTHandle"), "m_RT", false, ok);
     g_urp14.renderer = FieldOffset(cameraData, "renderer", false, ok);
     g_urp14.universalRenderer = FindClass(ns, "UniversalRenderer");
-    g_urp14.depthCopy = FieldOffset(g_urp14.universalRenderer, "m_DepthTexture", false, ok);
-    g_urp14.depthAttachment = FieldOffset(g_urp14.universalRenderer, "m_CameraDepthAttachment", false, ok);
+    g_urp14.depthCopy = OptionalOffset(g_urp14.universalRenderer, "m_DepthTexture", false);
+    g_urp14.depthAttachment = DepthAttachmentOffset(g_urp14.universalRenderer, ok);
     if (!ok || !Hook(execute, reinterpret_cast<void*>(&HookedTaa17Compat), &g_compat.orig))
         return Log("URP 17 Compatibility Mode TAA: unavailable");
     g_compat.installed = true;
@@ -1161,8 +1173,8 @@ static struct
     ValidateFn origValidate;
     bool installed;
     std::atomic<bool> broken;
-    size_t post, history, renderType, scaling, filter, renderer; // UniversalCameraData
-    size_t resolveFinal;                                         // UniversalCameraData.resolveFinalTarget, optional
+    size_t post, history, renderType, scaling, filter, renderer, aa, msaa; // UniversalCameraData / CameraData (14)
+    size_t resolveFinal;   // UniversalCameraData.resolveFinalTarget, optional
     size_t rendererPost;   // UniversalRenderer.m_PostProcess (URP 17.0-17.2) / m_PostProcessPassRenderGraph, optional
     uint8_t* baseRenderer; // main thread: renderer of the last base camera data asked
     uint8_t* lentTo;       // main thread: renderer holding the base renderer's post-processing (LendPost)
@@ -1249,8 +1261,8 @@ static bool HookedIsTemporalAAEnabled(uint8_t* cd, const MethodInfo* method)
     }
     if (on || type != kRenderTypeBase || !g_opt.urpStackTaa || !g_opt.taa || g_stack.broken)
         return on;
-    if (*reinterpret_cast<int*>(cd + g_urpForce.aa) != kUrpTaa || !cd[g_stack.post] ||
-        !*reinterpret_cast<void**>(cd + g_stack.history) || *reinterpret_cast<int*>(cd + g_urpForce.msaa) > 1)
+    if (*reinterpret_cast<int*>(cd + g_stack.aa) != kUrpTaa || !cd[g_stack.post] ||
+        !*reinterpret_cast<void**>(cd + g_stack.history) || *reinterpret_cast<int*>(cd + g_stack.msaa) > 1)
         return false;
     if (*reinterpret_cast<int*>(cd + g_stack.scaling) == kScalingUpscale &&
         *reinterpret_cast<int*>(cd + g_stack.filter) == kCameraFilterStp)
@@ -1333,18 +1345,24 @@ static void* HookedValidateAndWarn(uint8_t* cd, bool stpRequested, const MethodI
     return g_stack.origValidate(cd, stpRequested, method);
 }
 
-static void InstallUrpStackTaa(void* cameraData)
+// `structData`: URP 14-16's CameraData struct (Darkest Dungeon II: overlay cameras stacked in fights)
+static void InstallUrpStackTaa(void* cameraData, bool structData)
 {
     const char* ns = "UnityEngine.Rendering.Universal";
     const MethodInfo* enabled = il2cpp.methodFromName(cameraData, "IsTemporalAAEnabled", 0);
     bool ok = enabled && !IsStub(enabled);
-    g_stack.post = FieldOffset(cameraData, "postProcessEnabled", false, ok);
-    g_stack.history = FieldOffset(cameraData, "taaHistory", false, ok);
-    g_stack.renderType = FieldOffset(cameraData, "renderType", false, ok);
-    g_stack.scaling = FieldOffset(cameraData, "imageScalingMode", false, ok);
-    g_stack.filter = FieldOffset(cameraData, "upscalingFilter", false, ok);
-    g_stack.renderer = FieldOffset(cameraData, "renderer", false, ok);
-    g_stack.resolveFinal = OptionalOffset(cameraData, "resolveFinalTarget", false);
+    g_stack.post = FieldOffset(cameraData, "postProcessEnabled", structData, ok);
+    g_stack.history = OptionalOffset(cameraData, "taaHistory", structData);
+    if (g_stack.history == kNoField) // URP 14-16
+        g_stack.history = FieldOffset(cameraData, "taaPersistentData", structData, ok);
+    g_stack.renderType = FieldOffset(cameraData, "renderType", structData, ok);
+    g_stack.scaling = FieldOffset(cameraData, "imageScalingMode", structData, ok);
+    g_stack.filter = FieldOffset(cameraData, "upscalingFilter", structData, ok);
+    g_stack.renderer = FieldOffset(cameraData, "renderer", structData, ok);
+    g_stack.aa = FieldOffset(cameraData, "antialiasing", structData, ok);
+    g_stack.msaa = g_urp.desc + FieldOffset(FieldClass(cameraData, "cameraTargetDescriptor"),
+                                            "<msaaSamples>k__BackingField", true, ok);
+    g_stack.resolveFinal = OptionalOffset(cameraData, "resolveFinalTarget", structData);
     g_stack.universalRenderer = FindClass(ns, "UniversalRenderer");
     g_stack.rendererPost =
         g_stack.universalRenderer ? OptionalOffset(g_stack.universalRenderer, "m_PostProcess", false) : kNoField;
@@ -1356,7 +1374,7 @@ static void InstallUrpStackTaa(void* cameraData)
                                      "UnityEngine.ScalableBufferManager::get_widthScaleFactor");
     g_stack.heightScale = FindManaged("UnityEngine", "ScalableBufferManager", "get_heightScaleFactor", 0,
                                       "UnityEngine.ScalableBufferManager::get_heightScaleFactor");
-    ok = ok && g_stack.universalRenderer && g_urpForce.fields && // reads Force TAA's antialiasing / MSAA offsets
+    ok = ok && g_stack.universalRenderer &&
          Hook(enabled, reinterpret_cast<void*>(&HookedIsTemporalAAEnabled), &g_stack.orig);
     g_stack.installed = ok;
     Log("URP stacked-camera TAA: %s", ok ? "available (UrpStackTaa)" : "unavailable");
@@ -1365,7 +1383,7 @@ static void InstallUrpStackTaa(void* cameraData)
     if (validate && !IsStub(validate))
         Hook(validate, reinterpret_cast<void*>(&HookedValidateAndWarn), &g_stack.origValidate);
     void* renderer = g_stack.universalRenderer;
-    g_stack.scale = OptionalOffset(cameraData, "renderScale", false);
+    g_stack.scale = OptionalOffset(cameraData, "renderScale", structData);
     const MethodInfo* history = ok && renderer ? il2cpp.methodFromName(renderer, "UpdateCameraHistory", 1) : nullptr;
     if (history && !IsStub(history) &&
         Hook(history, reinterpret_cast<void*>(&HookedUpdateCameraHistory), &g_origUpdateHistory))
@@ -1528,7 +1546,7 @@ void InstallUrpHooks()
     if (compat)
         InstallUrp17Compat(cameraData);
     if (graph || g_compat.installed)
-        InstallUrpStackTaa(cameraData), InstallUrpOverlayUi();
+        InstallUrpStackTaa(cameraData, false), InstallUrpOverlayUi();
 }
 
 bool UrpStpHooked() { return g_stp.origRecord != nullptr; }

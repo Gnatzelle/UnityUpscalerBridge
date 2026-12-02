@@ -466,7 +466,7 @@ static void DrawStatusTab(void*)
            "Ticked: PPv1, PPv2, URP and built-in pipeline games without a TAA option\n"
            "get TAA, which the bridge hands to OptiScaler (built-in: the main\n"
            "camera, TAA of the bridge's own). Not with MSAA. Changes the game's look.");
-    toggle("TAA on stacked cameras (URP 17)", g_opt.urpStackTaa, "UrpStackTaa", UrpStackTaaAvailable(),
+    toggle("TAA on stacked cameras (URP 14+)", g_opt.urpStackTaa, "UrpStackTaa", UrpStackTaaAvailable(),
            "Ticked: URP's TAA also runs on a base camera with overlay cameras\n"
            "stacked on it (URP turns it off there), or with the game's dynamic\n"
            "resolution idle at 100%. Not with STP.\n"

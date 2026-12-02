@@ -219,7 +219,7 @@ struct Options
     std::atomic<bool> forceTaa { false }; // opt-in: PPv2 games that do not offer TAA get it (then bridged to NGX)
     std::atomic<bool> jitterTransparents { true }; // PPv1/PPv2: transparents drawn jittered too, so NGX resolves them
     std::atomic<float> urpRenderScale { 1.0f };    // URP TAA games: below 1, render smaller and NGX upscales (TAAU)
-    std::atomic<bool> urpStackTaa { true }; // URP 17: TAA on base cameras with overlay cameras stacked (URP refuses it)
+    std::atomic<bool> urpStackTaa { true }; // URP 14+: TAA under stacked overlays
     std::atomic<bool> urpOverlayUi { false }; // URP TAA upscaling: stacked UI cameras' canvases drawn at output size
     std::atomic<bool> cameraMotionVectors { false };   // URP 17: every pixel's motion rebuilt from depth and the camera
     std::atomic<bool> instanceMotionVectors { false }; // instanced draws get previous matrices, URP draws their motion
