@@ -53,7 +53,7 @@ static const struct GameDefaults
     // motion), Unity's object motion kept over it
     { L"Subnautica.exe", kForceTaa | kCameraMv | kObjectMotion },
     // POSTAL: Brain Damaged: URP 12 without TAA; URP's own motion-vector pass gives enemies and gibs their motion
-    { L"POSTAL Brain Damaged.exe", kObjectMotion },
+    { L"POSTAL Brain Damaged.exe", kForceTaa | kObjectMotion },
 };
 static const GameDefaults* g_gameDefaults;
 
