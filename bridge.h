@@ -177,6 +177,8 @@ struct MvRebuild
     float q[12];        // previous GPU projection, rows 0, 1, 3
     bool on;            // rebuild where depth < threshold (else a plain copy)
     bool keepObjects;   // keep URP's value where it differs from camera motion by a plausible object motion
+    float fix[4]; // taken off URP's value (x, y: URP 12's jitter), tolerance per pixel of camera motion (z), w: 1 = an
+                  // exact zero is missing motion (Unity's own: Subnautica's ocean floor), rebuilt
 };
 
 struct Frame
@@ -223,6 +225,7 @@ struct Options
     std::atomic<bool> urpOverlayUi { false }; // URP TAA upscaling: stacked UI cameras' canvases drawn at output size
     std::atomic<bool> cameraMotionVectors { false };   // URP 17: every pixel's motion rebuilt from depth and the camera
     std::atomic<bool> instanceMotionVectors { false }; // instanced draws get previous matrices, URP draws their motion
+    std::atomic<bool> objectMotion { false }; // camera motion rebuilt, objects' kept (URP 12-13's pass, PPv1 / PPv2)
     std::atomic<bool> groundBodyMotion {
         false
     }; // built-in TAA's rebuilt motion relative to the player's ground body (Outer Wilds)
@@ -230,6 +233,7 @@ struct Options
     std::atomic<bool> reflex { false };       // Reflex markers + sleep from Unity's player loop (D3D11 / D3D12)
     std::atomic<bool> reactiveMask { false }; // opt-in: HDRP's DLSS bias colour mask handed on as the reactive mask
     std::atomic<bool> hudless { false };      // frame without UI for OptiScaler's frame generation ("Opti.Hudless")
+    std::atomic<bool> hudlessSrgb { true };   // Hudless, built-in linear HDR target: encoded to sRGB as Unity's blit
     // PPv1/PPv2: global names of the camera motion vectors and depth (PpMotionVectors, PpDepth)
     char ppMotionVectors[64] = "_CameraMotionVectorsTexture", ppDepth[64] = "_CameraDepthTexture";
 };
@@ -483,6 +487,7 @@ bool Ppv1TaaRecent();        // main thread: v1's own TAA ran within the last se
 // urp10.cpp
 void InstallUrp10Taa(void* cameraData); // URP 10-13 Force TAA: jitter, depth rebuild, NGX before post-processing
 bool Urp10TaaHooked();
+bool Urp10ObjectMotionAvailable(); // URP 12-13: URP's motion-vector pass can be queued (ObjectMotion)
 // builtin_taa.cpp
 void InstallBuiltinTaa(); // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)
 bool BuiltinTaaHooked();

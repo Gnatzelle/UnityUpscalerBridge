@@ -5,6 +5,7 @@
 // textures to the overlay cameras, which clear the depth (shapez 2: all of it 0). And with a far plane millions of
 // times the near plane, URP's camera motion vectors break down (see the shader).
 #include "bridge.h"
+#include <vector>
 #include "mvrebuild_cs.h" // kMvRebuildCs: mvrebuild.hlsl, compiled by build.bat
 
 namespace
@@ -16,8 +17,9 @@ struct Constants
 {
     float p0[4], p1[4], m[12], q[12];
     uint32_t width, height, keepObjects, unused;
+    float fix[4];
 };
-static_assert(sizeof(Constants) == 144, "matches the shader's cbuffer");
+static_assert(sizeof(Constants) == 160, "matches the shader's cbuffer");
 
 // Readable view formats for depth / motion-vector textures; UNKNOWN: not supported.
 DXGI_FORMAT DepthView(DXGI_FORMAT f)
@@ -232,6 +234,24 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
         ctx->CSGetShaderResources(0, 2, oldSrv);
         ctx->CSGetUnorderedAccessViews(0, 2, oldUav);
         ctx->UpdateSubresource(g11.cb, 0, nullptr, &c, 0, 0);
+        // A texture still bound as Unity's render target (the last Blit into it: URP 12's motion copy) is read as
+        // nothing by the dispatch (D3D11 drops the shader view): no render targets during it, Unity's put back after.
+        ID3D11RenderTargetView* oldRtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] {};
+        ID3D11DepthStencilView* oldDsv = nullptr;
+        ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldRtv, &oldDsv);
+        static bool toldBound; // render thread
+        for (ID3D11RenderTargetView* v : oldRtv)
+        {
+            ID3D11Resource* r = nullptr;
+            if (v)
+                v->GetResource(&r);
+            if (r && (r == mv || r == depth) && !toldBound && (toldBound = true))
+                Log("motion vector rebuild: its %s input was still Unity's render target, unbound for the rebuild",
+                    r == mv ? "motion" : "depth");
+            if (r)
+                r->Release();
+        }
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
         ID3D11ShaderResourceView* srv[2] = { depthSrv, mvSrv };
         ID3D11UnorderedAccessView* uav[2] = { o->mvUav11, o->depthUav11 };
         ctx->CSSetShader(g11.cs, nullptr, 0);
@@ -243,6 +263,12 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
         ctx->CSSetConstantBuffers(0, 1, &oldCb);
         ctx->CSSetShaderResources(0, 2, oldSrv);
         ctx->CSSetUnorderedAccessViews(0, 2, oldUav, nullptr);
+        ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldRtv, oldDsv);
+        for (ID3D11RenderTargetView* v : oldRtv)
+            if (v)
+                v->Release();
+        if (oldDsv)
+            oldDsv->Release();
         for (IUnknown* u : { static_cast<IUnknown*>(oldCs), static_cast<IUnknown*>(oldCb),
                              static_cast<IUnknown*>(oldSrv[0]), static_cast<IUnknown*>(oldSrv[1]),
                              static_cast<IUnknown*>(oldUav[0]), static_cast<IUnknown*>(oldUav[1]) })
@@ -474,6 +500,86 @@ bool IsRebuiltInput(const void* native)
     return false;
 }
 
+// Diagnosis, once (D3D11, render thread): what URP 12's motion pass left in the rebuild's input
+// (ObjectMotion) and what the rebuild made of it, in pixels: kept pixels hold URP's value less the jitter fix, the
+// others the rebuilt camera motion; where they differ, how far URP's camera motion is from the rebuild's.
+static bool ReadRg16(ID3D11Resource* tex, std::vector<float>& out, UINT& w, UINT& h)
+{
+    D3D11_TEXTURE2D_DESC d {};
+    static_cast<ID3D11Texture2D*>(tex)->GetDesc(&d);
+    if (d.Format != DXGI_FORMAT_R16G16_FLOAT && d.Format != DXGI_FORMAT_R16G16_TYPELESS)
+        return false;
+    ID3D11Device* device = nullptr;
+    tex->GetDevice(&device);
+    ID3D11DeviceContext* ctx = nullptr;
+    device->GetImmediateContext(&ctx);
+    D3D11_TEXTURE2D_DESC s = d;
+    s.Usage = D3D11_USAGE_STAGING, s.BindFlags = 0, s.CPUAccessFlags = D3D11_CPU_ACCESS_READ, s.MiscFlags = 0;
+    s.MipLevels = 1, s.ArraySize = 1;
+    ID3D11Texture2D* staging = nullptr;
+    D3D11_MAPPED_SUBRESOURCE m {};
+    bool ok = false;
+    if (SUCCEEDED(device->CreateTexture2D(&s, nullptr, &staging)))
+    {
+        ctx->CopySubresourceRegion(staging, 0, 0, 0, 0, tex, 0, nullptr);
+        if ((ok = SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))))
+        {
+            auto half = [](uint16_t v) -> float
+            {
+                uint32_t sign = (v & 0x8000u) << 16, e = (v >> 10) & 0x1F, man = v & 0x3FF;
+                if (e == 0) // zero or subnormal
+                    return (sign ? -1.0f : 1.0f) * static_cast<float>(man) * (1.0f / 16777216.0f);
+                uint32_t bits = sign | (e == 31 ? 0x7F800000u | (man << 13) : ((e + 112) << 23) | (man << 13));
+                float f;
+                memcpy(&f, &bits, sizeof f);
+                return f;
+            };
+            w = d.Width, h = d.Height;
+            out.clear();
+            for (UINT y = 0; y < h; y += 4)
+                for (UINT x = 0; x < w; x += 4)
+                {
+                    const uint8_t* row = static_cast<const uint8_t*>(m.pData) + y * m.RowPitch;
+                    auto* px = reinterpret_cast<const uint16_t*>(row) + x * 2;
+                    out.push_back(half(px[0]) * static_cast<float>(w));
+                    out.push_back(half(px[1]) * static_cast<float>(h));
+                }
+            ctx->Unmap(staging, 0);
+        }
+        staging->Release();
+    }
+    ctx->Release();
+    device->Release();
+    return ok;
+}
+
+static void LogUrpMotion(ID3D11Resource* in, ID3D11Resource* out, const Frame& f)
+{
+    static unsigned calls; // render thread: once, ~10 s in (past the menu's camera)
+    if (++calls != 600)
+        return;
+    std::vector<float> a, b;
+    UINT w = 0, h = 0, w2 = 0, h2 = 0;
+    if (!ReadRg16(in, a, w, h) || !ReadRg16(out, b, w2, h2) || a.size() != b.size())
+        return Log("URP 12 motion: input / output not read");
+    float fx = f.rebuild.fix[0] * static_cast<float>(w), fy = f.rebuild.fix[1] * static_cast<float>(h);
+    unsigned kept = 0, count = 0;
+    double ix = 0, iy = 0, ox = 0, oy = 0, dx = 0, dy = 0, dmax = 0;
+    for (size_t i = 0; i < a.size(); i += 2)
+    {
+        float ux = a[i] - fx, uy = a[i + 1] - fy; // URP's value less the jitter fix
+        count++, ix += ux, iy += uy, ox += b[i], oy += b[i + 1];
+        if (std::fabs(ux - b[i]) < 0.01f && std::fabs(uy - b[i + 1]) < 0.01f)
+            kept++;
+        dx += ux - b[i], dy += uy - b[i + 1];
+        dmax = (std::max)(dmax, static_cast<double>(std::hypot(ux - b[i], uy - b[i + 1])));
+    }
+    double n = count ? count : 1;
+    Log("URP 12 motion %ux%u: URP's less the jitter fix (%.3f,%.3f) mean %.3f,%.3f px; rebuilt mean %.3f,%.3f px; "
+        "%.1f%% the same (kept or agreeing); URP's minus rebuilt mean %.3f,%.3f px, max %.2f px",
+        w, h, fx, fy, ix / n, iy / n, ox / n, oy / n, 100.0 * kept / n, dx / n, dy / n, dmax);
+}
+
 // Render thread, in an event recorded where URP's depth and motion vectors are current (its TAA pass): `f`'s depth
 // and motion vectors are swapped for textures of ours. False (Vulkan, an unsupported format, an API failure) leaves
 // them as they were.
@@ -490,9 +596,12 @@ bool RebuildInputs(Frame& f)
     if (!f.rebuild.on)
         c.p1[3] = -1.0f; // a plain copy
     c.width = f.init.inW, c.height = f.init.inH, c.keepObjects = f.rebuild.keepObjects;
+    memcpy(c.fix, f.rebuild.fix, sizeof f.rebuild.fix);
     bool ok = api == 11   ? Rebuild11(f, static_cast<ID3D11Resource*>(depth), static_cast<ID3D11Resource*>(mv), c)
               : api == 12 ? Rebuild12(f, static_cast<ID3D12Resource*>(depth), static_cast<ID3D12Resource*>(mv), c)
                           : false;
+    if (ok && api == 11 && f.rebuild.keepObjects && f.rebuild.fix[2] > 0) // URP 12's motion pass (ObjectMotion)
+        LogUrpMotion(static_cast<ID3D11Resource*>(mv), static_cast<ID3D11Resource*>(f.mv), f);
     static bool logged; // render thread
     if (!logged && (logged = true))
         Log("motion vector rebuild: %s%s",

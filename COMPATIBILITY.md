@@ -56,6 +56,7 @@ it works or not.
 | Oxygen Not Included | No (DLAA) | Automatic | DX11 | Works, but not recommended due to artstyle changes, Reflex works |
 | PEAK | Yes | STP, or TAA with Force TAA | DX11, DX12, Vulkan | |
 | Pools | Yes | DLSS, FSR or TAA | DX11 | |
+| POSTAL: Brain Damaged | No (DLAA) | Force TAA | DX11 | Turn on `ObjectMotion` (experimental) so enemies and other moving things get their own motion instead of smearing |
 | Prince of Persia: The Lost Crown | No (DLAA) | Automatic | DX11 | Relies on Camera MVs due to old engine version (ML upscalers deal with it), Reflex works |
 | Prodeus | No (DLAA) | Force TAA | DX11 | Some MV blob issue. Reflex works |
 | Project Warlock II | No (DLAA) | Automatic | DX11 | Reflex works |
@@ -92,7 +93,7 @@ the UI, Reflex lowers input latency. Both are off by default.
 ## Reported by players
 
 **Not working yet:**
-- Skul, POSTAL: Brain Damaged: didn't work in 0.4.8; 0.4.9 adds support for their engine version, to be retested.
+- Skul: didn't work in 0.4.8; 0.4.9 adds support for their engine version, to be retested.
 - The Last Campfire, Viscerafest: cause unknown; a report with logs would help.
 
 ## Doesn't work

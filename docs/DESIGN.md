@@ -130,6 +130,23 @@ camera motion is rebuilt from depth (objects moving on their own get none), NGX 
 so bloom and grading follow as before. Cameras with post-processing only (the hook point); D3D11 / D3D12 (the
 rebuild).
 
+ObjectMotion (URP 12-13): URP has a motion-vector pass (MotionVectorRenderPass, built for XR Application
+SpaceWarp) that UniversalRenderer.Setup queues only when a pass asks for motion input, which no desktop game does. After
+Setup the bridge queues it for the jittered camera as URP would (MotionVectorRendering.GetMotionDataForCamera, the
+pass's Setup, EnqueuePass). It draws camera motion full-screen, then every opaque object through its ObjectMotionVectors
+shader (the previous transform, skinned meshes' previous positions) into _MotionVectorTexture, depth-tested against the
+scene depth. That texture is blitted in as the rebuild's input with keepObjects, as on URP 17. URP's matrices are the
+jittered ones, so its values carry the jitter's change since its last run: the rebuild takes it off (its NDC offset,
+from our jittered and unjittered projections), and tolerates a 0.2% error per pixel of camera motion (half-float
+storage). Kept only when URP's previous matrices are last frame's. On D3D11 the rebuild unbinds Unity's render targets
+for its dispatch: the copy's destination was still bound, and D3D11 hands a shader nothing for a texture bound as a
+render target (every value read as 0).
+
+ObjectMotion on PPv1 / PPv2 TAA: the CameraMotionVectors rebuild with keepObjects over Unity's own motion vectors
+(unjittered, so nothing to take off). Unity leaves some surfaces at exactly zero motion (Subnautica's ocean floor):
+an exact zero counts as missing and gets the rebuilt camera motion; a computed object motion is almost never exactly
+zero.
+
 ### URP 14-16 TAA upscaling
 
 _Source: urp.cpp, before Vec2 / g_urpUp_
@@ -291,12 +308,17 @@ _Source: hudless.cpp, before g_builtin_
 
 Built-in pipeline: the capture buffer goes on a camera once (Unity keeps it with the camera):
   the scene camera: Camera.main, or a screen camera drawn after it without the UI layer in its culling mask (a
-  first-person weapon camera with image effects of its own: Turbo Overkill); without Camera.main the screen camera
+  first-person weapon camera with image effects of its own: Turbo Overkill) and before the first UI-only camera after
+  the main one (Subnautica's ImguiCamera draws after its UI camera: captured after it, the frame held the UI);
+  without Camera.main the screen camera
   drawn last that is not UI-only (The Long Dark in-game: CameraGlobalRT draws its padded texture to the screen, an
   NGUI camera on the UI layer draws on top);
   when a UI-only screen camera draws after the scene camera, the start of that camera (The Long Dark: the scene
   camera reaches the screen only after its AfterEverything, which still holds the last frame, UI included);
   otherwise the end of the scene camera, after its image effects.
+At a UI camera's start an HDR game's frame is in the cameras' shared float target, which Unity encodes to sRGB only in
+its final blit to the screen: in linear colour space (Subnautica) the capture is encoded the same way (srgbencode.hlsl,
+D3D11), else it came out dark against the screen OptiScaler composites with.
 
 ### Reflex player loop steps
 

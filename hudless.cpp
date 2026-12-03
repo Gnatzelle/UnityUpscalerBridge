@@ -5,6 +5,7 @@
 // How it works: docs/DESIGN.md, "Hudless capture points".
 #include "bridge.h"
 #include <dxgi1_4.h>
+#include "srgbencode_cs.h" // kSrgbEncodeCs: srgbencode.hlsl, compiled by build.bat
 
 namespace
 {
@@ -219,6 +220,71 @@ void CaptureD3D12(Slot& slot)
 }
 
 std::atomic<bool> g_fromBoundTarget; // built-in: capturing at a UI camera's start
+std::atomic<bool> g_linearSpace;     // built-in: QualitySettings.activeColorSpace is linear
+
+// Linear values (a linear-space game's HDR float target) encoded to sRGB into `own`, as Unity's final blit to the
+// screen encodes them; false: not done (the caller copies as is). Unity's compute state is put back.
+bool EncodeSrgb11(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* src, ID3D11Texture2D* own,
+                  UINT w, UINT h)
+{
+    static ID3D11ComputeShader* cs; // render thread
+    static ID3D11Device* csDevice;
+    static bool failed;
+    if (csDevice != device)
+    {
+        if (cs)
+            cs->Release(), cs = nullptr;
+        csDevice = device;
+        failed = FAILED(device->CreateComputeShader(kSrgbEncodeCs, sizeof(kSrgbEncodeCs), nullptr, &cs));
+        if (failed)
+            Log("Hudless: the sRGB encode shader failed to compile on this device, copying as is");
+    }
+    if (failed)
+        return false;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv {};
+    sv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    sv.Texture2D.MipLevels = 1;
+    ID3D11ShaderResourceView* srv = nullptr;
+    ID3D11UnorderedAccessView* uav = nullptr;
+    bool ok = SUCCEEDED(device->CreateShaderResourceView(src, &sv, &srv)) &&
+              SUCCEEDED(device->CreateUnorderedAccessView(own, nullptr, &uav));
+    if (ok)
+    {
+        // The source is the render target bound right now: D3D11 hands a shader nothing for it while it stays bound
+        ID3D11RenderTargetView* oldRtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] {};
+        ID3D11DepthStencilView* oldDsv = nullptr;
+        context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldRtv, &oldDsv);
+        ID3D11ComputeShader* oldCs = nullptr;
+        ID3D11ShaderResourceView* oldSrv = nullptr;
+        ID3D11UnorderedAccessView* oldUav = nullptr;
+        context->CSGetShader(&oldCs, nullptr, nullptr);
+        context->CSGetShaderResources(0, 1, &oldSrv);
+        context->CSGetUnorderedAccessViews(0, 1, &oldUav);
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        context->CSSetShader(cs, nullptr, 0);
+        context->CSSetShaderResources(0, 1, &srv);
+        context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+        context->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+        ID3D11ShaderResourceView* noSrv = nullptr;
+        context->CSSetShaderResources(0, 1, &noSrv); // unbound before the source goes back to being a target
+        context->CSSetShader(oldCs, nullptr, 0);
+        context->CSSetUnorderedAccessViews(0, 1, &oldUav, nullptr);
+        context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldRtv, oldDsv);
+        context->CSSetShaderResources(0, 1, &oldSrv);
+        for (IUnknown* u : { static_cast<IUnknown*>(oldCs), static_cast<IUnknown*>(oldSrv),
+                             static_cast<IUnknown*>(oldUav), static_cast<IUnknown*>(oldDsv) })
+            if (u)
+                u->Release();
+        for (ID3D11RenderTargetView* v : oldRtv)
+            if (v)
+                v->Release();
+    }
+    if (srv)
+        srv->Release();
+    if (uav)
+        uav->Release();
+    return ok;
+}
 
 // source: a pipeline's own capture texture (AddRef'd; a render texture, so upside down), else Unity's screen.
 void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
@@ -291,8 +357,11 @@ void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
         return context->Release(), Skip("no D3D11 swap chain, and the backbuffer is not bound after the pipeline");
     D3D11_TEXTURE2D_DESC want;
     back->GetDesc(&want);
-    want.BindFlags = D3D11_BIND_SHADER_RESOURCE, want.MiscFlags = 0, want.Usage = D3D11_USAGE_DEFAULT,
-    want.CPUAccessFlags = 0;
+    // A linear-space game's HDR float target (the UI camera's start): linear values, encoded to sRGB on the way
+    bool encode = flipped && !source && g_linearSpace && g_opt.hudlessSrgb &&
+                  (want.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS || want.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+    want.BindFlags = D3D11_BIND_SHADER_RESOURCE | (encode ? D3D11_BIND_UNORDERED_ACCESS : 0u), want.MiscFlags = 0,
+    want.Usage = D3D11_USAGE_DEFAULT, want.CPUAccessFlags = 0;
     // A typeless source (a camera's HDR target) gets its typed twin, so OptiScaler can view ours; CopyResource allows
     // it.
     switch (want.Format)
@@ -319,7 +388,8 @@ void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
     D3D11_TEXTURE2D_DESC have {};
     if (own)
         own->GetDesc(&have);
-    if (!own || have.Width != want.Width || have.Height != want.Height || have.Format != want.Format)
+    if (!own || have.Width != want.Width || have.Height != want.Height || have.Format != want.Format ||
+        have.BindFlags != want.BindFlags)
     {
         Retire(slot.texture, g_renderFrame + 4), slot.texture = own = nullptr;
         if (FAILED(device->CreateTexture2D(&want, nullptr, &own)))
@@ -328,7 +398,13 @@ void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
         sprintf_s(g_lastDesc, "D3D11 %ux%u format %d", want.Width, want.Height, want.Format);
         Log("Hudless: %s texture %p created", g_lastDesc, static_cast<void*>(own));
     }
-    context->CopyResource(own, back);
+    bool encoded = encode && EncodeSrgb11(device, context, back, own, want.Width, want.Height);
+    if (!encoded)
+        context->CopyResource(own, back);
+    static bool toldEncode; // render thread
+    if (encode && !toldEncode && (toldEncode = true))
+        Log("Hudless: linear colour space, the HDR target %s", encoded ? "encoded to sRGB as Unity's final blit does"
+                                                                         : "copied as is (sRGB encode failed)");
     back->Release();
     context->Release();
     slot.frame = g_renderFrame, slot.flipped = flipped, g_captures++, g_problem = nullptr;
@@ -557,8 +633,8 @@ void AttachCapture()
     {
         void* camera;
         float depth;
-    } ui[16];
-    int uis = 0;
+    } ui[16], others[16]; // UI-only cameras; the other screen cameras
+    int uis = 0, otherCount = 0;
     if (auto* array = CallManaged<uint8_t*>(g_builtin.all))
     {                                                            // enabled cameras
         size_t count = *reinterpret_cast<size_t*>(array + 0x18); // managed array: length +0x18, elements +0x20
@@ -587,12 +663,19 @@ void AttachCapture()
             }
             // A camera drawing after the main one without the UI layer is still the scene (a first-person weapon
             // camera with image effects of its own: Turbo Overkill); one that also draws UI is not.
-            else if ((!main || !(mask & kUiLayer)) && (!scene || depth > sceneDepth))
-            {
-                scene = c, sceneDepth = depth;
-            }
+            else if ((!main || !(mask & kUiLayer)) && otherCount < 16)
+                others[otherCount++] = { c, depth };
         }
     }
+    // ... unless it draws after a UI camera: an overlay of its own (Subnautica's ImguiCamera, depth 4, after its UI
+    // camera at 2; captured after it, the frame held the UI)
+    float firstUi = 1e30f;
+    for (int i = 0; i < uis; ++i)
+        if (!main || ui[i].depth > sceneDepth)
+            firstUi = (std::min)(firstUi, ui[i].depth);
+    for (int i = 0; i < otherCount; ++i)
+        if (others[i].depth < firstUi && (!scene || others[i].depth > sceneDepth))
+            scene = others[i].camera, sceneDepth = others[i].depth;
     g_builtin.scene = main;
     if (!scene)
         return Skip("no main camera, and no other camera draws to the screen");
@@ -607,7 +690,8 @@ void AttachCapture()
     g_fromBoundTarget = pick.event == kBeforeForwardOpaque;
     static Managed space = FindManaged("UnityEngine", "QualitySettings", "get_activeColorSpace", 0,
                                        "UnityEngine.QualitySettings::get_activeColorSpace");
-    Log("Hudless: color space %s", !space.found() ? "?" : CallManaged<int>(space) == 1 ? "linear" : "gamma");
+    g_linearSpace = space.found() && CallManaged<int>(space) == 1;
+    Log("Hudless: color space %s", !space.found() ? "?" : g_linearSpace ? "linear" : "gamma");
     char name[64], sceneName[64];
     if (pick.event == kBeforeForwardOpaque)
         Log("Hudless: capture at the start of UI camera %s, after scene camera %s%s", CameraName(pick.camera, name),

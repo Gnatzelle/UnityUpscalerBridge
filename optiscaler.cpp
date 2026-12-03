@@ -13,13 +13,15 @@ enum : unsigned
     kOverlayUi = 2,
     kCameraMv = 4,
     kInstanceMv = 8,
-    kGroundBody = 16
+    kGroundBody = 16,
+    kObjectMotion = 32
 };
 static const struct GameDefaults
 {
     const wchar_t* exe;
     unsigned
-        on; // options turned on: ForceTaa, UrpOverlayUi, CameraMotionVectors, InstanceMotionVectors, GroundBodyMotion
+        on; // options turned on: ForceTaa, UrpOverlayUi, CameraMotionVectors, InstanceMotionVectors, GroundBodyMotion,
+            // ObjectMotion
     const char *ppMotionVectors, *ppDepth; // nullptr: Unity's
 } kGames[] = {
     // The Long Dark: own merged world + weapon motion vectors and depth (CameraGlobalRT)
@@ -47,8 +49,11 @@ static const struct GameDefaults
     // Outer Wilds: built-in + PPv1 (old, its TAA not reachable), no TAA option, no motion vectors from Unity: the
     // rebuild follows the planet the player stands on
     { L"OuterWilds.exe", kForceTaa | kGroundBody },
-    // Subnautica: PPv1 with its TAA off; camera motion rebuilt from depth
-    { L"Subnautica.exe", kForceTaa | kCameraMv },
+    // Subnautica: PPv1 with its TAA off; camera motion rebuilt from depth (Unity leaves the ocean floor at zero
+    // motion), Unity's object motion kept over it
+    { L"Subnautica.exe", kForceTaa | kCameraMv | kObjectMotion },
+    // POSTAL: Brain Damaged: URP 12 without TAA; URP's own motion-vector pass gives enemies and gibs their motion
+    { L"POSTAL Brain Damaged.exe", kObjectMotion },
 };
 static const GameDefaults* g_gameDefaults;
 
@@ -77,6 +82,8 @@ void ApplyGameDefaults()
                 g_opt.instanceMotionVectors = true;
             if (g.on & kGroundBody)
                 g_opt.groundBodyMotion = true;
+            if (g.on & kObjectMotion)
+                g_opt.objectMotion = true;
         }
 }
 
@@ -107,11 +114,11 @@ static void LoadOwnIni()
     ReadOptions(ini, section);
     Log("options from %ls (over OptiScaler's): BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, "
         "JitterTransparents %d, UrpRenderScale %.2f, UrpStackTaa %d, UrpOverlayUi %d, CameraMotionVectors %d, "
-        "GroundBodyMotion %d, ReactiveMask %d, Reflex %d, Hudless %d",
+        "ObjectMotion %d, GroundBodyMotion %d, ReactiveMask %d, Reflex %d, Hudless %d",
         ini, g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load(),
         g_opt.jitterTransparents.load(), g_opt.urpRenderScale.load(), g_opt.urpStackTaa.load(),
-        g_opt.urpOverlayUi.load(), g_opt.cameraMotionVectors.load(), g_opt.groundBodyMotion.load(),
-        g_opt.reactiveMask.load(), g_opt.reflex.load(), g_opt.hudless.load());
+        g_opt.urpOverlayUi.load(), g_opt.cameraMotionVectors.load(), g_opt.objectMotion.load(),
+        g_opt.groundBodyMotion.load(), g_opt.reactiveMask.load(), g_opt.reflex.load(), g_opt.hudless.load());
 }
 
 void LoadOptions()
@@ -125,12 +132,13 @@ void LoadOptions()
     if (g_gameDefaults && !logged && (logged = true))
         Log("game defaults for %ls: PpMotionVectors %s, PpDepth %s, ForceTaa %d, UrpOverlayUi %d, CameraMotionVectors "
             "%d, "
-            "GroundBodyMotion %d (now %s, %s, %d, %d, %d, %d)",
+            "GroundBodyMotion %d, ObjectMotion %d (now %s, %s, %d, %d, %d, %d, %d)",
             g_gameDefaults->exe, g_gameDefaults->ppMotionVectors ? g_gameDefaults->ppMotionVectors : "Unity's",
             g_gameDefaults->ppDepth ? g_gameDefaults->ppDepth : "Unity's", !!(g_gameDefaults->on & kForceTaa),
             !!(g_gameDefaults->on & kOverlayUi), !!(g_gameDefaults->on & kCameraMv),
-            !!(g_gameDefaults->on & kGroundBody), g_opt.ppMotionVectors, g_opt.ppDepth, g_opt.forceTaa.load(),
-            g_opt.urpOverlayUi.load(), g_opt.cameraMotionVectors.load(), g_opt.groundBodyMotion.load());
+            !!(g_gameDefaults->on & kGroundBody), !!(g_gameDefaults->on & kObjectMotion), g_opt.ppMotionVectors,
+            g_opt.ppDepth, g_opt.forceTaa.load(), g_opt.urpOverlayUi.load(), g_opt.cameraMotionVectors.load(),
+            g_opt.groundBodyMotion.load(), g_opt.objectMotion.load());
 }
 
 // The bridge's keys from one ini section; a missing key or "auto" leaves the option as it is.
@@ -156,10 +164,12 @@ static void ReadOptions(const wchar_t* ini, const wchar_t* section)
     get(L"UrpOverlayUi", g_opt.urpOverlayUi);
     get(L"CameraMotionVectors", g_opt.cameraMotionVectors);
     get(L"InstanceMotionVectors", g_opt.instanceMotionVectors);
+    get(L"ObjectMotion", g_opt.objectMotion);
     get(L"GroundBodyMotion", g_opt.groundBodyMotion);
     get(L"ReactiveMask", g_opt.reactiveMask);
     get(L"Reflex", g_opt.reflex);
     get(L"Hudless", g_opt.hudless);
+    get(L"HudlessSrgb", g_opt.hudlessSrgb);
     wchar_t scale[32];
     GetPrivateProfileStringW(section, L"UrpRenderScale", L"auto", scale, 32, ini);
     if (_wcsicmp(scale, L"auto") != 0 && scale[0])
@@ -479,11 +489,12 @@ static void DrawStatusTab(void*)
            "maps world units to screen pixels; others stay at render scale.\n"
            "Unticked: the UI renders at render scale with the scene.");
     if (Urp10TaaHooked())
-    { // nothing to choose: URP 10-13 renders no motion vectors, the rebuild is the only motion
+    { // camera motion: nothing to choose, URP 10-13 renders no motion vectors and the rebuild is the only motion
         a.TextDisabled("Camera motion vectors: rebuilt from depth (URP 10-13 has none)");
         a.ItemTooltip("URP before 14 renders no motion vectors, so the bridge's own TAA\n"
                       "always rebuilds camera motion from depth (D3D11 / D3D12).\n"
-                      "Objects moving on their own get camera motion only.");
+                      "Objects moving on their own get camera motion only,\n"
+                      "unless URP 12-13's motion pass is turned on below.");
     }
     else if (Urp17TaaHooked() || Ppv1RebuildAvailable() ||
              Ppv2RebuildAvailable()) // URP 17's render-graph TAA, PPv1's, PPv2's
@@ -495,6 +506,17 @@ static void DrawStatusTab(void*)
                "with the option below).\n"
                "Unticked: the game's motion vectors (URP 17: rebuilt only for the\n"
                "most distant pixels of cameras with a far plane 100 000x the near).");
+    // Camera motion rebuilt from depth, objects' own kept: URP 12-13's motion pass, or Unity's for PPv1 / PPv2
+    toggle("Object motion over rebuilt camera motion (URP 12-13 / PPv1 / PPv2)", g_opt.objectMotion, "ObjectMotion",
+           Urp10ObjectMotionAvailable() || Ppv1RebuildAvailable() || Ppv2RebuildAvailable(),
+           "Ticked: camera motion is rebuilt from depth for every pixel and\n"
+           "objects moving on their own keep their motion (D3D11 / D3D12).\n"
+           "URP 12-13: from URP's own motion pass (made for XR, never run on\n"
+           "desktop; experimental: cut-out materials move as whole quads).\n"
+           "PPv1 / PPv2: from Unity's motion vectors, where an exact zero\n"
+           "counts as missing (surfaces Unity leaves without motion).\n"
+           "Unticked: URP 10-13: camera motion only; PPv1 / PPv2: as the\n"
+           "option above decides.");
     if (Urp17TaaHooked())
     {
         toggle("Object motion for instanced draws (URP 17)", g_opt.instanceMotionVectors, "InstanceMotionVectors",
@@ -557,6 +579,12 @@ static void DrawStatusTab(void*)
            "OptiScaler's frame generation (Opti.Hudless), so the UI is not\n"
            "smeared in generated frames. Needs an OptiScaler that reads it.\n"
            "Unticked: no copy.");
+    toggle("Hudless: encode a linear HDR capture to sRGB", g_opt.hudlessSrgb, "HudlessSrgb", g_opt.hudless,
+           "Built-in pipeline in linear colour space, captured from the cameras'\n"
+           "HDR target at the UI camera's start (Subnautica; D3D11).\n"
+           "Ticked: encoded to sRGB as Unity's final blit to the screen does,\n"
+           "so it matches the screen.\n"
+           "Unticked: copied as is (looks dark if the game's frame is linear).");
     HudlessStatus(line, sizeof line);
     a.TextDisabled(line);
 
@@ -604,11 +632,13 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
     g_opt.reactiveMask = api->GetBool(plugin, "ReactiveMask", false);
     g_opt.reflex = api->GetBool(plugin, "Reflex", false);
     g_opt.hudless = api->GetBool(plugin, "Hudless", false);
+    g_opt.hudlessSrgb = api->GetBool(plugin, "HudlessSrgb", true);
     g_opt.urpRenderScale = ClampRenderScale(api->GetFloat(plugin, "UrpRenderScale", 1.0f));
     g_opt.urpStackTaa = api->GetBool(plugin, "UrpStackTaa", true);
     g_opt.urpOverlayUi = api->GetBool(plugin, "UrpOverlayUi", g_opt.urpOverlayUi); // a per-game default may have set it
     g_opt.cameraMotionVectors = api->GetBool(plugin, "CameraMotionVectors", g_opt.cameraMotionVectors);
     g_opt.instanceMotionVectors = api->GetBool(plugin, "InstanceMotionVectors", g_opt.instanceMotionVectors);
+    g_opt.objectMotion = api->GetBool(plugin, "ObjectMotion", g_opt.objectMotion); // a per-game default may have set it
     g_opt.groundBodyMotion = api->GetBool(plugin, "GroundBodyMotion", g_opt.groundBodyMotion);
     for (auto [key, out] :
          { std::pair<const char*, char*> { "PpMotionVectors", g_opt.ppMotionVectors }, { "PpDepth", g_opt.ppDepth } })

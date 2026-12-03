@@ -226,7 +226,7 @@ static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* met
                0 };
     // CameraMotionVectors: PPv2 records its TAA while the camera is jittered (OnPreCull set it, OnPostRender resets
     // it).
-    if (g_opt.cameraMotionVectors && f.key)
+    if ((g_opt.cameraMotionVectors || g_opt.objectMotion) && f.key)
         PpCaptureMatrices(const_cast<void*>(f.key));
     PpFillRebuild(f, const_cast<void*>(f.key), "PPv2");
     if (g_pp.copy)

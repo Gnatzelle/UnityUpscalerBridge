@@ -9,4 +9,5 @@
 *.7z
 *.map
 mvrebuild_cs.h
+srgbencode_cs.h
 __pycache__/

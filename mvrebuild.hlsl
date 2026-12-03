@@ -13,6 +13,8 @@ cbuffer Constants : register(b0) {
     float4 M0, M1, M2;  // current view -> previous view, rows 0-2
     float4 Q0, Q1, Q3;  // previous GPU projection (no jitter), rows 0, 1 and 3
     uint width, height, keepObjects, unused;  // keepObjects: URP's value stays where it reads as object motion
+    float4 Fix;  // xy: taken off URP's value (URP 12: the jitter it bakes in); z: tolerance per pixel of camera motion;
+                 // w: 1 = an exact zero is missing motion (Unity's own on some surfaces), never kept
 };
 
 Texture2D<float> Depth : register(t0);
@@ -24,7 +26,8 @@ RWTexture2D<float> OutDepth : register(u1);
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= width || id.y >= height) return;
     float z = Depth[id.xy];
-    float2 mv = Motion[id.xy];
+    float2 raw = Motion[id.xy];
+    float2 mv = raw - Fix.xy;
     if (z < P1.w) {
         float2 uv = (float2(id.xy) + 0.5) / float2(width, height);
         float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);  // D3D viewport: v grows downwards
@@ -42,9 +45,12 @@ void main(uint3 id : SV_DispatchThreadID) {
         // URP's own value is either its camera motion (within a few thousandths of a pixel of this one, or off by
         // thousands of pixels where its reconstruction breaks down) or an object's own motion from its MotionVectors
         // pass. Within 0.05 pixel of the camera motion it is the former; beyond 256 pixels it is broken; in between it
-        // is an object moving (zoomed out, belt items move well under a pixel per frame).
-        float off = length((mv - camera) * float2(width, height));
-        if (!keepObjects || off <= 0.05 || off >= 256.0) mv = camera;
+        // is an object moving (zoomed out, belt items move well under a pixel per frame). URP 12 stores its camera
+        // motion in half floats: off by a fraction of a pixel per few hundred moved (Fix.z).
+        float2 size = float2(width, height);
+        float off = length((mv - camera) * size);
+        bool missing = Fix.w > 0.0 && all(raw == 0.0);
+        if (!keepObjects || missing || off <= 0.05 + Fix.z * length(camera * size) || off >= 256.0) mv = camera;
     }
     OutMotion[id.xy] = mv;
     OutDepth[id.xy] = z;

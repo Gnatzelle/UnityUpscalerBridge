@@ -484,11 +484,12 @@ void PpCaptureMatrices(void* camera)
     g_ppMv.captured = camera;
 }
 
-// As built-in TAA's rebuild: every pixel gets camera motion only (objects moving on their own get none). `always`: the
-// path has no motion vectors of its own (URP 10-13), so the option does not decide.
+// As built-in TAA's rebuild: every pixel gets camera motion only (objects moving on their own get none), or with
+// ObjectMotion the game's own value where it reads as an object's motion (exact zeros count as missing). `always`: the
+// path has no motion vectors of its own (URP 10-13), so the options do not decide.
 void PpFillRebuild(Frame& f, void* camera, const char* label, bool always)
 {
-    if (!camera || camera != g_ppMv.captured || !(g_opt.cameraMotionVectors || always) ||
+    if (!camera || camera != g_ppMv.captured || !(g_opt.cameraMotionVectors || g_opt.objectMotion || always) ||
         (Renderer() != kRendererD3D11 && Renderer() != kRendererD3D12))
     {
         if (camera != g_ppMv.captured)
@@ -505,11 +506,16 @@ void PpFillRebuild(Frame& f, void* camera, const char* label, bool always)
             prevShifted[r][c] += g_ppMv.projJittered[r][c] - g_ppMv.proj[r][c];
     if (FillRebuild(f.rebuild, g_ppMv.projJittered, g_ppMv.view, prevShifted, g_ppMv.prevView, 2.0f))
     {
+        bool keep = !always && g_opt.objectMotion; // Unity's own motion: unjittered, nothing to take off
+        f.rebuild.keepObjects = keep, f.rebuild.fix[3] = keep ? 1.0f : 0.0f;
         static const char* told[2]; // main thread: once per label
         if (told[0] != label && told[1] != label)
         {
             (told[0] ? told[1] : told[0]) = label;
-            Log("%s TAA: camera motion rebuilt from depth%s", label, always ? "" : " (CameraMotionVectors)");
+            Log("%s TAA: camera motion rebuilt from depth%s", label,
+                always ? ""
+                : keep ? ", the game's own kept where it reads as an object's motion (ObjectMotion)"
+                       : " (CameraMotionVectors)");
         }
     }
     memcpy(g_ppMv.prevProj, g_ppMv.proj, sizeof(Mat4)), memcpy(g_ppMv.prevView, g_ppMv.view, sizeof(Mat4));

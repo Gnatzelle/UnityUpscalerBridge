@@ -26,11 +26,23 @@ static struct
     uint32_t jw, jh;
     unsigned index;
     bool hdr;
-    void *in, *out, *depth, *mvDummy, *cmd;
+    void *in, *out, *depth, *mv, *cmd; // mv: URP 12's motion copied in (ObjectMotion)
     uintptr_t inHandle, outHandle, depthHandle, mvHandle, cmdHandle;
     uint32_t texW, texH;
     bool cocoon;      // COCOON's compositor hooked: the upscale runs there, not in URP's post-processing
     void* compositor; // main thread: the camera COCOON's compositor ran for last, the one on screen
+    // ObjectMotion (URP 12-13): URP's own motion-vector pass, built for XR and never queued on desktop, queued for
+    // the jittered camera after the renderer's Setup; its objects' motion is kept where the rebuild finds it
+    void (*origSetup)(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method);
+    size_t mvPass, cdSize; // UniversalRenderer.m_MotionVectorPass; CameraData's size (passed by value)
+    Managed mvInstance, mvData, mvSetup, enqueue;
+    int mvTexId;
+    bool objectMotion; // hooked
+    // main thread: the frame URP's pass was last queued for which camera, and the jitter's NDC offset then and before
+    int objFrame;
+    void* objCamera;
+    double shift[2], prevShift[2];
+    bool objPrevOk; // URP's previous matrices are last frame's: its motion spans one frame
 } g_u10;
 
 static int CameraTypeU10(void* camera) { return CallManaged<int>(g_u10.type, camera); }
@@ -273,17 +285,17 @@ static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8
 
 static bool U10Textures(uint32_t w, uint32_t h)
 {
-    if (Alive(g_u10.in) && Alive(g_u10.out) && Alive(g_u10.depth) && Alive(g_u10.mvDummy) && g_u10.texW == w &&
+    if (Alive(g_u10.in) && Alive(g_u10.out) && Alive(g_u10.depth) && Alive(g_u10.mv) && g_u10.texW == w &&
         g_u10.texH == h)
         return true;
     FreeTexture(g_u10.in, g_u10.inHandle), FreeTexture(g_u10.out, g_u10.outHandle);
-    FreeTexture(g_u10.depth, g_u10.depthHandle), FreeTexture(g_u10.mvDummy, g_u10.mvHandle);
+    FreeTexture(g_u10.depth, g_u10.depthHandle), FreeTexture(g_u10.mv, g_u10.mvHandle);
     g_u10.in = NewTexture(w, h, kArgbHalf, false, g_u10.inHandle);
     g_u10.out = NewTexture(w, h, kArgbHalf, true, g_u10.outHandle);
     g_u10.depth = NewTexture(w, h, kRFloat, false, g_u10.depthHandle);
-    g_u10.mvDummy = NewTexture(16, 16, kRgHalf, false, g_u10.mvHandle); // never read: every pixel is rebuilt
+    g_u10.mv = NewTexture(w, h, kRgHalf, false, g_u10.mvHandle);
     g_u10.texW = w, g_u10.texH = h;
-    bool ok = g_u10.in && g_u10.out && g_u10.depth && g_u10.mvDummy;
+    bool ok = g_u10.in && g_u10.out && g_u10.depth && g_u10.mv;
     Log("URP 10-13 TAA: %ux%u textures %s", w, h, ok ? "created" : "FAILED");
     return ok;
 }
@@ -326,7 +338,7 @@ static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32
         return;
     unsigned slot = g_frameIndex++ % 16;
     Frame& f = g_frames[slot];
-    f = { TextureRef(g_u10.in), TextureRef(g_u10.depth), TextureRef(g_u10.mvDummy), nullptr, TextureRef(g_u10.out) };
+    f = { TextureRef(g_u10.in), TextureRef(g_u10.depth), TextureRef(g_u10.mv), nullptr, TextureRef(g_u10.out) };
     f.key = camera;
     SetCamera(f, camera);
     f.source = source;
@@ -338,14 +350,60 @@ static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32
     PpFillRebuild(f, camera, "URP 10-13", true);
     if (!f.rebuild.on)
         return; // no camera matrices this frame: URP's frame as it is
+    // URP 12's motion pass ran for this camera this frame: its values carry the jitter's change since last frame
+    bool objects = g_u10.objCamera == camera && g_u10.objFrame == CallManaged<int>(g_u10.frameCount) && g_u10.objPrevOk;
+    if (objects)
+    {
+        f.rebuild.keepObjects = true;
+        f.rebuild.fix[0] = static_cast<float>(0.5 * (g_u10.shift[0] - g_u10.prevShift[0])); // URP's encoding:
+        f.rebuild.fix[1] = static_cast<float>(-0.5 * (g_u10.shift[1] - g_u10.prevShift[1])); // UV units, v down
+        f.rebuild.fix[2] = 0.002f;
+    }
     void* cmd = g_u10.cmd;
     ClearCommandBuffer(cmd);
     Blit(cmd, src, RtiOf(0, g_u10.in));
     Blit(cmd, depthSrc, RtiOf(0, g_u10.depth));
+    if (objects)
+        Blit(cmd, RtiOfId(g_u10.mvTexId), RtiOf(0, g_u10.mv));
     IssueRebuildEvent(cmd, &f);
     IssueNgxEvent(cmd, &f);
     Blit(cmd, RtiOf(0, g_u10.out), src);
     reinterpret_cast<void (*)(uint64_t*, void*, const MethodInfo*)>(Code(g_u10.execute))(&context, cmd, g_u10.execute);
+}
+
+// After the renderer's Setup: URP 12's motion-vector pass queued for the jittered camera, as URP queues it when a pass
+// asks for motion (UniversalRenderer.Setup). Its Execute sets the camera's MotionVectors depth mode itself.
+static void HookedU10Setup(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method)
+{
+    g_u10.origSetup(self, context, renderingData, method);
+    void* camera = renderingData ? *reinterpret_cast<void**>(renderingData + g_u10.rdCamera) : nullptr;
+    void* pass = self ? *reinterpret_cast<void**>(self + g_u10.mvPass) : nullptr;
+    if (!pass || !camera || camera != g_u10.camera || !g_opt.objectMotion || g_disabled || !g_opt.taa ||
+        g_u10.cocoon || camera != g_ppMv.captured)
+        return;
+    // shortcut: a game whose own pass already asks for motion gets URP's pass twice (same result, drawn twice); none
+    // known on desktop
+    alignas(16) uint8_t cd[1024];
+    if (g_u10.cdSize > sizeof cd)
+        return;
+    memcpy(cd, renderingData + g_u10.rdCd, g_u10.cdSize); // by value: the callee owns this copy
+    void* instance = CallManaged<void*>(g_u10.mvInstance);
+    void* data = instance ? CallManaged<void*>(g_u10.mvData, instance, camera, static_cast<void*>(cd)) : nullptr;
+    if (!data)
+        return;
+    CallManaged<void>(g_u10.mvSetup, pass, data);
+    CallManaged<void>(g_u10.enqueue, self, pass);
+    // The jitter's offset in NDC (GPU projection), as URP's matrices carry it; URP's previous matrices are those of
+    // the last time its pass ran for this camera
+    int frame = CallManaged<int>(g_u10.frameCount);
+    g_u10.objPrevOk = g_u10.objCamera == camera && g_u10.objFrame == frame - 1;
+    memcpy(g_u10.prevShift, g_u10.shift, sizeof g_u10.shift);
+    for (int r = 0; r < 2; r++)
+        g_u10.shift[r] = (g_ppMv.projJittered[r][2] - g_ppMv.proj[r][2]) / g_ppMv.proj[3][2];
+    g_u10.objCamera = camera, g_u10.objFrame = frame;
+    static bool told; // main thread
+    if (!told && (told = true))
+        Log("URP 10-13 TAA: URP's motion-vector pass queued, objects' own motion kept (ObjectMotion)");
 }
 
 static void HookedU10Execute(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method)
@@ -515,6 +573,42 @@ static void InstallCocoon()
                                    : "its compositor changed, URP 10-13 path as is");
 }
 
+// URP 12-13's motion-vector pass (absent in URP 10-11): what queueing it takes, all of it or nothing.
+static void InstallObjectMotion()
+{
+    const char* internal = "UnityEngine.Rendering.Universal.Internal";
+    void* renderer = FindClass("UnityEngine.Rendering.Universal", "UniversalRenderer");
+    void* pass = FindClass(internal, "MotionVectorRenderPass");
+    void* rendering = FindClass(internal, "MotionVectorRendering");
+    void* scriptable = FindClass("UnityEngine.Rendering.Universal", "ScriptableRenderer");
+    void* cameraData = FindClass("UnityEngine.Rendering.Universal", "CameraData");
+    if (!renderer || !pass || !rendering)
+        return; // URP 10-11
+    auto method = [](void* klass, const char* name, int params) -> Managed
+    {
+        const MethodInfo* m = klass ? il2cpp.methodFromName(klass, name, params) : nullptr;
+        return { m && !IsStub(m) ? m : nullptr, nullptr };
+    };
+    const MethodInfo* setup = il2cpp.methodFromName(renderer, "Setup", 2);
+    g_u10.mvInstance = method(rendering, "get_instance", 0);
+    g_u10.mvData = method(rendering, "GetMotionDataForCamera", 2);
+    g_u10.mvSetup = method(pass, "Setup", 1);
+    g_u10.enqueue = method(scriptable, "EnqueuePass", 1);
+    uint32_t align = 0;
+    g_u10.cdSize =
+        cameraData && il2cpp.classValueSize ? static_cast<size_t>(il2cpp.classValueSize(cameraData, &align)) : 0;
+    bool ok = setup && !IsStub(setup) && g_u10.mvInstance.found() && g_u10.mvData.found() && g_u10.mvSetup.found() &&
+              g_u10.enqueue.found() && g_u10.cdSize && g_u10.cdSize <= 1024;
+    g_u10.mvPass = FieldOffset(renderer, "m_MotionVectorPass", false, ok);
+    Managed toId = FindManaged("UnityEngine", "Shader", "PropertyToID", 1, nullptr);
+    void* name = il2cpp.stringNew ? il2cpp.stringNew("_MotionVectorTexture") : nullptr;
+    g_u10.mvTexId = toId.found() && name ? CallManaged<int>(toId, name) : 0;
+    ok = ok && g_u10.mvTexId != 0;
+    g_u10.objectMotion = ok && Hook(setup, reinterpret_cast<void*>(&HookedU10Setup), &g_u10.origSetup);
+    Log("URP 12-13 object motion: %s", g_u10.objectMotion ? "available (ObjectMotion; URP's motion-vector pass)"
+                                       : "unavailable (URP's motion-vector pass or its setup missing, stripped?)");
+}
+
 void InstallUrp10Taa(void* cameraData)
 {
     const char* ns = "UnityEngine.Rendering.Universal";
@@ -608,9 +702,10 @@ void InstallUrp10Taa(void* cameraData)
                    Hook(execute, reinterpret_cast<void*>(&HookedU10Execute), &g_u10.origExecute) &&
                    PreHook(end, &PreU10End, &g_u10.origEnd);
     if (g_u10.hooked)
-        InstallCocoon();
+        InstallCocoon(), InstallObjectMotion();
     Log("URP 10-13 Force TAA: %s",
         g_u10.hooked ? "available (ForceTaa; camera motion rebuilt from depth, D3D11 / D3D12)" : "hooks failed");
 }
 
 bool Urp10TaaHooked() { return g_u10.hooked; }
+bool Urp10ObjectMotionAvailable() { return g_u10.objectMotion; }

@@ -27,7 +27,7 @@ static void HookedPp1SetProjection(uint8_t* self, void* jitteredFunc, const Meth
     void* camera = context && g_pp1.camera != kNoField ? *reinterpret_cast<void**>(context + g_pp1.camera) : nullptr;
     if (camera && g_pp1.bridged && g_opt.taa && g_opt.jitterTransparents && !g_disabled)
         JitterTransparents(camera);
-    if (camera && g_opt.cameraMotionVectors && g_opt.taa && !g_disabled)
+    if (camera && (g_opt.cameraMotionVectors || g_opt.objectMotion) && g_opt.taa && !g_disabled)
         PpCaptureMatrices(camera);
 }
 
