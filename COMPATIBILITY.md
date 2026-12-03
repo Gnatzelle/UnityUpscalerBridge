@@ -94,7 +94,7 @@ the UI, Reflex lowers input latency. Both are off by default.
 
 **Not working yet:**
 - Skul: didn't work in 0.4.8; 0.4.9 adds support for its engine version, to be retested.
-- The Last Campfire, Viscerafest: cause unknown; a report with logs would help.
+- Viscerafest: cause unknown; a report with logs would help.
 
 ## Doesn't work
 
@@ -106,6 +106,7 @@ the UI, Reflex lowers input latency. Both are off by default.
 | Gunfire Reborn | Its render pipeline (LWRP) has no TAA to take over |
 | Ori and the Will of the Wisps | Its own renderer draws the scene in separate layers, which can't be upscaled as one image |
 | Solo Leveling: ARISE OVERDRIVE | The game's modified TAA crashes when forced on (black screen) |
+| The Last Campfire | Built for OpenGL only, which OptiScaler doesn't support; `-force-d3d11` can't help (no DirectX shaders in the build) |
 | Viewfinder | The game has no TAA and lacks the motion data TAA needs, so Force TAA can't add it |
 
 ## Not tested yet

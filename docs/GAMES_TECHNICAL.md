@@ -99,7 +99,6 @@ Not working at 0.4.8:
   found no plugin-event / native-texture API, unexplained.
 - TUNIC, Blasphemous 2: built-in pipeline, IL2CPP stripped what built-in Force TAA needs (as Disco Elysium):
   waits for engine-binding fallbacks.
-- The Last Campfire: "graphics API not supported" although it runs D3D12; needs the log.
 - Viscerafest: everything ghosts and blurs in motion (motion vectors?); needs the log.
 - Turbo Overkill: "weird inputs"; unclear whether the bridge (Reflex) or OptiScaler's menu input.
 
@@ -113,6 +112,7 @@ Not working at 0.4.8:
 | Gunfire Reborn | 2018.4 | LWRP + PPv2 | LWRP has no TAA, jitter or motion vectors; PPv2 ships with it but its TAA never runs under LWRP. |
 | Ori and the Will of the Wisps | 2018.4 | Custom SRP (Moon Studios) | Its own pipeline draws the 2.5D scene as up to 8 layers ("slices"), each with its own render target, dynamic resolution, TAA, motion vectors, FXAA and blur, then blends them into the scene: an upscaler per layer would lose the alpha the blend needs. Camera command buffers (built-in `ForceTaa`) are ignored by an SRP. Unity 2018.4 has no `GetCurrentPlayerLoopInternal` and no `RenderPipelineManager.DoRenderLoop_Internal`, so no Reflex or Hudless either |
 | Solo Leveling: ARISE OVERDRIVE | 2021.3 | URP 12 (Netmarble's, URP 14 TAA backported) | The game runs MSAA, never TAA. Forced, its own `TemporalAA.ExecutePass` (called from its `NeoPostProcessPass`) throws a NullReferenceException every frame: black screen. Force TAA stays off there (no `Hidden/Universal Render Pipeline/CameraMotionVectors`; URP 12 names it `Hidden/kMotion/...`). Its `ExecutePass` takes RenderTargetIdentifiers, not RTHandles, so the URP 14-16 path could not read its textures even with TAA running. `boot.config` has `nolog=` (remove it for a Unity log) |
+| The Last Campfire | 2018.4 | Built-in + PPv1 | `m_GraphicsAPIs` lists OpenGL Core only: OptiScaler hooks D3D11 / D3D12 / Vulkan, and `-force-d3d11` cannot pick an API whose shaders are not in the build (that run quit after 2.7 s, before Unity loaded its plugins). The earlier "runs D3D12" report was likely another build |
 
 ## Gaps
 

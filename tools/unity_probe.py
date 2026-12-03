@@ -177,6 +177,7 @@ def probe(folder):
     out.append(f'  pipeline: {pipeline}; post-processing stack: {post}')
 
     path = manager_file(data)
+    lists = []
     if path:
         with open(path, 'rb') as f:
             lists = graphics_apis(f.read())
@@ -199,6 +200,9 @@ def probe(folder):
     # The verdict, in the bridge's own summary terms
     if bitness(exe) == '32-bit':
         verdict = 'not compatible: 32-bit game (OptiScaler and the bridge are 64-bit)'
+    elif len(lists) == 1 and not any(a in lists[0] for a in ('D3D11', 'D3D12', 'Vulkan')):
+        # -force-d3d11 / -force-d3d12 only pick among the APIs the shaders were built for (The Last Campfire)
+        verdict = f'not compatible: built for {lists[0]} only, which OptiScaler does not hook (D3D11 / D3D12 / Vulkan)'
     elif 'legacy' in backend:
         verdict = ("not compatible yet: Unity's legacy Mono runtime (mono.dll); the bridge needs IL2CPP or "
                    "MonoBleedingEdge's mono-2.0-bdwgc.dll")
@@ -210,7 +214,7 @@ def probe(folder):
         verdict = 'not compatible: LWRP has no TAA, jitter or motion vectors'
     elif urp and not urp_taa:
         verdict = ("likely: the bridge's own TAA for URP 10-13 via Force TAA (main camera with post-processing on, "
-                   'D3D11 / D3D12; moving objects get camera motion only)')
+                   'D3D11 / D3D12; moving objects get camera motion only, their own with ObjectMotion on URP 12-13)')
     elif urp:
         verdict = 'likely: URP TAA (turn it on in the game, or Force TAA)'
     elif ppv1_old:
