@@ -56,7 +56,7 @@ it works or not.
 | Oxygen Not Included | No (DLAA) | Automatic | DX11 | Works, but not recommended due to artstyle changes, Reflex works |
 | PEAK | Yes | STP, or TAA with Force TAA | DX11, DX12, Vulkan | |
 | Pools | Yes | DLSS, FSR or TAA | DX11 | |
-| POSTAL: Brain Damaged | No (DLAA) | Automatic | DX11 | Force TAA and `ObjectMotion` are on by default: enemies and other moving things get their own motion instead of smearing |
+| POSTAL: Brain Damaged | No (DLAA) | Automatic | DX11 | Relies on Camera MVs due to old engine version (ML upscalers deal with it), Force TAA and `ObjectMotion` are on by default: enemies and other moving things get their own motion instead of smearing, Reflex works |
 | Prince of Persia: The Lost Crown | No (DLAA) | Automatic | DX11 | Relies on Camera MVs due to old engine version (ML upscalers deal with it), Reflex works |
 | Prodeus | No (DLAA) | Force TAA | DX11 | Some MV blob issue. Reflex works |
 | Project Warlock II | No (DLAA) | Automatic | DX11 | Reflex works |
