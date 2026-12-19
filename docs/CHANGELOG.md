@@ -9,6 +9,37 @@
   pointer at install).
 - Source restructured (postprocessing.cpp split per path), OptiScaler's code style, design notes in `docs/DESIGN.md`;
   GPL-3.0 license.
+- NGX starts through `Init_Ext` on D3D11 / D3D12 and `Init_Ext2` on Vulkan, with no feature info (the game folder
+  is no longer passed as a search path): the plain `Init` call crashed with NVIDIA's own driver (D3D11 / D3D12 not yet
+  confirmed on NVIDIA hardware).
+- Viscerafest works, with `Hudless`. Built-in `Hudless`: where IL2CPP stripped `Camera.allCameras` the cameras come
+  from `GetAllCamerasImpl` (only `Camera.main` was seen and the capture held the UI); at a UI camera's start its bound
+  target is copied also when Unity's screen can't be looked up (the swap chain's buffer had the previous frame, UI
+  included). Each camera and root canvas (render mode, camera) is logged once.
+- Built-in `Hudless`: a screen camera drawn after `Camera.main` without the UI layer counts as the scene (Turbo
+  Overkill's weapon camera, with image effects of its own); cameras drawn after the UI camera are skipped; a capture
+  from a linear-space game's HDR target is encoded to sRGB as Unity's final blit does (`HudlessSrgb`, Subnautica).
+- `ObjectMotion` (new): over the camera motion rebuilt from depth, objects moving on their own keep their own motion.
+  URP 12-13 Force TAA: URP's motion-vector pass (built for XR) is queued with its jitter taken off; PPv1 / PPv2: Unity's
+  motion vectors, an exact zero counting as missing. On by default for POSTAL: Brain Damaged and Subnautica; POSTAL
+  also gets Force TAA by default (no TAA option of its own). The D3D11 rebuild unbinds render targets first (its inputs
+  read as 0 while still bound).
+- Built-in TAA on IL2CPP builds that stripped what it uses (TUNIC, Prodeus): camera getters and projection setters,
+  `QualitySettings.antiAliasing`, `Graphics.ExecuteCommandBuffer`, `RenderTexture.enableRandomWrite` and
+  `CommandBuffer.Blit(Texture, RenderTargetIdentifier)` through their engine bindings; texture sizes read from the
+  native textures without the `RenderTexture` getters; a `RenderTargetIdentifier` filled field by field when its
+  constructors are stripped or set nothing. Everything missing is named in one log line.
+- Built-in TAA: `Camera.main` drawing into a texture is still the view (TUNIC). Orthographic cameras give FSR a narrow,
+  distant perspective stand-in whose depth is almost linear like theirs (TUNIC; checked by selftest).
+- COCOON works (Force TAA, DLAA): the upscale runs in its compositor (`BlitRendererFeature.AfterRendering`) on its
+  colour buffer and depth, and the result comes back by a native copy; its 4x MSAA is off while Force TAA runs. URP
+  10-13 view camera: a tie goes to the camera rendered later, whose image stays on screen.
+- Darkest Dungeon II: depth from the active depth attachment when URP 14's depth fields are missing; `UrpStackTaa` also
+  on URP 14-16's camera data.
+- Diagnosis: the depth input's range and the colour input's content logged once per camera at evaluation 120 (D3D11);
+  built-in TAA logs each camera's projection.
+- `tools/unity_probe.py`: a build with no D3D11 / D3D12 / Vulkan is reported as not compatible (The Last Campfire,
+  OpenGL only); `ObjectMotion` is named for URP 12-13.
 
 **0.4.9**
 - URP 10-13 (no TAA, jitter or motion vectors of URP's own; Neon White, URP 10): the bridge's own TAA through
