@@ -30,7 +30,7 @@ it works or not.
 | Blue Prince | No (DLAA) | TAA | DX11 | No Hudless: the game colour-grades the screen after drawing its UI |
 | Castlevania: Belmont's Curse | Yes | Force TAA | DX11, DX12 |  |
 | Cities: Skylines II | Yes | DLSS | DX11 | No TAA option; for native-resolution AA set OptiScaler's upscale ratio to 1.0 |
-| COCOON | No (DLAA) | Force TAA | DX11 | The game's MSAA is switched off while it runs. Things that move on their own (the player, creatures) can smear |
+| COCOON | No (DLAA) | Force TAA | DX11 | The game's MSAA is switched off while it runs. Things that move on their own (the player, creatures) can smear; `ObjectMotion` (optional, experimental) gives them their own motion (as a whole) |
 | Contraband Police | No (DLAA) | Force TAA | DX11 | Hudless and Reflex work |
 | Cult of the Lamb | No (DLAA) | Automatic | DX11 | See-through object outlines flicker; turning `JitterTransparents` off may help, Reflex works |
 | Darkest Dungeon II | Yes, see notes | TAA, or Force TAA | DX11 | The carriage's dust can show in the wrong place. TAA in fights: fix being tested |

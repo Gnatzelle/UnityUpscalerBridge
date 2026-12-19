@@ -564,8 +564,9 @@ void Ascii(void* str, char* out, size_t size)
 // measured, slope 1.00; Unity's plain projection turned vertical motion upside down). The texture is cleared to a value
 // the rebuild reads as broken (beyond 256 px): pixels no object drew get camera motion, an object's exact zero (moving
 // with the camera) is kept. Transparent materials are left out (no depth: drawn, they covered what is behind them).
-// Skinned meshes move as a whole, by their root bone's matrix, which Unity draws them with (against the rebuilt camera
-// motion: within 1 px; the renderer's own matrix was 40 px off). Their animation is not seen: Unity hands a command
+// Skinned meshes are drawn with their root bone's matrix, which Unity draws them with (against the rebuilt camera
+// motion: within 1 px; the renderer's own matrix was 40 px off), and move as a whole by their own transform (the
+// hips sway with an idle animation). Their animation is not seen: Unity hands a command
 // buffer's draw no previous skinning (with _HasLastPositionData, TEXCOORD4 held other vertex data: 300-2900 px of
 // motion on idle characters).
 // With a ground body (Outer Wilds: the planet moves through Unity's world) matrices are compared in its frame, so what
@@ -823,8 +824,9 @@ static void MoversBegin(void* camera, const MoverCamera& c, MoverFrame& mf)
     MoversLogVisible(camera, mf.mask);
 }
 
-// Each renderer that moved since last frame (in the body's frame), is visible, on one of the camera's layers and opaque
-// or cut-out: use(renderer, last frame's matrix, this frame's, both in the body's frame) says whether it was used.
+// Each renderer that moved since last frame (in the body's frame), is visible, on one of the camera's layers and
+// opaque or cut-out: use(renderer, last frame's matrix, this frame's, both in the body's frame, the world matrix Unity
+// draws it with) says whether it was used.
 template <class Use> static void MoversEach(MoverFrame& mf, Use use)
 {
     for (auto& [r, p] : g_movPrev)
@@ -832,12 +834,10 @@ template <class Use> static void MoversEach(MoverFrame& mf, Use use)
         void* klass = Alive(r) ? ObjectClass(r) : nullptr;
         if (klass != g_mov.meshClass && klass != g_mov.skinnedClass)
             continue;
+        // The object's own transform says whether and how it moved. A skinned mesh's root bone (the hips) sways with
+        // its animation: compared, an idle character always moved, its hips' turn spread over the whole body (COCOON)
         float m[16];
-        void* bone = klass == g_mov.skinnedClass ? CallManaged<void*>(g_mov.rootBone, r) : nullptr;
-        if (Alive(bone))
-            GetMatrix(g_mov.transformToWorld, bone, m); // what Unity draws a skinned mesh with
-        else
-            GetMatrix(g_mov.localToWorld, r, m);
+        GetMatrix(g_mov.localToWorld, r, m);
         Mat4 world, inBody, prev;
         ToMat(m, world, false);
         MatMul(mf.toBody, world, inBody);
@@ -865,7 +865,34 @@ template <class Use> static void MoversEach(MoverFrame& mf, Use use)
             g_mov.transparent++;
             continue;
         }
-        if (use(r, prev, inBody, p))
+        // What Unity draws it with: a skinned mesh's root bone (measured: within 1 px; its transform was 40 px off),
+        // its position and rotation only: the skinning carries the scale (COCOON: same parts, same wrong colours)
+        Mat4 draw;
+        memcpy(draw, world, sizeof(Mat4));
+        void* bone = klass == g_mov.skinnedClass ? CallManaged<void*>(g_mov.rootBone, r) : nullptr;
+        if (Alive(bone))
+        {
+            float b[16];
+            GetMatrix(g_mov.transformToWorld, bone, b);
+            ToMat(b, draw, false);
+            double scale[3];
+            for (int c = 0; c < 3; c++)
+            {
+                scale[c] = sqrt(draw[0][c] * draw[0][c] + draw[1][c] * draw[1][c] + draw[2][c] * draw[2][c]);
+                for (int k = 0; k < 3 && scale[c] > 1e-9; k++)
+                    draw[k][c] /= scale[c];
+            }
+            static unsigned told; // main thread: a few rigs' scales, to see what was taken off
+            if (told < 6 && (fabs(scale[0] - 1.0) > 1e-3 || fabs(scale[1] - 1.0) > 1e-3 || fabs(scale[2] - 1.0) > 1e-3))
+            {
+                told++;
+                char name[64];
+                Ascii(CallManaged<void*>(g_mov.name, r), name, sizeof name);
+                Log("object motion: '%s' root bone scale %.4f %.4f %.4f, drawn without it", name, scale[0], scale[1],
+                    scale[2]);
+            }
+        }
+        if (use(r, prev, inBody, draw, p))
             mf.used++;
     }
 }
@@ -927,9 +954,16 @@ bool DrawMovers(void* cmd, void* camera, void* target, Rti depth, const MoverCam
     if (g_mov.setFloat) // toward the camera, a hair: the game's shaders and this one may round depth differently
         CallManaged<void>(call(g_mov.setFloat), cmd, g_mov.biasId, -1e-7f);
     MoversEach(mf,
-               [&](void* r, Mat4 prev, const Mat4, const MoverPrev&)
+               [&](void* r, Mat4 prev, const Mat4 cur, const Mat4 draw, const MoverPrev&)
                {
-                   MatMul(mf.body, prev, prev); // last frame's pose, carried along with the body
+                   // Last frame's pose: the drawing matrix moved back by the object's own change (with the body)
+                   Mat4 now, toNow;
+                   MatMul(mf.body, cur, now);
+                   if (!Invert(now, toNow))
+                       return false;
+                   MatMul(mf.body, prev, prev);
+                   MatMul(prev, toNow, prev);
+                   MatMul(prev, draw, prev);
                    float prevCols[16];
                    ToCols(prev, prevCols);
                    CallManaged<void>(call(g_mov.setMatrix), cmd, g_mov.prevMId, prevCols);
@@ -1046,7 +1080,7 @@ const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, 
     static std::vector<Box> boxes; // main thread
     boxes.clear();
     MoversEach(mf,
-               [&](void* r, const Mat4 prev, const Mat4 cur, const MoverPrev& p)
+               [&](void* r, const Mat4 prev, const Mat4 cur, const Mat4, const MoverPrev& p)
                {
                    // Not a surface the player sees but an effect volume moving with them (Outer Wilds' ShadowProjector,
                    // a cube projecting a blob shadow: the floor in it took the player's motion). Solid movers cast

@@ -172,12 +172,23 @@ hand: last frame's matrix as _PreviousM, a global before each draw, and the unji
 _PreviousVP with Y flipped as for a render texture (rows bottom first, as the rebuild's camera motion; Unity's plain
 projection turned vertical motion upside down). The texture is cleared to 1000 UV units, which the rebuild reads as
 broken, so undrawn pixels get camera motion and an object's exact zero (moving with the camera) is kept; nothing is
-taken off (unjittered). Skinned meshes are drawn with their root bone's matrix, the one Unity draws them with (against
-the rebuilt camera motion: within 1 px; Renderer.localToWorldMatrix was 40 px off), and move as a whole: Unity hands a
-command buffer's draw no previous skinning (_HasLastPositionData read other vertex data: 300-2900 px on idle
-characters). Transparent materials (queue 2500+) are left out: they write no depth, and drawn they covered what is
-behind them (a camera-attached overlay took the whole frame). 50-80 us per frame on the main thread in Neon White's
-levels, up to 270 us with 1100 renderers. Built-in TAA uses it too (Built-in TAA (Force TAA)).
+taken off (unjittered). Skinned meshes are drawn with their root bone's position and rotation, which Unity draws them
+with (against the rebuilt camera motion: within 1 px; Renderer.localToWorldMatrix was 40 px off; the bone's scale left
+out: COCOON's player rig has 1.375, and every vertex's last position was off by it). They move as a whole by their own
+transform, whose change since last frame is applied to that drawing matrix: the root bone (the hips) sways with an idle
+animation, and compared, a standing character always moved. Unity hands a command buffer's draw no previous skinning
+(_HasLastPositionData read other vertex data: 300-2900 px on idle characters). Transparent materials (queue 2500+) are
+left out: they write no depth, and drawn they covered what is behind them (a camera-attached overlay took the whole
+frame). 50-80 us per frame on the main thread in Neon White's levels, up to 270 us with 1100 renderers. Built-in TAA
+uses it too (Built-in TAA (Force TAA)).
+
+ObjectMotion on COCOON (_source: urp10.cpp, before g_cocoon_; off by default): its upscale runs in its compositor on
+colorBack / depthBack, so the movers are drawn right after URP's opaque DrawObjectsPass, which drew the world into
+those buffers, into a motion texture of ours against depthBack, and handed to the compositor's rebuild. COCOON draws
+its world with a view-projection of its own (its projection flipped by hand, culling inverted): left set, it mirrored
+our draw (depthBack is Unity's usual bottom row first: measured from its depth, nearer at row 0 with the camera looking
+down), so the draw sets the camera's own, and COCOON's is put back after (its DepthPrepass keeps what FrameSetup set
+each frame), with colorBack / depthBack, which URP tracks as bound (left replaced, the grass drawn next went missing).
 
 ObjectMotion on PPv1 / PPv2 TAA: the CameraMotionVectors rebuild with keepObjects over Unity's own motion vectors
 (unjittered, so nothing to take off). Unity leaves some surfaces at exactly zero motion (Subnautica's ocean floor):

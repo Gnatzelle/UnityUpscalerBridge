@@ -38,9 +38,11 @@
   on URP 14-16's camera data.
 - `ObjectMotion` on URP 10-11 Force TAA (Neon White; experimental): URP 10 draws no motion vectors, so the bridge
   draws the meshes that moved since last frame with Unity's built-in motion shader, depth-tested against the scene;
-  their motion is kept over the rebuilt camera motion. Skinned meshes move as a whole (by their root bone; their
-  animation is not seen), transparents get camera motion only. Force TAA and `ObjectMotion` on by default for Neon
-  White.
+  their motion is kept over the rebuilt camera motion. Skinned meshes move as a whole by their own transform (drawn
+  with their root bone's position and rotation; their animation is not seen), transparents get camera motion only.
+  Force TAA and `ObjectMotion` on by default for Neon White.
+- `ObjectMotion` on COCOON (optional): the movers are drawn right after URP's opaque pass, with the camera's
+  view-projection, and COCOON's own (flipped by hand) put back after; handed to its compositor's rebuild.
 - `ObjectMotion` on built-in Force TAA without motion vectors from Unity (Outer Wilds; experimental, off by default):
   the same objects, measured relative to the ground body. Outer Wilds' build has no motion shader: each mover is drawn
   with `Hidden/Internal-Colored` as a number into a texture of ours (depth-tested), and right after the rebuild its

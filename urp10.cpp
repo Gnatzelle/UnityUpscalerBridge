@@ -442,6 +442,20 @@ static struct
     size_t temporaries, rtiType, rtiName, rtiInstance; // useCommandBufferTemporaries; RenderTargetIdentifier's fields
     uint8_t* msaaOff;                                  // main thread: the feature whose MSAA Force TAA turned off
     int savedSamples, savedWarping;
+    // ObjectMotion: the moving meshes drawn (unity.cpp) right after URP's opaque pass, into a texture of ours against
+    // depthBack (Unity's usual orientation, bottom row first: measured). COCOON's own view-projection, set then (its
+    // projection flipped by hand), mirrors our draw and is replaced for it; it, and colorBack / depthBack, are put
+    // back after (left replaced, its grass drawn next went missing). Its DepthPrepass keeps what it set.
+    void (*origOpaque)(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method);
+    size_t passEvent;             // ScriptableRenderPass.renderPassEvent
+    const MethodInfo* setTarget;  // CommandBuffer.SetRenderTarget(RenderTargetIdentifier, RenderTargetIdentifier)
+    const MethodInfo* setVp;      // CommandBuffer.SetViewProjectionMatrices
+    size_t prepass, prepView, prepProj; // BlitRendererFeature.depthPrepass; its view / proj (Matrix4x4)
+    uint8_t* lastFeature;         // main thread: its BlitRendererFeature, as the compositor last saw it
+    void* motion;                 // main thread: the drawn motion (RG half, the camera's size)
+    uintptr_t motionHandle;
+    void* motionCamera; // main thread: drawn for this camera in this frame
+    int motionFrame;
 } g_cocoon;
 
 // COCOON's buffers are 4x MSAA (asset values, no setting): off while Force TAA runs, as on the other Force TAA
@@ -497,6 +511,14 @@ static void CocoonRun(uint64_t context, void* camera, uint8_t* feature, uint32_t
     PpFillRebuild(f, camera, "COCOON", true);
     if (!f.rebuild.on)
         return; // no camera matrices this frame: its frame as it is
+    // ObjectMotion: the moving meshes drawn this frame after the opaque pass, kept over the rebuilt camera motion
+    if (g_cocoon.motionCamera == camera && g_cocoon.motionFrame == CallManaged<int>(g_u10.frameCount) &&
+        Alive(g_cocoon.motion))
+    {
+        f.mv = TextureRef(g_cocoon.motion);
+        f.rebuild.keepObjects = true;
+        f.rebuild.fix[0] = f.rebuild.fix[1] = f.rebuild.fix[2] = f.rebuild.fix[3] = 0.0f;
+    }
     void* cmd = g_u10.cmd;
     ClearCommandBuffer(cmd);
     IssueRebuildEvent(cmd, &f);
@@ -512,7 +534,7 @@ static void HookedCocoonAfterRendering(uint8_t* self, uint64_t context, uint8_t*
     auto* feature = self ? *reinterpret_cast<uint8_t**>(self + g_cocoon.feature) : nullptr;
     if (camera && feature)
     {
-        g_u10.compositor = camera;
+        g_u10.compositor = camera, g_cocoon.lastFeature = feature;
         CocoonMsaa(feature);
         static void* seen[8]; // main thread: each compositing camera once, what the view camera is chosen from
         static unsigned seenCount;
@@ -550,6 +572,48 @@ static void HookedCocoonAfterRendering(uint8_t* self, uint64_t context, uint8_t*
     g_cocoon.orig(self, context, renderingData, method);
 }
 
+// After URP's opaque DrawObjectsPass (main thread): the moving meshes drawn into our motion texture against depthBack
+// (see g_cocoon). URP tracks colorBack / depthBack as bound and COCOON's view-projection is set: both are put back.
+static void HookedCocoonOpaque(uint8_t* self, uint64_t context, uint8_t* renderingData, const MethodInfo* method)
+{
+    g_cocoon.origOpaque(self, context, renderingData, method);
+    void* camera = renderingData ? *reinterpret_cast<void**>(renderingData + g_u10.rdCamera) : nullptr;
+    constexpr int kAfterOpaques = 300; // RenderPassEvent.AfterRenderingOpaques: the transparent pass comes later
+    uint8_t* feature = g_cocoon.lastFeature;
+    void* depth = feature ? *reinterpret_cast<void**>(feature + g_cocoon.depthBackRt) : nullptr;
+    auto* prepass = feature ? *reinterpret_cast<uint8_t**>(feature + g_cocoon.prepass) : nullptr;
+    uint32_t w = g_u10.jw, h = g_u10.jh;
+    if (!self || *reinterpret_cast<int*>(self + g_cocoon.passEvent) >= kAfterOpaques || !camera ||
+        camera != g_u10.camera || !Alive(depth) || !prepass || !w || !h || !g_opt.objectMotion || !g_opt.taa ||
+        g_disabled || !MoversAvailable() || !EnsureCommandBuffer(g_u10.cmd, g_u10.cmdHandle))
+        return;
+    if (!Alive(g_cocoon.motion))
+    {
+        FreeTexture(g_cocoon.motion, g_cocoon.motionHandle);
+        g_cocoon.motion = NewTexture(w, h, kRgHalf, false, g_cocoon.motionHandle);
+        Log("COCOON: %ux%u object motion texture %s", w, h, g_cocoon.motion ? "created" : "FAILED");
+    }
+    MoverCamera mc {};
+    GetMatrix(g_ppMv.getView, camera, mc.view), GetMatrix(g_ppMv.getProj, camera, mc.proj); // still jittered
+    GetMatrix(g_ppMv.getNonJittered, camera, mc.nonJittered);
+    void* cmd = g_u10.cmd;
+    ClearCommandBuffer(cmd);
+    if (!g_cocoon.motion || !DrawMovers(cmd, camera, g_cocoon.motion, RtiOf(0, depth), mc))
+        return;
+    Rti color {}, depthId {};
+    memcpy(color.bytes, feature + g_cocoon.colorBack, static_cast<size_t>(g_rt.rtiSize));
+    memcpy(depthId.bytes, feature + g_cocoon.depthBack, static_cast<size_t>(g_rt.rtiSize));
+    CallManaged<void>(Managed { g_cocoon.setTarget, nullptr }, cmd, &color, &depthId);
+    float view[16], proj[16]; // what FrameSetup set this frame, as its DepthPrepass keeps it
+    memcpy(view, prepass + g_cocoon.prepView, sizeof view), memcpy(proj, prepass + g_cocoon.prepProj, sizeof proj);
+    CallManaged<void>(Managed { g_cocoon.setVp, nullptr }, cmd, view, proj);
+    reinterpret_cast<void (*)(uint64_t*, void*, const MethodInfo*)>(Code(g_u10.execute))(&context, cmd, g_u10.execute);
+    g_cocoon.motionCamera = camera, g_cocoon.motionFrame = CallManaged<int>(g_u10.frameCount);
+    static bool told; // main thread
+    if (!told && (told = true))
+        Log("COCOON: object motion drawn after the opaque pass, its targets and view-projection put back");
+}
+
 static void InstallCocoon()
 {
     void* blit = FindClass("", "BlitRendererFeature");
@@ -580,6 +644,31 @@ static void InstallCocoon()
     g_u10.cocoon = ok && Hook(execute, reinterpret_cast<void*>(&HookedCocoonAfterRendering), &g_cocoon.orig);
     Log("COCOON: %s", g_u10.cocoon ? "upscaling in its compositor (BlitRendererFeature.AfterRendering), its own depth"
                                    : "its compositor changed, URP 10-13 path as is");
+    // ObjectMotion (optional): URP's opaque pass, after which the moving meshes are drawn
+    void* drawObjects = FindClass("UnityEngine.Rendering.Universal.Internal", "DrawObjectsPass");
+    const MethodInfo* opaque = drawObjects ? il2cpp.methodFromName(drawObjects, "Execute", 2) : nullptr;
+    bool motion = g_u10.cocoon && opaque && !IsStub(opaque);
+    g_cocoon.passEvent = motion ? FieldOffset(FindClass("UnityEngine.Rendering.Universal", "ScriptableRenderPass"),
+                                              "<renderPassEvent>k__BackingField", false, motion)
+                                : 0;
+    g_cocoon.setTarget = motion ? MethodWithParams(g_rt.cbClass, "SetRenderTarget", { rtiClass, rtiClass }) : nullptr;
+    void* matrix = FindClass("UnityEngine", "Matrix4x4");
+    g_cocoon.setVp = motion ? MethodWithParams(g_rt.cbClass, "SetViewProjectionMatrices", { matrix, matrix }) : nullptr;
+    void* prepassClass = nullptr;
+    iter = nullptr;
+    while (void* nested = motion ? il2cpp.classGetNestedTypes(blit, &iter) : nullptr)
+        if (!strcmp(il2cpp.classGetName(nested), "DepthPrepass"))
+            prepassClass = nested;
+    motion = motion && prepassClass && g_cocoon.setVp;
+    if (motion)
+    {
+        g_cocoon.prepass = FieldOffset(blit, "depthPrepass", false, motion);
+        g_cocoon.prepView = FieldOffset(prepassClass, "view", false, motion);
+        g_cocoon.prepProj = FieldOffset(prepassClass, "proj", false, motion);
+    }
+    motion = motion && g_cocoon.setTarget &&
+             Hook(opaque, reinterpret_cast<void*>(&HookedCocoonOpaque), &g_cocoon.origOpaque);
+    Log("COCOON object motion: %s", motion ? "available (ObjectMotion, drawn after the opaque pass)" : "unavailable");
 }
 
 // URP 12-13's motion-vector pass (absent in URP 10-11): what queueing it takes, all of it or nothing.
