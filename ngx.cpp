@@ -87,7 +87,9 @@ static bool InitNgx(void* anyGameResource)
         return Disable("no NGX provider: neither OptiScaler nor the NVIDIA driver's _nvngx.dll", 0), false;
     GetModuleFileNameW(ngx, g_ngxPath, MAX_PATH);
     Log("NGX provider: %ls (%s)", g_ngxPath, NgxApi());
-    auto init = reinterpret_cast<NgxInit>(NgxExport(ngx, "Init"));
+    // Keep the dynamically loaded provider (including OptiScaler's redirection).
+    const char* initName = g_vulkan ? "Init_Ext2" : "Init_Ext";
+    auto init = NgxExport(ngx, initName);
     auto alloc = reinterpret_cast<NgxAllocParams>(NgxExport(ngx, "AllocateParameters"));
     g_ngx.create = reinterpret_cast<NgxCreate>(NgxExport(ngx, "CreateFeature"));
     g_ngx.evaluate = reinterpret_cast<NgxEvaluate>(NgxExport(ngx, "EvaluateFeature"));
@@ -95,26 +97,23 @@ static bool InitNgx(void* anyGameResource)
     if (!init || !alloc || !g_ngx.create || !g_ngx.evaluate || !g_ngx.release)
         return Disable("NGX exports missing", 0), false;
 
-    wchar_t dataPath[MAX_PATH], exeDir[MAX_PATH];
+    wchar_t dataPath[MAX_PATH];
     GetTempPathW(MAX_PATH, dataPath);
-    GetModuleFileNameW(nullptr, exeDir, MAX_PATH);
-    *wcsrchr(exeDir, L'\\') = 0;
-    const wchar_t* searchPaths[] = { exeDir }; // the game ships nvngx_dlss.dll next to the exe
-    NVSDK_NGX_FeatureCommonInfo featureInfo { searchPaths, 1 };
+    // NGX already searches the application directory; OptiScaler adds its own feature paths.
+    constexpr unsigned int sdkVersion = 0x14;
     int r;
     if (g_vulkan)
-    { // NVSDK_NGX_VULKAN_Init(id, path, instance, physical device, device, gipa, gdpa, info, version)
-        using NgxVkInit =
-            int(__cdecl*)(unsigned long long, const wchar_t*, void*, void*, void*, void*, void*, const void*, int);
+    {
         void *instance, *physicalDevice, *vkDevice, *gipa, *gdpa;
         VulkanNgxDevice(&instance, &physicalDevice, &vkDevice, &gipa, &gdpa);
-        r = reinterpret_cast<NgxVkInit>(init)(kNgxEvent, dataPath, instance, physicalDevice, vkDevice, gipa, gdpa,
-                                              &featureInfo, 0x14);
+        r = reinterpret_cast<NgxVkInitExt2>(init)(kNgxEvent, dataPath, instance, physicalDevice, vkDevice, gipa, gdpa,
+                                                 sdkVersion, nullptr);
     }
     else
     {
-        r = init(kNgxEvent /* "HF2D" */, dataPath, device, &featureInfo, 0x14 /* NVSDK_NGX_Version_API */);
+        r = reinterpret_cast<NgxInitExt>(init)(kNgxEvent /* "HF2D" */, dataPath, device, sdkVersion, nullptr);
     }
+    Log("NGX %s_%s: SDK 0x%X, result 0x%08X", NgxApi(), initName, sdkVersion, static_cast<unsigned int>(r));
     if (!NgxOk(r))
         return Disable("NGX Init failed", r), false;
     r = alloc(&g_ngx.params);

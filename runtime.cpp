@@ -87,6 +87,10 @@ bool LoadIl2cppExports(HMODULE ga)
         il2cpp.gchandleNew = [](void* object, bool pinned) -> uintptr_t { return rawNew(object, pinned); };
     if (rawFree)
         il2cpp.gchandleFree = [](uintptr_t handle) { rawFree(static_cast<uint32_t>(handle)); };
+    static auto classType = reinterpret_cast<const void* (*) (void*)>(GetProcAddress(ga, "il2cpp_class_get_type"));
+    static auto typeObject = reinterpret_cast<void* (*) (const void*)>(GetProcAddress(ga, "il2cpp_type_get_object"));
+    if (classType && typeObject)
+        il2cpp.typeObject = [](void* klass) { return typeObject(classType(klass)); };
 #undef IL2CPP
     return il2cpp.threadAttach && il2cpp.threadDetach && il2cpp.domainGet && il2cpp.domainGetAssemblies &&
            il2cpp.assemblyGetImage && il2cpp.classFromName && il2cpp.methodFromName && il2cpp.fieldFromName &&
@@ -123,6 +127,8 @@ static struct
     void* (*stringNew)(void* domain, const char*);
     void* (*arrayNew)(void* domain, void* elementClass, uintptr_t length);
     void* (*objectNew)(void* domain, void* klass);
+    const void* (*classGetType)(void* klass);
+    void* (*typeGetObject)(void* domain, const void* type);
     uintptr_t (*gchandleNew)(void* object, int32_t pinned);
     void* (*jitCodeStart)(void*);
 } mono;
@@ -360,6 +366,8 @@ bool LoadMonoExports(HMODULE m)
     MONO(mono, stringNew, "mono_string_new");
     MONO(mono, arrayNew, "mono_array_new");
     MONO(mono, objectNew, "mono_object_new");
+    MONO(mono, classGetType, "mono_class_get_type");
+    MONO(mono, typeGetObject, "mono_type_get_object");
     MONO(mono, gchandleNew, "mono_gchandle_new");
     MONO(il2cpp, gchandleFree, "mono_gchandle_free");
     // Unity's Mono handles are pointers: the 32-bit pair truncates them and freeing one crashes. Prefer the _v2 pair.
@@ -400,6 +408,8 @@ bool LoadMonoExports(HMODULE m)
         il2cpp.arrayNew = [](void* klass, size_t n) { return mono.arrayNew(il2cpp.domainGet(), klass, n); };
     if (mono.objectNew)
         il2cpp.objectNew = [](void* klass) { return mono.objectNew(il2cpp.domainGet(), klass); };
+    if (mono.classGetType && mono.typeGetObject)
+        il2cpp.typeObject = [](void* klass) { return mono.typeGetObject(il2cpp.domainGet(), mono.classGetType(klass)); };
     if (mono.gchandleNew)
         il2cpp.gchandleNew = [](void* object, bool pinned) { return mono.gchandleNew(object, pinned ? 1 : 0); };
     return g_mono = il2cpp.threadAttach && il2cpp.threadDetach && il2cpp.domainGet && il2cpp.assemblyGetImage &&

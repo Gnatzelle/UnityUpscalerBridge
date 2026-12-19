@@ -73,19 +73,12 @@ struct NVSDK_NGX_Parameter
     virtual void Reset() = 0;
 };
 struct NVSDK_NGX_Handle;
-struct NVSDK_NGX_FeatureCommonInfo
-{                                // nvsdk_ngx_defs.h, SDK version 0x14
-    const wchar_t* const* paths; // PathListInfo: where the driver looks for nvngx_dlss.dll
-    unsigned int pathCount;
-    void* internalData;
-    void* logCallback; // LoggingInfo
-    int minLogLevel;
-    bool disableOtherLogSinks;
-};
-
-// D3D11 and D3D12 exports share these shapes: device = ID3D11Device* / ID3D12Device*,
+// Init_Ext: D3D11 and D3D12 share the shape; version 4th, optional info 5th (plain Init swaps them).
+using NgxInitExt = int(__cdecl*)(unsigned long long, const wchar_t*, void* device, unsigned int, const void*);
+// Vulkan needs Ext2 to pass Unity's loader callbacks; version precedes the optional info pointer.
+using NgxVkInitExt2 = int(__cdecl*)(unsigned long long, const wchar_t*, void*, void*, void*, void*, void*,
+                                  unsigned int, const void*);
 // target = ID3D11DeviceContext* / ID3D12GraphicsCommandList*.
-using NgxInit = int(__cdecl*)(unsigned long long, const wchar_t*, void* device, const void*, int);
 using NgxAllocParams = int(__cdecl*)(NVSDK_NGX_Parameter**);
 using NgxCreate = int(__cdecl*)(void* target, int, NVSDK_NGX_Parameter*, NVSDK_NGX_Handle**);
 using NgxEvaluate = int(__cdecl*)(void* target, const NVSDK_NGX_Handle*, const NVSDK_NGX_Parameter*, void*);
@@ -283,6 +276,7 @@ struct RuntimeApi
     void* (*objectNew)(void* klass);                                // optional: managed object, constructor not run
     uintptr_t (*gchandleNew)(void* object, bool pinned);            // optional: keeps an object of ours alive
     void (*gchandleFree)(uintptr_t handle);                         // optional
+    void* (*typeObject)(void* klass);                               // optional: a class's System.Type (Hudless log)
 };
 constexpr size_t kArrayLength = 0x18, kArrayData = 0x20; // Il2CppArray / MonoArray (64-bit): max_length, elements
 extern RuntimeApi il2cpp;

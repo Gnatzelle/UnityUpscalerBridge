@@ -81,6 +81,7 @@ it works or not.
 | Untitled Goose Game | No (DLAA) | Automatic | DX11 |  |
 | V Rising | No (DLAA) | TAA | DX11 | The game's DLSS isn't included in its build. `Fsr1ToTaau` (experimental) upscales but blurs the game's edge effects. Reflex works |
 | Valheim | No (DLAA) | TAA | DX11, DX12, Vulkan | The game's own render scale isn't taken over. Hudless needs that render scale off |
+| Viscerafest | No (DLAA) | TAA | DX11 | Hudless works |
 | Warhammer 40,000: Rogue Trader | Yes | TAA; for upscaling also the game's FSR option (its quality sets the render scale) | DX11 | The bridge replaces the game's FSR 1 upscale. While upscaling, selection highlights are drawn before post-processing. Hudless has no UI, but its colours differ slightly from the final frame: the game colour-grades the whole screen again after drawing its UI. Reflex works |
 | Wasteland 3 | No (DLAA) | Automatic | DX11 | Use in-game TAA, using Force TAA makes the UI ghost, Reflex works |
 | Windblown | No (DLAA) | Automatic | DX11 | Reflex works |
@@ -94,7 +95,6 @@ the UI, Reflex lowers input latency. Both are off by default.
 
 **Not working yet:**
 - Skul: didn't work in 0.4.8; 0.4.9 adds support for its engine version, to be retested.
-- Viscerafest: cause unknown; a report with logs would help.
 
 ## Doesn't work
 

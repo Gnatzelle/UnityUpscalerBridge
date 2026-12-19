@@ -316,6 +316,11 @@ Built-in pipeline: the capture buffer goes on a camera once (Unity keeps it with
   when a UI-only screen camera draws after the scene camera, the start of that camera (The Long Dark: the scene
   camera reaches the screen only after its AfterEverything, which still holds the last frame, UI included);
   otherwise the end of the scene camera, after its image effects.
+Cameras come from Camera.allCameras, or where IL2CPP stripped it from GetAllCamerasImpl into an array of
+allCamerasCount (Viscerafest: without it only Camera.main was seen and the capture held the UI). Root canvases are
+logged once with their render mode, to show where a game's UI draws.
+At a UI camera's start the bound render target is copied when it is not the screen and has the screen's size; without
+Unity's screen (no screen lookup) the swap chain's buffer is the screen compared against (Viscerafest).
 At a UI camera's start an HDR game's frame is in the cameras' shared float target, which Unity encodes to sRGB only in
 its final blit to the screen: in linear colour space (Subnautica) the capture is encoded the same way (srgbencode.hlsl,
 D3D11), else it came out dark against the screen OptiScaler composites with.

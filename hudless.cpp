@@ -319,6 +319,15 @@ void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
                         "window's resolution");
         }
     }
+    // Without Unity's screen (no screen lookup) the swap chain's buffer stands in, also for the UI camera's start.
+    if (!back)
+        std::swap(back, chain); // Unity's screen first
+    if (chain)
+        chain->Release();
+    if (!back)
+        back = D3D11Backbuffer(context);
+    if (!back)
+        return context->Release(), Skip("no D3D11 swap chain, and the backbuffer is not bound after the pipeline");
     bool flipped = source != nullptr;
     if (g_fromBoundTarget && back && !source)
     {
@@ -344,17 +353,15 @@ void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
                     d.Format);
             back->Release(), back = bound, bound = nullptr, flipped = true;
         }
+        static bool rejected; // render thread
+        if (!flipped && !rejected && (rejected = true)) // also when the bound target is the screen itself
+            Log("Hudless: at the UI camera's start the bound target %p (%ux%u format %d, %u samples) is not taken, "
+                "copying the screen %p (%ux%u format %d)",
+                static_cast<void*>(bound), d.Width, d.Height, d.Format, d.SampleDesc.Count, static_cast<void*>(back),
+                s.Width, s.Height, s.Format);
         if (bound)
             bound->Release();
     }
-    if (!back)
-        std::swap(back, chain); // Unity's screen first
-    if (chain)
-        chain->Release();
-    if (!back)
-        back = D3D11Backbuffer(context);
-    if (!back)
-        return context->Release(), Skip("no D3D11 swap chain, and the backbuffer is not bound after the pipeline");
     D3D11_TEXTURE2D_DESC want;
     back->GetDesc(&want);
     // A linear-space game's HDR float target (the UI camera's start): linear values, encoded to sRGB on the way
@@ -594,6 +601,10 @@ struct
 {
     Managed main, target, all, depth, mask,
         name;              // Camera.get_main / targetTexture / allCameras / depth / cullingMask, Object.get_name
+    Managed count, getAll; // Camera.allCamerasCount / GetAllCamerasImpl(Camera[]): when IL2CPP stripped allCameras
+    void* cameraClass;
+    Managed findObjects, renderMode, worldCamera, sortingOrder, isRoot; // canvases, logged to see where UI draws
+    void* canvasType;                                                   // System.Type of UnityEngine.Canvas
     const MethodInfo* add; // Camera.AddCommandBuffer(CameraEvent, CommandBuffer)
     void* scene; // main thread: the scene camera last seen (identity only; IL2CPP and Unity's Mono don't move objects)
     struct Given
@@ -619,6 +630,38 @@ const char* CameraName(void* camera, char (&text)[64])
     return text;
 }
 
+// Each root canvas once: how it draws (overlay after all cameras; camera / world space inside a camera's pass).
+void LogCanvases()
+{
+    static const char* const kModes[] = { "screen space overlay", "screen space camera", "world space" };
+    auto* array = g_builtin.canvasType ? CallManaged<uint8_t*>(g_builtin.findObjects, g_builtin.canvasType, 0, 0)
+                                       : nullptr; // FindObjectsInactive.Exclude, FindObjectsSortMode.None
+    static bool told; // main thread
+    if (!array)
+    {
+        if (!told)
+            told = true, Log("Hudless: canvases cannot be listed (FindObjectsByType or Canvas's System.Type missing)");
+        return;
+    }
+    size_t count = *reinterpret_cast<size_t*>(array + kArrayLength);
+    static void* seen[32]; // main thread
+    static unsigned seenCount;
+    for (size_t i = 0; i < count && seenCount < 32; ++i)
+    {
+        void* c = reinterpret_cast<void**>(array + kArrayItems)[i];
+        if (!c || std::find(seen, seen + seenCount, c) != seen + seenCount ||
+            (g_builtin.isRoot.found() && !CallManaged<bool>(g_builtin.isRoot, c)))
+            continue;
+        seen[seenCount++] = c;
+        int mode = g_builtin.renderMode.found() ? CallManaged<int>(g_builtin.renderMode, c) : -1;
+        void* camera = CallManaged<void*>(g_builtin.worldCamera, c);
+        char name[64], cameraName[64];
+        Log("Hudless: canvas '%s' %s%s%s%s, sorting order %d", CameraName(c, name),
+            mode >= 0 && mode < 3 ? kModes[mode] : "render mode ?", camera ? ", camera '" : "",
+            camera ? CameraName(camera, cameraName) : "", camera ? "'" : "", CallManaged<int>(g_builtin.sortingOrder, c));
+    }
+}
+
 void AttachCapture()
 {
     void* main = CallManaged<void*>(g_builtin.main);
@@ -635,9 +678,19 @@ void AttachCapture()
         float depth;
     } ui[16], others[16]; // UI-only cameras; the other screen cameras
     int uis = 0, otherCount = 0;
-    if (auto* array = CallManaged<uint8_t*>(g_builtin.all))
-    {                                                            // enabled cameras
-        size_t count = *reinterpret_cast<size_t*>(array + 0x18); // managed array: length +0x18, elements +0x20
+    LogCanvases();
+    auto* array = CallManaged<uint8_t*>(g_builtin.all); // enabled cameras
+    size_t count = array ? *reinterpret_cast<size_t*>(array + kArrayLength) : 0;
+    if (!array && g_builtin.getAll.found() && il2cpp.arrayNew)
+    {
+        int n = CallManaged<int>(g_builtin.count);
+        // The managed array lives on this stack only; both runtimes scan native stacks conservatively.
+        if (n > 0 && (array = static_cast<uint8_t*>(il2cpp.arrayNew(g_builtin.cameraClass, n))))
+            count = (std::min)(static_cast<size_t>((std::max)(CallManaged<int>(g_builtin.getAll, array), 0)),
+                               static_cast<size_t>(n));
+    }
+    if (array)
+    {
         for (size_t i = 0; i < count; ++i)
         {
             void* c = reinterpret_cast<void**>(array + kArrayItems)[i];
@@ -647,10 +700,12 @@ void AttachCapture()
             {
                 seen[seenCount++] = c;
                 char cameraName[64];
-                Log("Hudless: camera '%s' depth %.1f culling mask 0x%X, %s%s", CameraName(c, cameraName),
+                char textureName[64];
+                void* texture = CallManaged<void*>(g_builtin.target, c);
+                Log("Hudless: camera '%s' depth %.1f culling mask 0x%X, %s%s%s%s", CameraName(c, cameraName),
                     CallManaged<float>(g_builtin.depth, c), CallManaged<int>(g_builtin.mask, c),
-                    CallManaged<void*>(g_builtin.target, c) ? "into a texture" : "to the screen",
-                    c == main ? " (Camera.main)" : "");
+                    texture ? "into texture '" : "to the screen", texture ? CameraName(texture, textureName) : "",
+                    texture ? "'" : "", c == main ? " (Camera.main)" : "");
             }
             if (!c || CallManaged<void*>(g_builtin.target, c))
                 continue;
@@ -764,6 +819,19 @@ void InstallHudless()
     g_builtin.main = FindManaged("UnityEngine", "Camera", "get_main", 0, "UnityEngine.Camera::get_main");
     g_builtin.target = FindManaged("UnityEngine", "Camera", "get_targetTexture", 0, nullptr);
     g_builtin.all = FindManaged("UnityEngine", "Camera", "get_allCameras", 0, nullptr);
+    g_builtin.count =
+        FindManaged("UnityEngine", "Camera", "get_allCamerasCount", 0, "UnityEngine.Camera::get_allCamerasCount");
+    g_builtin.getAll =
+        FindManaged("UnityEngine", "Camera", "GetAllCamerasImpl", 1, "UnityEngine.Camera::GetAllCamerasImpl");
+    g_builtin.cameraClass = cameraClass;
+    g_builtin.findObjects =
+        FindManaged("UnityEngine", "Object", "FindObjectsByType", 3, "UnityEngine.Object::FindObjectsByType");
+    void* canvasClass = FindClass("UnityEngine", "Canvas");
+    g_builtin.canvasType = canvasClass && il2cpp.typeObject ? il2cpp.typeObject(canvasClass) : nullptr;
+    g_builtin.renderMode = FindManaged("UnityEngine", "Canvas", "get_renderMode", 0, nullptr);
+    g_builtin.worldCamera = FindManaged("UnityEngine", "Canvas", "get_worldCamera", 0, nullptr);
+    g_builtin.sortingOrder = FindManaged("UnityEngine", "Canvas", "get_sortingOrder", 0, nullptr);
+    g_builtin.isRoot = FindManaged("UnityEngine", "Canvas", "get_isRootCanvas", 0, nullptr);
     g_builtin.depth = FindManaged("UnityEngine", "Camera", "get_depth", 0, nullptr);
     g_builtin.mask = FindManaged("UnityEngine", "Camera", "get_cullingMask", 0, nullptr);
     g_builtin.name = FindManaged("UnityEngine", "Object", "get_name", 0, nullptr);
