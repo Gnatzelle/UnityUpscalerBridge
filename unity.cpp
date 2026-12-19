@@ -1,5 +1,7 @@
 // unity.cpp: managed-side helpers shared by the built-in pipeline and URP 10-13 paths (unity.h).
 #include "unity.h"
+#include <unordered_map>
+#include <vector>
 
 GlobalTextureApi g_gt;
 RtApi g_rt;
@@ -552,3 +554,709 @@ void Ascii(void* str, char* out, size_t size)
     }
     out[n] = 0;
 }
+
+// --- ObjectMotion drawn by the bridge (URP 10-11: Neon White; built-in, no motion vectors from Unity: Outer Wilds) ---
+// No motion-vector pass of the pipeline's own. Every frame each mesh renderer's matrix is read; those that moved since
+// last frame are drawn into our motion texture with Unity's built-in Hidden/Internal-MotionVectors (pass 0: ZTest
+// LEqual, ZWrite Off), depth-tested against the camera's depth texture. What the built-in renderer would set for it is
+// set by hand: last frame's matrix as _PreviousM (a global before each draw), the unjittered view-projections
+// _NonJitteredVP / _PreviousVP (Y flipped as for a render texture, rows bottom first, as the rebuild's camera motion:
+// measured, slope 1.00; Unity's plain projection turned vertical motion upside down). The texture is cleared to a value
+// the rebuild reads as broken (beyond 256 px): pixels no object drew get camera motion, an object's exact zero (moving
+// with the camera) is kept. Transparent materials are left out (no depth: drawn, they covered what is behind them).
+// Skinned meshes move as a whole, by their root bone's matrix, which Unity draws them with (against the rebuilt camera
+// motion: within 1 px; the renderer's own matrix was 40 px off). Their animation is not seen: Unity hands a command
+// buffer's draw no previous skinning (with _HasLastPositionData, TEXCOORD4 held other vertex data: 300-2900 px of
+// motion on idle characters).
+// With a ground body (Outer Wilds: the planet moves through Unity's world) matrices are compared in its frame, so what
+// stands on it counts as still; a mover's last pose and last frame's view-projection are carried along with the body,
+// which makes its motion relative to the body, as the rebuilt camera motion is.
+// shortcut: the renderer list is found again every 60 frames (objects spawned in between wait up to a second).
+static struct
+{
+    void *materialClass, *meshClass, *skinnedClass, *rendererType;
+    Managed find, shaderFind, isVisible, gameObject, layer, materialCount, rootBone;
+    Managed sharedMaterial, renderQueue;  // transparent materials skipped
+    Managed frameCount, cullingMask, name; // Time.frameCount, Camera.cullingMask, Object.name
+    const MethodInfo* bounds;               // Renderer.bounds: the scan's distance, skinned meshes' boxes
+    const MethodInfo *getComponent, *meshBounds; // Component.GetComponent(Type), Mesh.bounds: mesh renderers' boxes
+    Managed sharedMesh;                          // MeshFilter.sharedMesh
+    void* meshFilterType;                        // System.Type of MeshFilter
+    // Object numbers where the build has no motion shader (Outer Wilds): Hidden/Internal-Colored, in every build (GL
+    // lines), draws a mesh in its _Color times its vertex colour; one material per number, the number as the colour
+    const MethodInfo *setVector, *setMatFloat; // Material.SetVector / SetFloat(int)
+    Managed shadowMode; // Renderer.shadowCastingMode: effect volumes (a blob shadow's projector cube) cast none
+    int colorId, srcBlendId, dstBlendId, zWriteId, zTestId, cullId, zBiasId;
+    const MethodInfo *materialCtor, *localToWorld, *transformToWorld, *setTarget, *clear, *setVp, *setMatrix, *setFloat,
+        *draw;
+    int prevMId, nonJitteredId, prevVpId, biasId;
+    bool installed, ready;
+    // main thread
+    void* material;
+    uintptr_t materialHandle;
+    bool shaderMissing;
+    void* list; // Renderer[] (held by a GC handle, so its renderers' pointers stay valid)
+    uintptr_t listHandle;
+    int listFrame;
+    void* listCamera; // the camera the list was found for
+    size_t scanPos;   // the rolling scan's next index
+    Mat4 prevVpBody; // last frame's view-projection (no jitter) in the body's frame (world without a body)
+    void *vpCamera, *vpBody;
+    int vpFrame;
+    double micros;
+    unsigned frames, moved, drawn, skinnedMoved, renderers, transparent;
+    void* listedCamera; // the camera whose visible renderers were last logged
+    void* idShader;     // main thread: Hidden/Internal-Colored
+    bool idShaderMissing;
+    void* idMaterials[kMaxBoxes]; // main thread: number i + 1's
+    unsigned numbered[2], boxed[2]; // diagnosis, over the log's 600 frames: mesh renderers [0], skinned [1]
+    unsigned enclosing, shadowless; // movers left out as effect volumes, over the log's 600 frames
+} g_mov;
+
+// A candidate: a mesh renderer seen visible within kMoverRange of the camera by the rolling scan.
+struct MoverPrev
+{
+    Mat4 m; // in the body's frame (world without a body)
+    int frame;
+    bool hasBox;          // a mesh renderer's mesh bounds, in its own space (the boxes; read once)
+    float lo[3], hi[3];
+};
+static std::unordered_map<void*, MoverPrev> g_movPrev; // main thread: the candidates, with their matrix when last read
+constexpr double kMoverRange = 200.0; // metres: further away, objects are left to camera motion
+
+static void ToCols(const Mat4 m, float out[16]) // back to Unity's layout
+{
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++)
+            out[c * 4 + r] = static_cast<float>(m[r][c]);
+}
+
+// Whether a matrix changed beyond rounding (the body's frame is recomputed every frame): rotation and scale by 1e-5,
+// position by 0.1 mm.
+static bool Moved(const Mat4 a, const Mat4 b)
+{
+    for (int r = 0; r < 3; r++)
+        for (int c = 0; c < 4; c++)
+            if (fabs(a[r][c] - b[r][c]) > (c == 3 ? 1e-4 : 1e-5))
+                return true;
+    return false;
+}
+
+// Main thread, first use: our material on Unity's built-in motion shader (kept through UnloadUnusedAssets).
+static bool MoversMaterial()
+{
+    if (Alive(g_mov.material))
+        return true;
+    if (g_mov.shaderMissing)
+        return false;
+    void* name = il2cpp.stringNew("Hidden/Internal-MotionVectors");
+    void* shader = name ? CallManaged<void*>(g_mov.shaderFind, name) : nullptr;
+    void* material = shader ? il2cpp.objectNew(g_mov.materialClass) : nullptr;
+    if (!material)
+    {
+        g_mov.shaderMissing = true;
+        Log("drawn object motion: Hidden/Internal-MotionVectors not in this build, camera motion only");
+        return false;
+    }
+    CallManaged<void>(Managed { g_mov.materialCtor, nullptr }, material, shader);
+    constexpr int kDontUnloadUnusedAsset = 32; // HideFlags
+    if (g_rt.setHideFlags)
+        CallManaged<void>(Managed { g_rt.setHideFlags, nullptr }, material, kDontUnloadUnusedAsset);
+    if (g_mov.materialHandle)
+        il2cpp.gchandleFree(g_mov.materialHandle);
+    g_mov.materialHandle = il2cpp.gchandleNew(material, false);
+    g_mov.material = material;
+    Log("drawn object motion: material on Hidden/Internal-MotionVectors created");
+    return true;
+}
+
+// Main thread: the scene's renderers, found again every 600 frames and for a new camera (Outer Wilds keeps 37 000
+// loaded: the search takes milliseconds); candidates no longer there dropped.
+static void MoversList(int frame, bool fresh)
+{
+    if (!fresh && g_mov.list && frame - g_mov.listFrame < 600 && frame >= g_mov.listFrame)
+        return;
+    auto* list = CallManaged<uint8_t*>(g_mov.find, g_mov.rendererType);
+    if (g_mov.listHandle)
+        il2cpp.gchandleFree(g_mov.listHandle);
+    g_mov.list = list, g_mov.listHandle = list ? il2cpp.gchandleNew(list, false) : 0, g_mov.listFrame = frame;
+    size_t n = list ? *reinterpret_cast<uintptr_t*>(list + kArrayLength) : 0;
+    std::unordered_map<void*, MoverPrev> kept;
+    kept.reserve(n);
+    for (size_t i = 0; i < n; i++)
+    {
+        void* r = reinterpret_cast<void**>(list + kArrayData)[i];
+        auto it = g_movPrev.find(r);
+        if (it != g_movPrev.end())
+            kept.emplace(r, it->second);
+    }
+    g_movPrev.swap(kept);
+    g_mov.renderers = static_cast<unsigned>(n), g_mov.scanPos = 0;
+}
+
+// A struct a method returns (Bounds, 6 floats), read as GetMatrix reads a Matrix4x4: the same return convention.
+static void GetBounds(const MethodInfo* getter, void* object, float b[16]) { GetMatrix(getter, object, b); }
+
+// Main thread, once per candidate: a mesh renderer's mesh bounds in its own space, for its box (skinned meshes: from
+// the world bounds each frame, as their root bone's space is not the mesh's).
+static void MoverMeshInfo(void* r, MoverPrev& p)
+{
+    p.hasBox = false;
+    if (!g_mov.getComponent || !g_mov.meshBounds || ObjectClass(r) != g_mov.meshClass)
+        return;
+    void* filter = CallManaged<void*>(Managed { g_mov.getComponent, nullptr }, r, g_mov.meshFilterType);
+    void* mesh = Alive(filter) ? CallManaged<void*>(g_mov.sharedMesh, filter) : nullptr;
+    if (!Alive(mesh))
+        return;
+    float b[16] = {};
+    GetBounds(g_mov.meshBounds, mesh, b);
+    for (int a = 0; a < 3; a++)
+        p.lo[a] = b[a] - b[3 + a], p.hi[a] = b[a] + b[3 + a];
+    p.hasBox = true;
+}
+
+// Main thread, every frame: the next slice of the scene's renderers (all of them within about 30 frames) checked for
+// being a candidate: a mesh renderer, visible, its bounds within kMoverRange of the camera. Only candidates have their
+// matrix read every frame (Outer Wilds: 37 000 renderers, 19 ms when all were read).
+static void MoversScan(const double camera[3])
+{
+    auto* list = static_cast<uint8_t*>(g_mov.list);
+    size_t n = list ? *reinterpret_cast<uintptr_t*>(list + kArrayLength) : 0;
+    for (size_t k = 0, step = (std::max)(size_t { 256 }, n / 30); n && k < step && k < n; k++)
+    {
+        void* r = reinterpret_cast<void**>(list + kArrayData)[g_mov.scanPos++ % n];
+        void* klass = Alive(r) ? ObjectClass(r) : nullptr;
+        bool inRange = (klass == g_mov.meshClass || klass == g_mov.skinnedClass) &&
+                    (!g_mov.isVisible.found() || CallManaged<bool>(g_mov.isVisible, r));
+        if (inRange && g_mov.bounds)
+        {
+            float b[16] = {};
+            GetBounds(g_mov.bounds, r, b);
+            double d = sqrt((b[0] - camera[0]) * (b[0] - camera[0]) + (b[1] - camera[1]) * (b[1] - camera[1]) +
+                            (b[2] - camera[2]) * (b[2] - camera[2]));
+            inRange = d - sqrt(double { b[3] } * b[3] + double { b[4] } * b[4] + double { b[5] } * b[5]) < kMoverRange;
+        }
+        auto it = g_movPrev.find(r);
+        if (inRange && it == g_movPrev.end())
+        {
+            MoverPrev p {};
+            p.frame = -10;
+            MoverMeshInfo(r, p);
+            g_movPrev.emplace(r, p);
+        }
+        else if (!inRange && it != g_movPrev.end())
+            g_movPrev.erase(it);
+    }
+}
+
+// Diagnosis, once per view camera (main thread): the renderers it can see, as the list has them (what moves on screen
+// and is not among them is no Renderer: UI, or a texture of another camera).
+static void MoversLogVisible(void* camera, uint32_t mask)
+{
+    if (camera == g_mov.listedCamera || !g_mov.list || !g_mov.isVisible.found())
+        return;
+    g_mov.listedCamera = camera;
+    auto* list = static_cast<uint8_t*>(g_mov.list);
+    size_t n = *reinterpret_cast<uintptr_t*>(list + kArrayLength);
+    char cameraName[64];
+    Ascii(CallManaged<void*>(g_mov.name, camera), cameraName, sizeof cameraName);
+    unsigned visible = 0;
+    for (size_t i = 0; i < n; i++)
+    {
+        void* r = reinterpret_cast<void**>(list + kArrayData)[i];
+        if (!Alive(r) || !CallManaged<bool>(g_mov.isVisible, r))
+            continue;
+        void* go = g_mov.layer.found() ? CallManaged<void*>(g_mov.gameObject, r) : nullptr;
+        int layer = go ? CallManaged<int>(g_mov.layer, go) & 31 : -1;
+        if (layer >= 0 && !(mask >> layer & 1))
+            continue;
+        if (visible++ >= 24)
+            continue;
+        char name[64];
+        Ascii(CallManaged<void*>(g_mov.name, r), name, sizeof name);
+        Log("drawn object motion: '%s' sees %s '%s' (layer %d)", cameraName, il2cpp.classGetName(ObjectClass(r)), name,
+            layer);
+    }
+    Log("drawn object motion: '%s' sees %u of %zu renderers%s", cameraName, visible, n,
+        visible > 24 ? " (the first 24 listed)" : "");
+}
+
+// One frame's pass over the scene's renderers (main thread): the body's frame, whether last frame is there to compare
+// with, the camera's layers, and the counts for the log.
+struct MoverFrame
+{
+    int frame;
+    bool prevOk;
+    void* bodyKey;
+    Mat4 body, toBody; // body -> world, world -> body (identity without a body)
+    uint32_t mask;
+    unsigned moved, used, skinnedMoved;
+    LARGE_INTEGER t0;
+};
+
+static void MoversBegin(void* camera, const MoverCamera& c, MoverFrame& mf)
+{
+    QueryPerformanceCounter(&mf.t0);
+    mf.frame = CallManaged<int>(g_mov.frameCount);
+    mf.bodyKey = c.body;
+    if (mf.bodyKey)
+        ToMat(c.bodyToWorld, mf.body, false);
+    if (!mf.bodyKey || !Invert(mf.body, mf.toBody))
+    {
+        mf.bodyKey = nullptr;
+        for (int r = 0; r < 4; r++)
+            for (int k = 0; k < 4; k++)
+                mf.body[r][k] = mf.toBody[r][k] = r == k ? 1.0 : 0.0;
+    }
+    mf.prevOk = g_mov.vpCamera == camera && g_mov.vpBody == mf.bodyKey && g_mov.vpFrame == mf.frame - 1;
+    g_mov.vpCamera = camera, g_mov.vpBody = mf.bodyKey, g_mov.vpFrame = mf.frame;
+    MoversList(mf.frame, camera != g_mov.listCamera);
+    g_mov.listCamera = camera;
+    Mat4 view, toWorld;
+    ToMat(c.view, view, false);
+    double at[3] = {};
+    if (Invert(view, toWorld)) // the camera's position
+        at[0] = toWorld[0][3], at[1] = toWorld[1][3], at[2] = toWorld[2][3];
+    MoversScan(at);
+    mf.mask = static_cast<uint32_t>(CallManaged<int>(g_mov.cullingMask, camera));
+    mf.moved = mf.used = mf.skinnedMoved = 0;
+    MoversLogVisible(camera, mf.mask);
+}
+
+// Each renderer that moved since last frame (in the body's frame), is visible, on one of the camera's layers and opaque
+// or cut-out: use(renderer, last frame's matrix, this frame's, both in the body's frame) says whether it was used.
+template <class Use> static void MoversEach(MoverFrame& mf, Use use)
+{
+    for (auto& [r, p] : g_movPrev)
+    {
+        void* klass = Alive(r) ? ObjectClass(r) : nullptr;
+        if (klass != g_mov.meshClass && klass != g_mov.skinnedClass)
+            continue;
+        float m[16];
+        void* bone = klass == g_mov.skinnedClass ? CallManaged<void*>(g_mov.rootBone, r) : nullptr;
+        if (Alive(bone))
+            GetMatrix(g_mov.transformToWorld, bone, m); // what Unity draws a skinned mesh with
+        else
+            GetMatrix(g_mov.localToWorld, r, m);
+        Mat4 world, inBody, prev;
+        ToMat(m, world, false);
+        MatMul(mf.toBody, world, inBody);
+        bool hasPrev = mf.prevOk && p.frame == mf.frame - 1;
+        memcpy(prev, p.m, sizeof(Mat4));
+        memcpy(p.m, inBody, sizeof(Mat4)), p.frame = mf.frame;
+        if (!hasPrev || !Moved(prev, inBody))
+            continue;
+        (klass == g_mov.skinnedClass ? mf.skinnedMoved : mf.moved)++;
+        if (g_mov.isVisible.found() && !CallManaged<bool>(g_mov.isVisible, r))
+            continue;
+        void* go = g_mov.layer.found() ? CallManaged<void*>(g_mov.gameObject, r) : nullptr;
+        if (go && !(mf.mask >> (CallManaged<int>(g_mov.layer, go) & 31) & 1))
+            continue;
+        // Shadows only: never on screen (Outer Wilds' player body, Player_Head_ShadowCaster: drawn, it took the floor)
+        constexpr int kShadowsOnly = 3; // ShadowCastingMode.ShadowsOnly
+        if (g_mov.shadowMode.found() && CallManaged<int>(g_mov.shadowMode, r) == kShadowsOnly)
+            continue;
+        // Transparent materials (queue 2500+) write no depth: drawn, they would pass the depth test over everything
+        // behind them (a camera-attached overlay took the whole frame). Opaque and cut-out only, as URP 12's pass.
+        // shortcut: the first material decides for every submesh
+        void* material = g_mov.renderQueue.found() ? CallManaged<void*>(g_mov.sharedMaterial, r) : nullptr;
+        if (material && CallManaged<int>(g_mov.renderQueue, material) >= 2500)
+        {
+            g_mov.transparent++;
+            continue;
+        }
+        if (use(r, prev, inBody, p))
+            mf.used++;
+    }
+}
+
+static void MoversEnd(const MoverFrame& mf, const char* how)
+{
+    LARGE_INTEGER t1, freq;
+    QueryPerformanceCounter(&t1), QueryPerformanceFrequency(&freq);
+    g_mov.micros += 1e6 * static_cast<double>(t1.QuadPart - mf.t0.QuadPart) / static_cast<double>(freq.QuadPart);
+    g_mov.moved += mf.moved, g_mov.drawn += mf.used, g_mov.skinnedMoved += mf.skinnedMoved;
+    if (++g_mov.frames % 600 == 0) // averaged over the last 600 frames
+    {
+        Log("object motion: %u renderers, %zu near and visible; per frame %.1f meshes moved, %.1f skinned moved, %.1f "
+            "%s%s; %.0f us on the main thread",
+            g_mov.renderers, g_movPrev.size(), g_mov.moved / 600.0, g_mov.skinnedMoved / 600.0, g_mov.drawn / 600.0,
+            how, mf.bodyKey ? " (relative to the ground body)" : "", g_mov.micros / 600.0);
+        if (g_mov.transparent)
+            Log("object motion: %.1f transparent per frame left out", g_mov.transparent / 600.0);
+        if (g_mov.numbered[0] + g_mov.numbered[1] + g_mov.boxed[0] + g_mov.boxed[1])
+            Log("object motion: per frame numbered %.1f meshes, %.1f skinned; as boxes %.1f meshes, %.1f skinned "
+                "(no numbers)",
+                g_mov.numbered[0] / 600.0, g_mov.numbered[1] / 600.0, g_mov.boxed[0] / 600.0, g_mov.boxed[1] / 600.0);
+        g_mov.numbered[0] = g_mov.numbered[1] = g_mov.boxed[0] = g_mov.boxed[1] = 0;
+        g_mov.moved = g_mov.drawn = g_mov.skinnedMoved = g_mov.transparent = 0, g_mov.micros = 0.0;
+    }
+}
+
+bool MoversCanDraw() { return g_mov.ready && MoversMaterial(); }
+
+bool DrawMovers(void* cmd, void* camera, void* target, Rti depth, const MoverCamera& c)
+{
+    if (!MoversCanDraw() || !Alive(target))
+        return false;
+    MoverFrame mf;
+    MoversBegin(camera, c, mf);
+    Mat4 view, nonJittered, vp, vpBody, prevVp;
+    ToMat(c.view, view, false), ToMat(c.nonJittered, nonJittered, false);
+    MatMul(nonJittered, view, vp);
+    MatMul(vp, mf.body, vpBody); // the view-projection in the body's frame, kept for next frame
+    if (mf.prevOk)
+        MatMul(g_mov.prevVpBody, mf.toBody, prevVp); // last frame's, carried along with the body
+    else
+        memcpy(prevVp, vp, sizeof(Mat4));
+    memcpy(g_mov.prevVpBody, vpBody, sizeof(Mat4));
+    float vpCols[16], prevVpCols[16];
+    ToCols(vp, vpCols), ToCols(prevVp, prevVpCols);
+    for (int k = 0; k < 4; k++) // row 1 negated: GL.GetGPUProjectionMatrix(p, true)'s Y (Z is not read)
+        vpCols[k * 4 + 1] = -vpCols[k * 4 + 1], prevVpCols[k * 4 + 1] = -prevVpCols[k * 4 + 1];
+    auto call = [](const MethodInfo* m) { return Managed { m, nullptr }; };
+    Rti to = RtiOf(0, target);
+    CallManaged<void>(call(g_mov.setTarget), cmd, &to, &depth);
+    float sentinel[4] = { 1000.0f, 1000.0f, 0.0f, 0.0f }; // UV units: far beyond 256 px, read as no object here
+    CallManaged<void>(call(g_mov.clear), cmd, false, true, sentinel);
+    float viewCols[16], projCols[16];
+    memcpy(viewCols, c.view, sizeof viewCols), memcpy(projCols, c.proj, sizeof projCols);
+    CallManaged<void>(call(g_mov.setVp), cmd, viewCols, projCols); // jittered: pixels land as the depth did
+    CallManaged<void>(call(g_mov.setMatrix), cmd, g_mov.nonJitteredId, vpCols);
+    CallManaged<void>(call(g_mov.setMatrix), cmd, g_mov.prevVpId, prevVpCols);
+    if (g_mov.setFloat) // toward the camera, a hair: the game's shaders and this one may round depth differently
+        CallManaged<void>(call(g_mov.setFloat), cmd, g_mov.biasId, -1e-7f);
+    MoversEach(mf,
+               [&](void* r, Mat4 prev, const Mat4, const MoverPrev&)
+               {
+                   MatMul(mf.body, prev, prev); // last frame's pose, carried along with the body
+                   float prevCols[16];
+                   ToCols(prev, prevCols);
+                   CallManaged<void>(call(g_mov.setMatrix), cmd, g_mov.prevMId, prevCols);
+                   int subMeshes = g_mov.materialCount.found() ? CallManaged<int>(g_mov.materialCount, r) : 1;
+                   for (int s = 0; s < (std::clamp)(subMeshes, 1, 8); s++)
+                       CallManaged<void>(call(g_mov.draw), cmd, r, g_mov.material, s, 0);
+                   return true;
+               });
+    MoversEnd(mf, "drawn");
+    return true;
+}
+
+// Main thread: number `n`'s material on Hidden/Internal-Colored (made on first use; null without the shader). The
+// number goes in its colour's alpha: Unity converts a colour property from sRGB to linear in a linear-space game even
+// set with SetVector (Outer Wilds: only 1 stayed 1, 2 became about 4.6), alpha never. Written as it is (Blend One Zero)
+// where the mesh passes the depth test (LEqual, a unit nearer to win ties with the scene's own depth), back faces
+// culled, no depth written.
+static void* IdMaterial(unsigned n)
+{
+    if (n == 0 || n > kMaxBoxes || g_mov.idShaderMissing)
+        return nullptr;
+    void*& m = g_mov.idMaterials[n - 1];
+    if (Alive(m))
+        return m;
+    if (!Alive(g_mov.idShader))
+    {
+        void* name = il2cpp.stringNew("Hidden/Internal-Colored");
+        g_mov.idShader = name ? CallManaged<void*>(g_mov.shaderFind, name) : nullptr;
+        if (!g_mov.idShader || !g_mov.setVector || !g_mov.setMatFloat)
+        {
+            g_mov.idShaderMissing = true;
+            Log("object motion: Hidden/Internal-Colored or Material.SetVector / SetFloat missing, boxes only");
+            return nullptr;
+        }
+        il2cpp.gchandleNew(g_mov.idShader, false);
+    }
+    m = il2cpp.objectNew(g_mov.materialClass);
+    if (!m)
+        return nullptr;
+    auto call = [](const MethodInfo* x) { return Managed { x, nullptr }; };
+    CallManaged<void>(call(g_mov.materialCtor), m, g_mov.idShader);
+    constexpr int kDontUnloadUnusedAsset = 32; // HideFlags
+    if (g_rt.setHideFlags)
+        CallManaged<void>(call(g_rt.setHideFlags), m, kDontUnloadUnusedAsset);
+    il2cpp.gchandleNew(m, false);
+    float color[4] = { 0.0f, 0.0f, 0.0f, static_cast<float>(n) };
+    CallManaged<void>(call(g_mov.setVector), m, g_mov.colorId, color);
+    // BlendMode One / Zero, CompareFunction.LessEqual, CullMode.Back
+    constexpr float kOne = 1.0f, kZero = 0.0f, kLessEqual = 4.0f, kCullBack = 2.0f;
+    CallManaged<void>(call(g_mov.setMatFloat), m, g_mov.srcBlendId, kOne);
+    CallManaged<void>(call(g_mov.setMatFloat), m, g_mov.dstBlendId, kZero);
+    CallManaged<void>(call(g_mov.setMatFloat), m, g_mov.zWriteId, kZero);
+    CallManaged<void>(call(g_mov.setMatFloat), m, g_mov.zTestId, kLessEqual);
+    CallManaged<void>(call(g_mov.setMatFloat), m, g_mov.cullId, kCullBack);
+    CallManaged<void>(call(g_mov.setMatFloat), m, g_mov.zBiasId, -1.0f);
+    return m;
+}
+
+// This frame's numbered movers (BoxMovers -> DrawMoverIds), main thread.
+static std::vector<std::pair<void*, unsigned>> g_idDraws;
+
+bool DrawMoverIds(void* cmd, void* target, Rti depth, const MoverCamera& c)
+{
+    if (g_idDraws.empty() || !Alive(target))
+        return false;
+    auto call = [](const MethodInfo* m) { return Managed { m, nullptr }; };
+    Rti to = RtiOf(0, target);
+    CallManaged<void>(call(g_mov.setTarget), cmd, &to, &depth);
+    float none[4] = {}; // number 0: no mover here
+    CallManaged<void>(call(g_mov.clear), cmd, false, true, none);
+    float viewCols[16], projCols[16];
+    memcpy(viewCols, c.view, sizeof viewCols), memcpy(projCols, c.proj, sizeof projCols);
+    CallManaged<void>(call(g_mov.setVp), cmd, viewCols, projCols); // jittered: pixels land as the depth did
+    for (auto [r, n] : g_idDraws)
+    {
+        void* m = Alive(r) ? IdMaterial(n) : nullptr;
+        int subMeshes = m && g_mov.materialCount.found() ? CallManaged<int>(g_mov.materialCount, r) : 1;
+        for (int s = 0; m && s < (std::clamp)(subMeshes, 1, 8); s++)
+            CallManaged<void>(call(g_mov.draw), cmd, r, m, s, 0);
+    }
+    static bool told; // main thread
+    if (!told && (told = true))
+        Log("object motion: %zu mover(s) drawn as numbers (Hidden/Internal-Colored), their own pixels only",
+            g_idDraws.size());
+    return true;
+}
+
+const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, const Mat4 prevView)
+{
+    static BoxMotion ring[16]; // main thread writes, the render thread reads within the frames' ring (as g_frames)
+    static unsigned next;
+    if (!g_mov.ready || !g_mov.bounds)
+        return nullptr;
+    BoxMotion& out = ring[next++ % 16];
+    out.count = 0;
+    g_idDraws.clear();
+    bool ids = !g_mov.idShaderMissing && IdMaterial(1); // the shader there: movers numbered, else boxes only
+    MoverFrame mf;
+    MoversBegin(camera, c, mf);
+    Mat4 toBodyFromView;
+    if (!Invert(view, toBodyFromView)) // current view -> the body's frame
+        return nullptr;
+    double eye[3] = { toBodyFromView[0][3], toBodyFromView[1][3], toBodyFromView[2][3] }; // the camera, in it
+    bool logNow = (g_mov.frames + 1) % 600 == 0; // the 600 frames' log is written this frame
+    char leftOut[48] = "", enclosing[48] = "";
+    struct Box
+    {
+        void* r;
+        Mat4 prev, cur;
+        float lo[3], hi[3];
+        double volume;
+        bool skinned;
+    };
+    static std::vector<Box> boxes; // main thread
+    boxes.clear();
+    MoversEach(mf,
+               [&](void* r, const Mat4 prev, const Mat4 cur, const MoverPrev& p)
+               {
+                   // Not a surface the player sees but an effect volume moving with them (Outer Wilds' ShadowProjector,
+                   // a cube projecting a blob shadow: the floor in it took the player's motion). Solid movers cast
+                   // shadows. shortcut: a moving prop set to cast none gets camera motion only
+                   constexpr int kShadowsOff = 0; // ShadowCastingMode.Off
+                   if (g_mov.shadowMode.found() && CallManaged<int>(g_mov.shadowMode, r) == kShadowsOff)
+                   {
+                       g_mov.shadowless++;
+                       if (logNow && !*leftOut)
+                           Ascii(CallManaged<void*>(g_mov.name, r), leftOut, sizeof leftOut);
+                       return false;
+                   }
+                   Box x { r, {}, {}, { 1e30f, 1e30f, 1e30f }, { -1e30f, -1e30f, -1e30f }, 0.0,
+                           ObjectClass(r) == g_mov.skinnedClass };
+                   memcpy(x.prev, prev, sizeof(Mat4)), memcpy(x.cur, cur, sizeof(Mat4));
+                   // The mesh's own bounds fit a long, turned object (a stick's world bounds took the ground in)
+                   if (p.hasBox)
+                   {
+                       memcpy(x.lo, p.lo, sizeof x.lo), memcpy(x.hi, p.hi, sizeof x.hi);
+                       x.volume = 1.0;
+                       for (int a = 0; a < 3; a++)
+                           x.volume *= double { p.hi[a] } - p.lo[a];
+                       boxes.push_back(x);
+                       return true;
+                   }
+                   // Skinned: Unity's world bounds into the root bone's space
+                   float b[16] = {};
+                   GetBounds(g_mov.bounds, r, b);
+                   Mat4 world, toLocal;
+                   MatMul(mf.body, cur, world);
+                   if (!Invert(world, toLocal))
+                       return false;
+                   for (int k = 0; k < 8; k++)
+                   {
+                       double corner[3], l[3];
+                       for (int a = 0; a < 3; a++)
+                           corner[a] = b[a] + (k >> a & 1 ? b[3 + a] : -b[3 + a]);
+                       for (int a = 0; a < 3; a++)
+                           l[a] = toLocal[a][0] * corner[0] + toLocal[a][1] * corner[1] + toLocal[a][2] * corner[2] +
+                                  toLocal[a][3];
+                       for (int a = 0; a < 3; a++)
+                           x.lo[a] = (std::min)(x.lo[a], static_cast<float>(l[a])),
+                           x.hi[a] = (std::max)(x.hi[a], static_cast<float>(l[a]));
+                   }
+                   x.volume = 8.0 * b[3] * b[4] * b[5];
+                   boxes.push_back(x);
+                   return true;
+               });
+    // The first box holding a pixel wins: the smallest first (a crew member before the ship around them)
+    std::sort(boxes.begin(), boxes.end(), [](const Box& a, const Box& b) { return a.volume < b.volume; });
+    if (logNow) // diagnosis, with the 600 frames' log: the largest movers this frame
+    {
+        char line[1024] = "";
+        size_t n = boxes.size();
+        for (size_t i = n; i > 0 && i + 5 > n; i--)
+        {
+            const Box& x = boxes[i - 1];
+            char name[48];
+            Ascii(CallManaged<void*>(g_mov.name, x.r), name, sizeof name);
+            double dx = x.cur[0][3] - x.prev[0][3], dy = x.cur[1][3] - x.prev[1][3], dz = x.cur[2][3] - x.prev[2][3];
+            char item[160];
+            sprintf_s(item, "%s%s '%s' %.1f x %.1f x %.1f, moved %.1f mm", *line ? "; " : "",
+                      x.skinned ? "skinned" : "mesh", name, x.hi[0] - x.lo[0], x.hi[1] - x.lo[1], x.hi[2] - x.lo[2],
+                      1000.0 * sqrt(dx * dx + dy * dy + dz * dz));
+            strcat_s(line, item);
+        }
+        if (*line)
+            Log("object motion: largest movers (own units, moved against the ground body): %s", line);
+    }
+    for (const Box& x : boxes)
+    {
+        if (out.count == kMaxBoxes)
+            break;
+        Mat4 inv, toLocal, back;
+        if (!Invert(x.cur, inv))
+            continue;
+        // A box around the camera is a shell, not a surface in front of it (Outer Wilds' Atmosphere_LOD0, FogSphere:
+        // every pixel lay in it, the floor and walls took their motion). A moving ship the player is in is the
+        // ground body, no mover.
+        double in[3];
+        for (int a = 0; a < 3; a++)
+            in[a] = inv[a][0] * eye[0] + inv[a][1] * eye[1] + inv[a][2] * eye[2] + inv[a][3];
+        if (in[0] >= x.lo[0] && in[0] <= x.hi[0] && in[1] >= x.lo[1] && in[1] <= x.hi[1] && in[2] >= x.lo[2] &&
+            in[2] <= x.hi[2])
+        {
+            g_mov.enclosing++;
+            if (logNow && !*enclosing)
+                Ascii(CallManaged<void*>(g_mov.name, x.r), enclosing, sizeof enclosing);
+            continue;
+        }
+        MatMul(inv, toBodyFromView, toLocal); // current view -> the mover's space
+        MatMul(x.prev, toLocal, back);        // -> where that point was last frame, in the body's frame
+        MatMul(prevView, back, back);         // -> last frame's view
+        float(*rows)[4] = out.rows + out.count * 8;
+        for (int r = 0; r < 3; r++)
+            for (int k = 0; k < 4; k++)
+                rows[r][k] = static_cast<float>(toLocal[r][k]), rows[3 + r][k] = static_cast<float>(back[r][k]);
+        for (int a = 0; a < 3; a++) // 5 cm around, in the mover's own units (a row of the inverse: 1 / its scale)
+        {
+            double perMetre = sqrt(inv[a][0] * inv[a][0] + inv[a][1] * inv[a][1] + inv[a][2] * inv[a][2]);
+            float margin = static_cast<float>(0.05 * perMetre);
+            rows[6][a] = x.lo[a] - margin, rows[7][a] = x.hi[a] + margin;
+        }
+        // w: 1 = tested as a box (no numbers in this build); 0 = numbered, its own pixels only. Vertex colours with an
+        // alpha other than 1 would scale the number: not a whole number, the box pass leaves that pixel alone.
+        bool numbered = ids;
+        rows[6][3] = numbered ? 0.0f : 1.0f, rows[7][3] = x.skinned ? 1.0f : 0.0f; // w: skinned, for the log only
+        (numbered ? g_mov.numbered : g_mov.boxed)[x.skinned]++;
+        out.count++;
+        if (numbered)
+            g_idDraws.emplace_back(x.r, out.count);
+    }
+    if (logNow && (g_mov.enclosing || g_mov.shadowless))
+        Log("object motion: left out as effect volumes per frame %.1f around the camera (e.g. '%s'), %.1f casting no "
+            "shadow (e.g. '%s')",
+            g_mov.enclosing / 600.0, enclosing, g_mov.shadowless / 600.0, leftOut);
+    if (logNow)
+        g_mov.enclosing = g_mov.shadowless = 0;
+    MoversEnd(mf, "as boxes");
+    return &out;
+}
+
+void InstallMovers()
+{
+    if (g_mov.installed)
+        return;
+    g_mov.installed = true;
+    ResolveRtApi();
+    void* cb = g_rt.cbClass;
+    void* rti = FindClass("UnityEngine.Rendering", "RenderTargetIdentifier");
+    void* matrix = FindClass("UnityEngine", "Matrix4x4");
+    void* intClass = FindClass("System", "Int32");
+    void* rendererClass = FindClass("UnityEngine", "Renderer");
+    void* shaderClass = FindClass("UnityEngine", "Shader");
+    g_mov.materialClass = FindClass("UnityEngine", "Material");
+    g_mov.meshClass = FindClass("UnityEngine", "MeshRenderer");
+    g_mov.skinnedClass = FindClass("UnityEngine", "SkinnedMeshRenderer");
+    g_mov.rendererType = rendererClass && il2cpp.typeObject ? il2cpp.typeObject(rendererClass) : nullptr;
+    void* objectClass = FindClass("UnityEngine", "Object");
+    g_mov.find = { MethodWithParams(objectClass, "FindObjectsOfType", { FindClass("System", "Type") }), nullptr };
+    g_mov.shaderFind = FindManaged("UnityEngine", "Shader", "Find", 1, nullptr);
+    g_mov.materialCtor = MethodWithParams(g_mov.materialClass, ".ctor", { shaderClass });
+    g_mov.localToWorld = rendererClass ? il2cpp.methodFromName(rendererClass, "get_localToWorldMatrix", 0) : nullptr;
+    void* transformClass = FindClass("UnityEngine", "Transform"); // skinned meshes: their root bone's matrix
+    g_mov.transformToWorld =
+        transformClass ? il2cpp.methodFromName(transformClass, "get_localToWorldMatrix", 0) : nullptr;
+    g_mov.rootBone = FindManaged("UnityEngine", "SkinnedMeshRenderer", "get_rootBone", 0, nullptr);
+    g_mov.bounds = rendererClass ? il2cpp.methodFromName(rendererClass, "get_bounds", 0) : nullptr;
+    void* filterClass = FindClass("UnityEngine", "MeshFilter");
+    void* meshClass = FindClass("UnityEngine", "Mesh");
+    g_mov.meshFilterType = filterClass && il2cpp.typeObject ? il2cpp.typeObject(filterClass) : nullptr;
+    if (g_mov.meshFilterType && il2cpp.gchandleNew)
+        il2cpp.gchandleNew(g_mov.meshFilterType, false);
+    g_mov.getComponent = g_mov.meshFilterType ? MethodWithParams(FindClass("UnityEngine", "Component"), "GetComponent",
+                                                                 { FindClass("System", "Type") })
+                                              : nullptr;
+    g_mov.sharedMesh = FindManaged("UnityEngine", "MeshFilter", "get_sharedMesh", 0, nullptr);
+    g_mov.meshBounds = meshClass && g_mov.sharedMesh.found() ? il2cpp.methodFromName(meshClass, "get_bounds", 0)
+                                                             : nullptr;
+    g_mov.shadowMode = FindManaged("UnityEngine", "Renderer", "get_shadowCastingMode", 0,
+                                   "UnityEngine.Renderer::get_shadowCastingMode");
+    void* vector4 = FindClass("UnityEngine", "Vector4");
+    g_mov.setVector = MethodWithParams(g_mov.materialClass, "SetVector", { intClass, vector4 });
+    g_mov.setMatFloat = MethodWithParams(g_mov.materialClass, "SetFloat", { intClass, FindClass("System", "Single") });
+    g_mov.setTarget = MethodWithParams(cb, "SetRenderTarget", { rti, rti });
+    g_mov.clear = MethodWithParams(cb, "ClearRenderTarget",
+                                   { FindClass("System", "Boolean"), FindClass("System", "Boolean"),
+                                     FindClass("UnityEngine", "Color") });
+    g_mov.setVp = MethodWithParams(cb, "SetViewProjectionMatrices", { matrix, matrix });
+    g_mov.setMatrix = MethodWithParams(cb, "SetGlobalMatrix", { intClass, matrix });
+    g_mov.setFloat = MethodWithParams(cb, "SetGlobalFloat", { intClass, FindClass("System", "Single") });
+    g_mov.draw = MethodWithParams(cb, "DrawRenderer", { rendererClass, g_mov.materialClass, intClass, intClass });
+    g_mov.frameCount = FindManaged("UnityEngine", "Time", "get_frameCount", 0, "UnityEngine.Time::get_frameCount");
+    g_mov.cullingMask =
+        FindManaged("UnityEngine", "Camera", "get_cullingMask", 0, "UnityEngine.Camera::get_cullingMask");
+    g_mov.name = FindManaged("UnityEngine", "Object", "get_name", 0, nullptr);
+    // optional: without them every moved mesh is drawn, with one submesh
+    g_mov.isVisible = FindManaged("UnityEngine", "Renderer", "get_isVisible", 0, "UnityEngine.Renderer::get_isVisible");
+    g_mov.gameObject = FindManaged("UnityEngine", "Component", "get_gameObject", 0, nullptr);
+    g_mov.layer = FindManaged("UnityEngine", "GameObject", "get_layer", 0, "UnityEngine.GameObject::get_layer");
+    if (!g_mov.gameObject.found())
+        g_mov.layer = {};
+    g_mov.materialCount = FindManaged("UnityEngine", "Renderer", "GetMaterialCount", 0, nullptr);
+    g_mov.sharedMaterial = FindManaged("UnityEngine", "Renderer", "get_sharedMaterial", 0, nullptr);
+    g_mov.renderQueue =
+        FindManaged("UnityEngine", "Material", "get_renderQueue", 0, "UnityEngine.Material::get_renderQueue");
+    if (!g_mov.sharedMaterial.found())
+        g_mov.renderQueue = {};
+    Managed toId = FindManaged("UnityEngine", "Shader", "PropertyToID", 1, nullptr);
+    auto id = [&](const char* name)
+    {
+        void* s = il2cpp.stringNew ? il2cpp.stringNew(name) : nullptr;
+        return toId.found() && s ? CallManaged<int>(toId, s) : 0;
+    };
+    g_mov.prevMId = id("_PreviousM"), g_mov.nonJitteredId = id("_NonJitteredVP"), g_mov.prevVpId = id("_PreviousVP");
+    g_mov.biasId = id("_MotionVectorDepthBias");
+    g_mov.colorId = id("_Color"), g_mov.srcBlendId = id("_SrcBlend"), g_mov.dstBlendId = id("_DstBlend");
+    g_mov.zWriteId = id("_ZWrite"), g_mov.zTestId = id("_ZTest"), g_mov.cullId = id("_Cull");
+    g_mov.zBiasId = id("_ZBias");
+    if (!g_mov.transformToWorld || !g_mov.rootBone.found()) // skinned meshes not drawn: their matrix is unknown
+        g_mov.skinnedClass = nullptr;
+    g_mov.ready = g_mov.rendererType && g_mov.meshClass && g_mov.find.found() && g_mov.shaderFind.found() &&
+                  g_mov.materialCtor && g_mov.localToWorld && g_mov.setTarget && g_mov.clear && g_mov.setVp &&
+                  g_mov.setMatrix && g_mov.draw && g_mov.frameCount.found() && g_mov.cullingMask.found() &&
+                  g_mov.name.found() && g_mov.prevMId && g_mov.nonJitteredId && g_mov.prevVpId && il2cpp.stringNew &&
+                  il2cpp.objectNew && il2cpp.gchandleNew && il2cpp.gchandleFree &&
+                  il2cpp.gchandleNew(g_mov.rendererType, false);
+    Log("drawn object motion: %s",
+        g_mov.ready ? "available (ObjectMotion, experimental; moving meshes drawn with Unity's motion shader)"
+                    : "unavailable (a method it needs is missing, stripped?)");
+}
+
+bool MoversAvailable() { return g_mov.ready; }

@@ -32,6 +32,14 @@ static struct
     void *body, *prevBody;             // main thread: this frame's ground body, the one prevView is relative to
     void* mvDummy; // the rebuild's motion input when the game has none (never read: every pixel is rebuilt)
     uintptr_t mvDummyHandle;
+    // ObjectMotion without Unity's motion vectors: the moving meshes drawn by the bridge (unity.cpp) into a motion
+    // texture of ours, from this frame's matrices as Unity has them (view, projection with and without our jitter,
+    // the ground body's)
+    void* mvDrawn;
+    uintptr_t mvDrawnHandle;
+    void* ids; // the movers' numbers per pixel when they go as boxes (unity.cpp, DrawMoverIds)
+    uintptr_t idsHandle;
+    float viewCols[16], projCols[16], jitteredCols[16], bodyCols[16];
     Managed active;  // RenderTexture.active: the camera's target in OnPostRender (null: backbuffer)
     Managed execute; // Graphics.ExecuteCommandBuffer
     // main thread
@@ -202,10 +210,12 @@ static void PreFireOnPreCull(void* camera, void*, void*, void*)
             }
             lastCamera = camera, memcpy(last, p, sizeof last);
             CallManaged<void>(g_bt.setNonJittered, camera, p);
+            memcpy(g_bt.projCols, p, sizeof p);
             if (g_bt.getView)
             { // for a motion rebuild: the frame as rendered, before our jitter
                 float v[16];
                 GetMatrix(g_bt.getView, camera, v);
+                memcpy(g_bt.viewCols, v, sizeof v);
                 ToMat(p, g_bt.camProj, true), ToMat(v, g_bt.camView, false);
                 g_bt.body = nullptr;
                 void* controller = g_opt.groundBodyMotion && GroundBodyAvailable()
@@ -221,6 +231,7 @@ static void PreFireOnPreCull(void* camera, void*, void*, void*)
                     float b[16];
                     Mat4 bodyToWorld;
                     GetMatrix(g_bt.getLocalToWorld, transform, b);
+                    memcpy(g_bt.bodyCols, b, sizeof b);
                     ToMat(b, bodyToWorld, false);
                     MatMul(g_bt.camView, bodyToWorld, g_bt.camView); // body space -> camera space
                     g_bt.body = body;
@@ -233,6 +244,7 @@ static void PreFireOnPreCull(void* camera, void*, void*, void*)
             else
                 p[8] += 2.0f * jx / static_cast<float>(w), p[9] += 2.0f * jy / static_cast<float>(h); // m02, m12
             CallManaged<void>(g_bt.setProjection, camera, p);
+            memcpy(g_bt.jitteredCols, p, sizeof p);
             if (g_bt.getView)
                 ToMat(p, g_bt.camProjJittered, true);
             if (g_opt.jitterTransparents)
@@ -240,6 +252,32 @@ static void PreFireOnPreCull(void* camera, void*, void*, void*)
             g_bt.camera = camera, g_bt.jitterX = jx, g_bt.jitterY = jy, g_bt.w = w, g_bt.h = h;
         }
     }
+}
+
+// ObjectMotion's motion texture (RG half, the camera's size); false if it cannot be made.
+static bool EnsureDrawnMotion(uint32_t w, uint32_t h)
+{
+    static uint32_t madeW, madeH; // main thread
+    if (Alive(g_bt.mvDrawn) && madeW == w && madeH == h)
+        return true;
+    FreeTexture(g_bt.mvDrawn, g_bt.mvDrawnHandle);
+    g_bt.mvDrawn = NewTexture(w, h, kRgHalf, false, g_bt.mvDrawnHandle);
+    madeW = w, madeH = h;
+    Log("built-in TAA: %ux%u object motion texture %s", w, h, g_bt.mvDrawn ? "created" : "FAILED");
+    return g_bt.mvDrawn != nullptr;
+}
+
+// The movers' number texture (ARGB half, the number in alpha; the camera's size); false if it cannot be made.
+static bool EnsureIds(uint32_t w, uint32_t h)
+{
+    static uint32_t madeW, madeH; // main thread
+    if (Alive(g_bt.ids) && madeW == w && madeH == h)
+        return true;
+    FreeTexture(g_bt.ids, g_bt.idsHandle);
+    g_bt.ids = NewTexture(w, h, kArgbHalf, false, g_bt.idsHandle);
+    madeW = w, madeH = h;
+    Log("built-in TAA: %ux%u object number texture %s", w, h, g_bt.ids ? "created" : "FAILED");
+    return g_bt.ids != nullptr;
 }
 
 static void PreFireOnPostRender(void* camera, void*, void*, void*)
@@ -318,6 +356,21 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*)
         if (g_bt.body && !toldBody && (toldBody = true))
             Log("built-in TAA: rebuilt motion relative to the player's ground body (GroundBodyMotion)");
     }
+    // ObjectMotion: the meshes that moved since last frame, relative to the ground body as the rebuild is (unity.cpp).
+    // Drawn with Unity's motion shader where the build has it (below, in the command buffer); else as boxes over the
+    // rebuilt motion (D3D11), from the rebuild's views, before last frame's is replaced here.
+    MoverCamera mc {};
+    bool objects = f.rebuild.on && g_opt.objectMotion && MoversAvailable();
+    if (objects)
+    {
+        memcpy(mc.view, g_bt.viewCols, sizeof mc.view), memcpy(mc.proj, g_bt.jitteredCols, sizeof mc.proj);
+        memcpy(mc.nonJittered, g_bt.projCols, sizeof mc.nonJittered);
+        if ((mc.body = g_bt.body) != nullptr)
+            memcpy(mc.bodyToWorld, g_bt.bodyCols, sizeof mc.bodyToWorld);
+    }
+    bool draw = objects && MoversCanDraw();
+    if (objects && !draw && Renderer() == kRendererD3D11)
+        f.rebuild.boxes = BoxMovers(camera, mc, g_bt.camView, g_bt.prevView);
     memcpy(g_bt.prevProj, g_bt.camProj, sizeof(Mat4)), memcpy(g_bt.prevView, g_bt.camView, sizeof(Mat4)),
         g_bt.prevCamera = camera;
     g_bt.prevBody = g_bt.body;
@@ -335,6 +388,24 @@ static void PreFireOnPostRender(void* camera, void*, void*, void*)
         Blit(cmd, target, in);
     else
         Blit(cmd, target, RtiOf(0, g_bt.out)), BlitTextureFlipped(cmd, g_bt.out, in);
+    // ObjectMotion drawn: kept over the rebuilt camera motion, nothing taken off (unjittered)
+    if (draw && EnsureDrawnMotion(w, h))
+    {
+        void* depthTexture = GlobalTexture(g_gt.depthId);
+        if (Alive(depthTexture) && DrawMovers(cmd, camera, g_bt.mvDrawn, RtiOf(0, depthTexture), mc))
+        {
+            f.mv = TextureRef(g_bt.mvDrawn);
+            f.rebuild.keepObjects = true;
+            f.rebuild.fix[0] = f.rebuild.fix[1] = f.rebuild.fix[2] = f.rebuild.fix[3] = 0.0f;
+        }
+    }
+    // ObjectMotion as boxes: each numbered mover's own pixels, for the box pass to give it alone its motion
+    if (f.rebuild.boxes && f.rebuild.boxes->count && EnsureIds(w, h))
+    {
+        void* depthTexture = GlobalTexture(g_gt.depthId);
+        if (Alive(depthTexture) && DrawMoverIds(cmd, g_bt.ids, RtiOf(0, depthTexture), mc))
+            f.rebuild.boxIds = TextureRef(g_bt.ids);
+    }
     if (f.rebuild.on)
         IssueRebuildEvent(cmd, &f); // f's depth / motion vectors become ours, rebuilt
     IssueNgxEvent(cmd, &f);
@@ -494,7 +565,7 @@ void InstallBuiltinTaa()
     Log("built-in TAA (%s): %s", g_found.ppv1 ? "alongside PPv1, while its TAA is off" : "no post-processing stack",
         g_bt.hooked ? "available (ForceTaa)" : "hooks failed");
     if (g_bt.hooked)
-        InstallScatterer();
+        InstallScatterer(), InstallMovers(); // ObjectMotion where Unity draws no motion vectors (Outer Wilds)
 }
 
 bool BuiltinTaaHooked() { return g_bt.hooked; }

@@ -163,6 +163,14 @@ extern IUnityGraphicsD3D12v2* g_d3d12;        // set before any hook on D3D12, n
 DWORD FirstThread();                          // reflex.cpp: the process's primary thread, Unity's main thread
 
 // Camera motion rebuilt from depth (mvfix.cpp / mvrebuild.hlsl), in the shader's constant layout.
+// ObjectMotion as boxes (unity.cpp -> mvfix.cpp, boxmotion.hlsl): per moving object 8 rows of 4 floats, current view
+// -> its own space (rows 0-2), current view -> previous view (rows 0-2), its box's min and max there.
+constexpr unsigned kMaxBoxes = 128;
+struct BoxMotion
+{
+    unsigned count;
+    float rows[kMaxBoxes * 8][4];
+};
 struct MvRebuild
 {
     float p0[4], p1[4]; // current GPU projection: P00 P02 P11 P12, P22 P23 P32 threshold
@@ -170,6 +178,8 @@ struct MvRebuild
     float q[12];        // previous GPU projection, rows 0, 1, 3
     bool on;            // rebuild where depth < threshold (else a plain copy)
     bool keepObjects;   // keep URP's value where it differs from camera motion by a plausible object motion
+    const BoxMotion* boxes; // optional, D3D11: objects' motion written over the rebuilt motion where their boxes are
+    void* boxIds;           // optional with boxes: the objects' numbers per pixel in alpha (row index + 1, ARGB half)
     float fix[4]; // taken off URP's value (x, y: URP 12's jitter), tolerance per pixel of camera motion (z), w: 1 = an
                   // exact zero is missing motion (Unity's own: Subnautica's ocean floor), rebuilt
 };
@@ -407,6 +417,7 @@ bool InstanceMotionAvailable();
 // mvfix.cpp
 using Mat4 = double[4][4];                         // rows and columns
 void MatMul(const Mat4 a, const Mat4 b, Mat4 out); // out = a b (out may be a or b)
+bool Invert(const Mat4 m, Mat4 out);               // false if singular
 // The shader's constants from a camera's GPU projection (no jitter) and view, this frame and last; false if singular.
 bool FillRebuild(MvRebuild& r, const Mat4 proj, const Mat4 view, const Mat4 prevProj, const Mat4 prevView,
                  float threshold);

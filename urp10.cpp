@@ -361,6 +361,15 @@ static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32
     }
     void* cmd = g_u10.cmd;
     ClearCommandBuffer(cmd);
+    // URP 10-11: moving meshes drawn by the bridge (unity.cpp), unjittered (nothing to take off); exact zeros are real
+    // motion. The camera is still jittered here: its projection is the one the frame was rendered with.
+    MoverCamera mc {};
+    bool draw = !objects && g_opt.objectMotion && MoversAvailable();
+    if (draw)
+        GetMatrix(g_ppMv.getView, camera, mc.view), GetMatrix(g_ppMv.getProj, camera, mc.proj),
+            GetMatrix(g_ppMv.getNonJittered, camera, mc.nonJittered);
+    if (draw && DrawMovers(cmd, camera, g_u10.mv, RtiOfId(g_u10.depthId), mc))
+        f.rebuild.keepObjects = true, f.rebuild.fix[0] = f.rebuild.fix[1] = f.rebuild.fix[2] = f.rebuild.fix[3] = 0.0f;
     Blit(cmd, src, RtiOf(0, g_u10.in));
     Blit(cmd, depthSrc, RtiOf(0, g_u10.depth));
     if (objects)
@@ -583,7 +592,7 @@ static void InstallObjectMotion()
     void* scriptable = FindClass("UnityEngine.Rendering.Universal", "ScriptableRenderer");
     void* cameraData = FindClass("UnityEngine.Rendering.Universal", "CameraData");
     if (!renderer || !pass || !rendering)
-        return; // URP 10-11
+        return InstallMovers(); // URP 10-11: no motion pass of URP's own (unity.cpp)
     auto method = [](void* klass, const char* name, int params) -> Managed
     {
         const MethodInfo* m = klass ? il2cpp.methodFromName(klass, name, params) : nullptr;
@@ -708,4 +717,4 @@ void InstallUrp10Taa(void* cameraData)
 }
 
 bool Urp10TaaHooked() { return g_u10.hooked; }
-bool Urp10ObjectMotionAvailable() { return g_u10.objectMotion; }
+bool Urp10ObjectMotionAvailable() { return g_u10.objectMotion || MoversAvailable(); }

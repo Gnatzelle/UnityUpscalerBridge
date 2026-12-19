@@ -105,6 +105,26 @@ Textures go as render-buffer references like PPv1's, depth and motion vectors ar
 D3D11, D3D12 and Vulkan all work. Managed methods only (Mono keeps them all; an IL2CPP build that stripped one
 gets the path off, named in the log).
 
+ObjectMotion where Unity draws no motion vectors (Outer Wilds; _source: unity.cpp, mvfix.cpp, boxmotion.hlsl_): the
+moving meshes as on URP 10-11 (URP 10-13 Force TAA, ObjectMotion), with the ground body: matrices are compared in the
+frame of the body the rebuild follows (GroundBodyMotion), so what stands on the planet is still, and a mover's last
+pose and last frame's view-projection are carried along with the body. Drawn with Unity's motion shader into a motion
+texture of ours (depth-tested against _CameraDepthTexture) when the build has it. Outer Wilds' has not (Graphics
+Settings' motion vectors off: the shader is stripped, which is also why Unity draws no motion vectors there). There
+each mover is drawn with Hidden/Internal-Colored (in unity default resources, so in every build) into a texture of
+ours: its number in the colour's alpha (Unity converts a colour property from sRGB to linear in a linear-space game,
+even set with SetVector: 2 became 4.6; alpha is left alone), depth-tested, so each pixel holds the number of the mover
+seen there. Right after the rebuild's dispatch, boxmotion.hlsl rebuilds each pixel's view position from depth with the
+rebuild's projections and, where a whole number is found and the position lies in that mover's box (its mesh's bounds
+in its own space, 5 cm wider; a skinned mesh: Unity's world bounds in its root bone's space), writes the mover's
+rigid motion, per point, over the rebuilt motion in place (D3D11 only). A number that is not whole (vertex alpha
+scaled it) leaves the pixel alone. Without that shader the boxes alone decide (first box holding the pixel, smallest
+first, up to 128), and what lies inside a box moves with it. Effect volumes are left out: a box around the camera
+(Atmosphere_LOD0, FogSphere: the floor and walls took their motion), a mesh casting no shadow (the ShadowProjector cube
+that follows the player) and shadow-only meshes on every path (the player's own body). Outer Wilds keeps 37 000
+renderers loaded, nearly all moving against the planet (the other planets): reading every one cost 19 ms a frame, the
+candidates (a few hundred) 0.3-0.5 ms. Off by default there.
+
 ### Scatterer mod
 
 _Source: builtin_taa.cpp, before g_scatterer_
@@ -126,9 +146,9 @@ The bridge's own TAA as on the built-in pipeline. InitializeCameraData reads cam
 data, so the main camera is jittered right before it and given back at EndCameraRendering (FOV changes by the game
 keep working); after it, the camera data asks for a depth texture and the game's own AA (FXAA / SMAA) is off. Before
 URP's post-processing (PostProcessPass.Execute), its source and the depth texture are blitted into textures of ours,
-camera motion is rebuilt from depth (objects moving on their own get none), NGX runs, and its result is blitted back,
-so bloom and grading follow as before. Cameras with post-processing only (the hook point); D3D11 / D3D12 (the
-rebuild).
+camera motion is rebuilt from depth (objects moving on their own get none, unless ObjectMotion), NGX runs, and its
+result is blitted back, so bloom and grading follow as before. Cameras with post-processing only (the hook point);
+D3D11 / D3D12 (the rebuild).
 
 ObjectMotion (URP 12-13): URP has a motion-vector pass (MotionVectorRenderPass, built for XR Application
 SpaceWarp) that UniversalRenderer.Setup queues only when a pass asks for motion input, which no desktop game does. After
@@ -141,6 +161,23 @@ from our jittered and unjittered projections), and tolerates a 0.2% error per pi
 storage). Kept only when URP's previous matrices are last frame's. On D3D11 the rebuild unbinds Unity's render targets
 for its dispatch: the copy's destination was still bound, and D3D11 hands a shader nothing for a texture bound as a
 render target (every value read as 0).
+
+ObjectMotion (URP 10-11, _source: unity.cpp, before g_mov_): URP 10 has no motion-vector pass, so the bridge draws one.
+Before the rebuild, the candidates' matrices are read: mesh renderers seen visible within 200 m by a rolling scan (a
+slice of the scene's renderers each frame, all within about 30 frames; the renderers found every 600 frames and for a
+new camera). Those that moved since last frame, are visible, sit on a layer the camera draws and have an opaque or
+cut-out material are drawn into the rebuild's input with Unity's built-in Hidden/Internal-MotionVectors (pass 0, shipped
+in every build; ZTest LEqual against _CameraDepthTexture bound as depth). The built-in renderer's inputs are set by
+hand: last frame's matrix as _PreviousM, a global before each draw, and the unjittered view-projections _NonJitteredVP /
+_PreviousVP with Y flipped as for a render texture (rows bottom first, as the rebuild's camera motion; Unity's plain
+projection turned vertical motion upside down). The texture is cleared to 1000 UV units, which the rebuild reads as
+broken, so undrawn pixels get camera motion and an object's exact zero (moving with the camera) is kept; nothing is
+taken off (unjittered). Skinned meshes are drawn with their root bone's matrix, the one Unity draws them with (against
+the rebuilt camera motion: within 1 px; Renderer.localToWorldMatrix was 40 px off), and move as a whole: Unity hands a
+command buffer's draw no previous skinning (_HasLastPositionData read other vertex data: 300-2900 px on idle
+characters). Transparent materials (queue 2500+) are left out: they write no depth, and drawn they covered what is
+behind them (a camera-attached overlay took the whole frame). 50-80 us per frame on the main thread in Neon White's
+levels, up to 270 us with 1100 renderers. Built-in TAA uses it too (Built-in TAA (Force TAA)).
 
 ObjectMotion on PPv1 / PPv2 TAA: the CameraMotionVectors rebuild with keepObjects over Unity's own motion vectors
 (unjittered, so nothing to take off). Unity leaves some surfaces at exactly zero motion (Subnautica's ocean floor):

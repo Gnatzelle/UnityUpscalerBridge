@@ -76,3 +76,29 @@ void ToMat(const float m[16], Mat4 out, bool gpu);
 void PpCaptureMatrices(void* camera);
 void PpFillRebuild(Frame& f, void* camera, const char* label, bool always = false);
 void ResolvePpMatrices();
+
+// Object motion drawn by the bridge (unity.cpp), for ObjectMotion where the pipeline draws none: URP 10-11 (urp10.cpp)
+// and built-in TAA without Unity's motion vectors (builtin_taa.cpp, Outer Wilds). The camera's matrices as Unity has
+// them (column by column): world -> camera; the projection the frame was rendered with (jittered); without jitter.
+// `body` (optional): the ground body the camera motion is rebuilt relative to (GroundBodyMotion), with its matrix;
+// motion is then measured in its frame, as the rebuild's.
+struct MoverCamera
+{
+    float view[16], proj[16], nonJittered[16];
+    void* body;
+    float bodyToWorld[16];
+};
+void InstallMovers();    // install thread, attached; once
+bool MoversAvailable();  // what drawing needs is there
+// Main thread, recorded into `cmd` before the rebuild: the meshes that moved since last frame drawn into `target` (a
+// motion texture of ours, the camera's size), depth-tested against `depth` (the camera's depth texture). False:
+// nothing recorded. The rebuild then keeps them (keepObjects, nothing taken off).
+bool DrawMovers(void* cmd, void* camera, void* target, Rti depth, const MoverCamera& c);
+bool MoversCanDraw(); // main thread: the build has Unity's motion shader (Outer Wilds has not: boxes instead)
+// Main thread, without the shader (built-in TAA): the moved meshes as boxes for the rebuild's box pass (D3D11), from
+// the camera's view and last frame's as the rebuild has them (in the body's frame with one). Null: none.
+const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, const Mat4 prevView);
+// Main thread, after BoxMovers, recorded into `cmd`: its movers' numbers (row index + 1) drawn into `target`'s alpha
+// (ARGB half, the camera's size) where they pass the depth test, so the box pass gives each its own pixels. False: none
+// drawn.
+bool DrawMoverIds(void* cmd, void* target, Rti depth, const MoverCamera& c);

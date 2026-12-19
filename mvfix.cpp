@@ -7,6 +7,7 @@
 #include "bridge.h"
 #include <vector>
 #include "mvrebuild_cs.h" // kMvRebuildCs: mvrebuild.hlsl, compiled by build.bat
+#include "boxmotion_cs.h" // kBoxMotionCs: boxmotion.hlsl, compiled by build.bat
 
 namespace
 {
@@ -199,6 +200,87 @@ bool Textures11(ID3D11Device* device, Own& o)
     return ok;
 }
 
+// ObjectMotion as boxes (boxmotion.hlsl), after the rebuild: its shader, constants and the objects' rows.
+struct BoxConstants
+{
+    float p0[4], p1[4], q[12];
+    uint32_t width, height, count, useIds;
+};
+static_assert(sizeof(BoxConstants) == 96, "matches the shader's cbuffer");
+struct
+{
+    ID3D11Device* device;
+    ID3D11ComputeShader* cs;
+    ID3D11Buffer *cb, *objects;
+    ID3D11ShaderResourceView* objectsSrv;
+    bool failed;
+} gBox11;
+
+bool BoxReady11(ID3D11Device* device)
+{
+    if (gBox11.failed || (gBox11.device == device && gBox11.cs))
+        return !gBox11.failed;
+    D3D11_BUFFER_DESC cb { sizeof(BoxConstants), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+    D3D11_BUFFER_DESC sb { kMaxBoxes * 8 * 16, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE,
+                           D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16 };
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv {};
+    sv.Format = DXGI_FORMAT_UNKNOWN, sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    sv.Buffer.NumElements = kMaxBoxes * 8;
+    gBox11.failed = FAILED(device->CreateComputeShader(kBoxMotionCs, sizeof(kBoxMotionCs), nullptr, &gBox11.cs)) ||
+                    FAILED(device->CreateBuffer(&cb, nullptr, &gBox11.cb)) ||
+                    FAILED(device->CreateBuffer(&sb, nullptr, &gBox11.objects)) ||
+                    FAILED(device->CreateShaderResourceView(gBox11.objects, &sv, &gBox11.objectsSrv));
+    if (gBox11.failed)
+        Log("object motion boxes: D3D11 shader or buffers not created, camera motion only");
+    gBox11.device = device;
+    return !gBox11.failed;
+}
+
+// Within the rebuild's dispatch state (render thread): the boxes' motion written over `o`'s rebuilt motion, from its
+// depth. Unity's compute state is put back by the caller.
+void Boxes11(ID3D11Device* device, ID3D11DeviceContext* ctx, Own& o, const Constants& c, const BoxMotion& b,
+             ID3D11Resource* ids)
+{
+    ID3D11ShaderResourceView *depthSrv = nullptr, *idsSrv = nullptr;
+    if (ids)
+    { // the movers' numbers in alpha (Unity's ARGBHalf render texture, maybe typeless)
+        D3D11_SHADER_RESOURCE_VIEW_DESC v {};
+        v.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        v.Texture2D.MipLevels = 1;
+        if (FAILED(device->CreateShaderResourceView(ids, &v, &idsSrv)))
+            idsSrv = nullptr;
+    }
+    D3D11_MAPPED_SUBRESOURCE map {};
+    if (!BoxReady11(device) || FAILED(device->CreateShaderResourceView(o.depth11, nullptr, &depthSrv)))
+        return;
+    unsigned count = (std::min)(b.count, kMaxBoxes);
+    if (SUCCEEDED(ctx->Map(gBox11.objects, 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
+    {
+        memcpy(map.pData, b.rows, size_t { count } * 8 * 16);
+        ctx->Unmap(gBox11.objects, 0);
+        BoxConstants k {};
+        memcpy(k.p0, c.p0, sizeof k.p0), memcpy(k.p1, c.p1, sizeof k.p1), memcpy(k.q, c.q, sizeof k.q);
+        k.width = c.width, k.height = c.height, k.count = count, k.useIds = idsSrv ? 1 : 0;
+        ctx->UpdateSubresource(gBox11.cb, 0, nullptr, &k, 0, 0);
+        ID3D11UnorderedAccessView* uav[2] = { o.mvUav11, nullptr }; // depth leaves its UAV slot to be read
+        ID3D11ShaderResourceView* srv[3] = { depthSrv, gBox11.objectsSrv, idsSrv };
+        ctx->CSSetUnorderedAccessViews(0, 2, uav, nullptr);
+        ctx->CSSetShaderResources(0, 3, srv);
+        ctx->CSSetShader(gBox11.cs, nullptr, 0);
+        ctx->CSSetConstantBuffers(0, 1, &gBox11.cb);
+        ctx->Dispatch((c.width + 7) / 8, (c.height + 7) / 8, 1);
+        static bool told; // render thread
+        if (!told && (told = true))
+            Log("object motion boxes: %u object(s) written over the rebuilt motion (D3D11), %s", count,
+                idsSrv ? "numbered ones on their own pixels" : "no number texture: all as boxes");
+        ID3D11ShaderResourceView* none = nullptr; // not left bound: Unity renders into it next frame
+        ctx->CSSetShaderResources(2, 1, &none);
+    }
+    depthSrv->Release();
+    if (idsSrv)
+        idsSrv->Release();
+}
+
 bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Constants& c)
 {
     ID3D11Device* device = nullptr;
@@ -259,6 +341,9 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
         ctx->CSSetShaderResources(0, 2, srv);
         ctx->CSSetUnorderedAccessViews(0, 2, uav, nullptr);
         ctx->Dispatch((c.width + 7) / 8, (c.height + 7) / 8, 1);
+        if (f.rebuild.on && f.rebuild.boxes && f.rebuild.boxes->count)
+            Boxes11(device, ctx, *o, c, *f.rebuild.boxes,
+                    f.rebuild.boxIds ? static_cast<ID3D11Resource*>(ResolveTexture(f.rebuild.boxIds)) : nullptr);
         ctx->CSSetShader(oldCs, nullptr, 0);
         ctx->CSSetConstantBuffers(0, 1, &oldCb);
         ctx->CSSetShaderResources(0, 2, oldSrv);
@@ -441,7 +526,7 @@ void MatMul(const Mat4 a, const Mat4 b, Mat4 out)
     memcpy(out, r, sizeof r);
 }
 // Gauss-Jordan with partial pivoting; false if singular.
-static bool Invert(const Mat4 m, Mat4 out)
+bool Invert(const Mat4 m, Mat4 out)
 {
     double a[4][8];
     for (int i = 0; i < 4; i++)

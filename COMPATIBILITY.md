@@ -50,8 +50,8 @@ it works or not.
 | Neptunia Riders VS Dogoos | No (DLAA) | Force TAA | DX11 | Reflex works |
 | Nine Sols | No (DLAA) | Automatic | DX11 | Reflex works |
 | Nunholy | No (DLAA) | Force TAA | | |
-| Neon White | No (DLAA) | Force TAA | DX11 | Things that move on their own can smear, relies on Camera MVs. Reflex works |
-| Outer Wilds | No (DLAA) | Automatic | DX11 | NPCs, foliage and particles can smear. Reflex works |
+| Neon White | No (DLAA) | Automatic | DX11 | Force TAA and `ObjectMotion` are on by default: the bridge draws motion vectors for moving objects itself (experimental; characters move as a whole, limb animation still relies on camera MVs). Reflex works |
+| Outer Wilds | No (DLAA) | Automatic | DX11 | NPCs, foliage and particles can smear. `ObjectMotion` (optional, experimental) gives walking NPCs and other moving objects their own motion (as a whole: animation in place still relies on camera MVs). Reflex works |
 | Outward: Definitive Edition | No (DLAA) | Force TAA | DX11 | The game's render scale only stretches the image. Hudless works at full render scale only |
 | Oxygen Not Included | No (DLAA) | Automatic | DX11 | Works, but not recommended due to artstyle changes, Reflex works |
 | PEAK | Yes | STP, or TAA with Force TAA | DX11, DX12, Vulkan | |

@@ -54,6 +54,8 @@ static const struct GameDefaults
     { L"Subnautica.exe", kForceTaa | kCameraMv | kObjectMotion },
     // POSTAL: Brain Damaged: URP 12 without TAA; URP's own motion-vector pass gives enemies and gibs their motion
     { L"POSTAL Brain Damaged.exe", kForceTaa | kObjectMotion },
+    // Neon White: URP 10 without TAA or motion vectors; the bridge draws its moving meshes' motion itself
+    { L"Neon White.exe", kForceTaa | kObjectMotion },
 };
 static const GameDefaults* g_gameDefaults;
 
@@ -507,12 +509,16 @@ static void DrawStatusTab(void*)
                "Unticked: the game's motion vectors (URP 17: rebuilt only for the\n"
                "most distant pixels of cameras with a far plane 100 000x the near).");
     // Camera motion rebuilt from depth, objects' own kept: URP 12-13's motion pass, or Unity's for PPv1 / PPv2
-    toggle("Object motion over rebuilt camera motion (URP 12-13 / PPv1 / PPv2)", g_opt.objectMotion, "ObjectMotion",
+    toggle("Object motion over rebuilt camera motion (URP 10-13 / PPv1 / PPv2)", g_opt.objectMotion, "ObjectMotion",
            Urp10ObjectMotionAvailable() || Ppv1RebuildAvailable() || Ppv2RebuildAvailable(),
            "Ticked: camera motion is rebuilt from depth for every pixel and\n"
            "objects moving on their own keep their motion (D3D11 / D3D12).\n"
            "URP 12-13: from URP's own motion pass (made for XR, never run on\n"
            "desktop; experimental: cut-out materials move as whole quads).\n"
+           "URP 10-11 / built-in without Unity's motion vectors: moving meshes\n"
+           "drawn by the bridge with Unity's motion shader, or outlined with\n"
+           "another of its shaders where the build lacks it (Outer Wilds;\n"
+           "experimental, D3D11). Animated characters move as a whole.\n"
            "PPv1 / PPv2: from Unity's motion vectors, where an exact zero\n"
            "counts as missing (surfaces Unity leaves without motion).\n"
            "Unticked: URP 10-13: camera motion only; PPv1 / PPv2: as the\n"

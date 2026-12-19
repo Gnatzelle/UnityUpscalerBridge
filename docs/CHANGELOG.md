@@ -36,6 +36,17 @@
   10-13 view camera: a tie goes to the camera rendered later, whose image stays on screen.
 - Darkest Dungeon II: depth from the active depth attachment when URP 14's depth fields are missing; `UrpStackTaa` also
   on URP 14-16's camera data.
+- `ObjectMotion` on URP 10-11 Force TAA (Neon White; experimental): URP 10 draws no motion vectors, so the bridge
+  draws the meshes that moved since last frame with Unity's built-in motion shader, depth-tested against the scene;
+  their motion is kept over the rebuilt camera motion. Skinned meshes move as a whole (by their root bone; their
+  animation is not seen), transparents get camera motion only. Force TAA and `ObjectMotion` on by default for Neon
+  White.
+- `ObjectMotion` on built-in Force TAA without motion vectors from Unity (Outer Wilds; experimental, off by default):
+  the same objects, measured relative to the ground body. Outer Wilds' build has no motion shader: each mover is drawn
+  with `Hidden/Internal-Colored` as a number into a texture of ours (depth-tested), and right after the rebuild its
+  motion, per point from depth, is written on its own pixels (`boxmotion.hlsl`, D3D11). Effect volumes are left out
+  (shells around the camera, shadow-only and shadowless meshes). Only visible renderers within 200 m are followed
+  (Outer Wilds keeps 37 000 loaded).
 - Diagnosis: the depth input's range and the colour input's content logged once per camera at evaluation 120 (D3D11);
   built-in TAA logs each camera's projection.
 - `tools/unity_probe.py`: a build with no D3D11 / D3D12 / Vulkan is reported as not compatible (The Last Campfire,
