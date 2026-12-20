@@ -229,7 +229,8 @@ the TAA history and jitter; the TAA path above hands it to NGX. URP rebuilds the
 unticking reverts at once. TAA cannot run with MSAA, so a forced camera also gets one sample: its target descriptor
 is what URP sizes the camera's attachments from and what IsTemporalAAEnabled checks (shapez 2 defaults to MSAA 4x and
 offers no TAA). Plain TAA rather than STP: builds that never use STP strip its compute shaders (Timberborn threw in
-STP.Execute).
+STP.Execute). An orthographic camera drawing into a texture is a display inside the scene, not the view (Nuclear
+Option's cockpit screens): it is not forced.
 
 ### URP 17 Compatibility Mode
 
@@ -286,6 +287,21 @@ still holds; this answers yes only where URP said no. IL2CPP could inline the me
 jitter and the TAA pass in disagreement, so a yes that no TAA pass follows within 3 seconds and 300 grants (URP asks
 several times a frame: about 60 frames) turns this off. Both, because a single frame can stall for seconds (the
 upscaler's first evaluate on D3D12 in shapez 2), which time alone took for an inlined method.
+
+### TAA-only post-processing
+
+_Source: urp.cpp, before HookedUpdateVolumeFramework_
+
+URP's TAA is part of a camera's post-processing: without it URP neither jitters the camera nor runs the TAA pass.
+Nuclear Option draws its world with post-processing off on the base camera ('Main Camera'), then the cockpit on an
+overlay without it, then an overlay ('postProcessingRenderer') whose post-processing grades and tonemaps the whole
+stack. With Force TAA, a base camera whose own post-processing is off, under an overlay seen running it, gets
+post-processing that does TAA alone. While URP updates that camera's volumes (UpdateVolumeFramework, just before
+CreateCameraData) its volume layer mask is 0, so its post-processing has the default values: no bloom, grading or
+tonemapping, applied once more by the overlay. HookedIsTemporalAAEnabled sets its postProcessEnabled right after URP
+copied the camera's own setting into the camera data, before URP builds the jitter; it stays set for the frame. The
+overlay is noted one frame and used from the next. A camera whose volumes update only from scripts keeps the stack it
+was given when it was made, which the mask reaches only if the stack is made while the mask is 0.
 
 ### Lending post-processing to a stack's last camera
 

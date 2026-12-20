@@ -14,6 +14,11 @@
   (Outer Wilds keeps 37 000 loaded).
 - `ObjectMotion` on COCOON (optional): the movers are drawn right after URP's opaque pass, with the camera's
   view-projection, and COCOON's own (flipped by hand) put back after; handed to its compositor's rebuild.
+- URP 17 Force TAA: a base camera with post-processing off under an overlay camera that runs it (Nuclear Option:
+  `postProcessingRenderer` on `Main Camera`) gets post-processing for TAA alone, with no volumes reaching it, so the
+  overlay's effects are not applied twice. TAA and TAA upscaling then work there.
+- URP 17 Force TAA leaves orthographic cameras that draw into a texture alone (Nuclear Option's cockpit screens).
+- The URP camera log line names each camera.
 
 **0.5.0**
 - Warhammer 40,000: Rogue Trader (Owlcat's Waaagh pipeline, a URP fork): its TAA goes to the upscaler, at native

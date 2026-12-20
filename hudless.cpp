@@ -617,6 +617,8 @@ struct
 constexpr int kBeforeForwardOpaque = 10, kAfterEverything = 20; // CameraEvent
 constexpr int kUiLayer = 1 << 5;                                // Unity's built-in "UI" layer
 
+} // namespace
+
 const char* CameraName(void* camera, char (&text)[64])
 {
     strcpy_s(text, "?");
@@ -629,6 +631,9 @@ const char* CameraName(void* camera, char (&text)[64])
     }
     return text;
 }
+
+namespace
+{
 
 // Each root canvas once: how it draws (overlay after all cameras; camera / world space inside a camera's pass).
 void LogCanvases()

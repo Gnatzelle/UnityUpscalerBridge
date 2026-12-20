@@ -703,7 +703,19 @@ static struct
     size_t ownAa, ownPost; // UniversalAdditionalCameraData.m_Antialiasing / m_RenderPostProcessing
     bool fields;           // the offsets above resolved
     bool hooked;           // hook requested (Mono fills the originals only when the game compiles the method)
+    Managed orthographic, targetTexture; // Camera getters
 } g_urpForce;
+
+// An orthographic camera drawing into a texture is a display inside the scene, not the view (Nuclear Option's cockpit
+// screens, 'screenCam'): Force TAA leaves it alone.
+static bool InSceneDisplay(void* camera)
+{
+    return camera && CallManaged<bool>(g_urpForce.orthographic, camera) &&
+           CallManaged<void*>(g_urpForce.targetTexture, camera);
+}
+
+// Main thread: a base camera without post-processing given post-processing for TAA alone (HookedUpdateVolumeFramework)
+static void* g_taaOnlyCamera;
 
 static bool CompatSeen();
 static void CompatCameraCreated(void* frameData, uint8_t* cd);
@@ -732,9 +744,11 @@ static uint8_t* CreateCameraDataBody(void* frameData, void* camera, void* additi
     bool compat = CompatSeen();
     bool ready = compat ? CompatUpscaleReady() : g_up17.ready;
     bool force =
-        g_opt.forceTaa && g_opt.taa && !g_disabled && CanForceTaa() && (compat ? Taa14Renderer() : TaaRenderer(false));
+        g_opt.forceTaa && g_opt.taa && !g_disabled && CanForceTaa() && (compat ? Taa14Renderer() : TaaRenderer(false)) &&
+        !InSceneDisplay(camera);
     AssetSwap swap;
-    if (auto* extra = static_cast<uint8_t*>(additionalData); ready && extra && extra[g_urpForce.ownPost])
+    if (auto* extra = static_cast<uint8_t*>(additionalData);
+        ready && extra && (extra[g_urpForce.ownPost] || camera == g_taaOnlyCamera))
         swap = SwapAsset(camera, force || *reinterpret_cast<int*>(extra + g_urpForce.ownAa) == kUrpTaa,
                          compat || Up17Attachment(), force);
     OnExit restore { [&] { RestoreAsset(swap); } };
@@ -782,6 +796,10 @@ static void InstallUrpForceTaa(void* cameraData)
     g_urpForce.ownAa = FieldOffset(extra, "m_Antialiasing", false, ok);
     g_urpForce.ownPost = FieldOffset(extra, "m_RenderPostProcessing", false, ok);
     g_urpForce.fields = ok;
+    g_urpForce.orthographic =
+        FindManaged("UnityEngine", "Camera", "get_orthographic", 0, "UnityEngine.Camera::get_orthographic");
+    g_urpForce.targetTexture =
+        FindManaged("UnityEngine", "Camera", "get_targetTexture", 0, "UnityEngine.Camera::get_targetTexture");
     ok = ok && (create3 ? Hook(create3, reinterpret_cast<void*>(&HookedCreateCameraData3), &g_urpForce.orig3)
                         : Hook(create4, reinterpret_cast<void*>(&HookedCreateCameraData4), &g_urpForce.orig4));
     g_urpForce.hooked = ok;
@@ -1166,11 +1184,15 @@ static void InstallUrp17Compat(void* cameraData)
 // How it works: docs/DESIGN.md, "Stacked-camera TAA (UrpStackTaa)".
 using CameraDataBoolFn = bool (*)(uint8_t* cd, const MethodInfo* method);
 using ValidateFn = void* (*) (uint8_t* cd, bool stpRequested, const MethodInfo* method);
+using UpdateVolumeFn = void (*)(void* camera, uint8_t* additional, const MethodInfo* method);
 constexpr int kRenderTypeBase = 0, kRenderTypeOverlay = 1, kCameraFilterStp = 3;
 static struct
 {
     CameraDataBoolFn orig;
     ValidateFn origValidate;
+    UpdateVolumeFn origVolume;
+    size_t volumeMask;     // UniversalAdditionalCameraData.m_VolumeLayerMask
+    void* postOverlayBase; // main thread: base camera of the last overlay seen running post-processing
     bool installed;
     std::atomic<bool> broken;
     size_t post, history, renderType, scaling, filter, renderer, aa, msaa; // UniversalCameraData / CameraData (14)
@@ -1253,11 +1275,15 @@ static bool HookedIsTemporalAAEnabled(uint8_t* cd, const MethodInfo* method)
     {
         g_stack.baseCamera = camera, g_stack.baseRenderer = *reinterpret_cast<uint8_t**>(cd + g_stack.renderer);
         ReturnLentPost(); // the stack's graphs are done when the next frame starts
+        if (camera && camera == g_taaOnlyCamera)
+            cd[g_stack.post] = 1; // URP has just copied the camera's own setting (off); kept for the whole frame
     }
     else if (camera && camera != g_stack.baseCamera)
     {
         RememberOverlay(camera);
         LendPost(cd);
+        if (cd[g_stack.post])
+            g_stack.postOverlayBase = g_stack.baseCamera;
     }
     if (on || type != kRenderTypeBase || !g_opt.urpStackTaa || !g_opt.taa || g_stack.broken)
         return on;
@@ -1319,9 +1345,11 @@ static void HookedUpdateCameraHistory(void* renderer, uint8_t* cd, const MethodI
     if (camera && renderer && slot != std::end(seen) && *slot != camera && (*slot = camera))
     {
         auto* r = static_cast<uint8_t*>(renderer);
-        Log("URP camera %p: %s, final target %d, scaling %d, filter %d, render scale %.2f, post-processing %d, "
+        char name[64];
+        Log("URP camera %p '%s': %s, final target %d, scaling %d, filter %d, render scale %.2f, post-processing %d, "
             "renderer %s%s",
-            camera, *reinterpret_cast<int*>(cd + g_stack.renderType) == kRenderTypeOverlay ? "overlay" : "base",
+            camera, CameraName(camera, name),
+            *reinterpret_cast<int*>(cd + g_stack.renderType) == kRenderTypeOverlay ? "overlay" : "base",
             g_stack.resolveFinal != kNoField ? cd[g_stack.resolveFinal] : -1,
             *reinterpret_cast<int*>(cd + g_stack.scaling), *reinterpret_cast<int*>(cd + g_stack.filter),
             g_stack.scale != kNoField ? *reinterpret_cast<float*>(cd + g_stack.scale) : 0.0f, cd[g_stack.post],
@@ -1343,6 +1371,35 @@ static void* HookedValidateAndWarn(uint8_t* cd, bool stpRequested, const MethodI
     if (g_opt.urpStackTaa && cd && *reinterpret_cast<int*>(cd + g_stack.renderType) == kRenderTypeOverlay)
         return nullptr;
     return g_stack.origValidate(cd, stpRequested, method);
+}
+
+// URP 17 Force TAA: a base camera with post-processing off under an overlay that runs it (Nuclear Option's
+// 'postProcessingRenderer' on 'Main Camera') has no TAA pass. It gets post-processing for TAA alone: no volume reaches
+// it (layer mask 0 while URP updates its volumes, so the overlay's effects are not applied twice), and
+// HookedIsTemporalAAEnabled turns its post-processing on. How it works: docs/DESIGN.md, "TAA-only post-processing".
+static void HookedUpdateVolumeFramework(void* camera, uint8_t* additional, const MethodInfo* method)
+{
+    bool taaOnly = camera && additional && camera == g_stack.postOverlayBase && g_urpForce.fields &&
+                   !additional[g_urpForce.ownPost] && g_opt.forceTaa && g_opt.taa && g_opt.urpStackTaa && !g_disabled &&
+                   !g_stack.broken && CanForceTaa() && !CompatSeen() && TaaRenderer(false);
+    if (taaOnly && g_taaOnlyCamera != camera)
+    {
+        char name[64];
+        Log("URP Force TAA: camera '%s' has no post-processing of its own under an overlay that has it: "
+            "post-processing for TAA alone, no volumes",
+            CameraName(camera, name));
+    }
+    if (taaOnly)
+        g_taaOnlyCamera = camera;
+    else if (camera == g_taaOnlyCamera)
+        g_taaOnlyCamera = nullptr;
+    int* mask = taaOnly ? reinterpret_cast<int*>(additional + g_stack.volumeMask) : nullptr;
+    int own = mask ? *mask : 0;
+    if (mask)
+        *mask = 0;
+    g_stack.origVolume(camera, additional, method);
+    if (mask)
+        *mask = own;
 }
 
 // `structData`: URP 14-16's CameraData struct (Darkest Dungeon II: overlay cameras stacked in fights)
@@ -1388,6 +1445,16 @@ static void InstallUrpStackTaa(void* cameraData, bool structData)
     if (history && !IsStub(history) &&
         Hook(history, reinterpret_cast<void*>(&HookedUpdateCameraHistory), &g_origUpdateHistory))
         Log("URP stacked-camera TAA: overlay cameras leave the base camera's history alone (UpdateCameraHistory)");
+    void* pipeline = FindClass(ns, "UniversalRenderPipeline");
+    void* extra = FindClass(ns, "UniversalAdditionalCameraData");
+    const MethodInfo* volume =
+        ok && !structData && pipeline && extra ? il2cpp.methodFromName(pipeline, "UpdateVolumeFramework", 2) : nullptr;
+    bool volumeOk = volume && !IsStub(volume);
+    g_stack.volumeMask = volumeOk ? FieldOffset(extra, "m_VolumeLayerMask", false, volumeOk) : kNoField;
+    if (volumeOk &&
+        Hook(volume, reinterpret_cast<void*>(&HookedUpdateVolumeFramework), &g_stack.origVolume))
+        Log("URP stacked-camera TAA: a base camera without post-processing under an overlay with it gets "
+            "post-processing for TAA alone with Force TAA (UpdateVolumeFramework)");
 }
 
 // --- Stacked UI at output resolution (UrpOverlayUi) ---
