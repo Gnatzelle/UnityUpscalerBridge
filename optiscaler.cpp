@@ -30,6 +30,8 @@ static const struct GameDefaults
     { L"REPO.exe", kForceTaa },
     // Touhou Dystopian (and its demo): URP 14 with FXAA on the main camera, no TAA option
     { L"Touhou Dystopian.exe", kForceTaa },
+    // Atelier Resleriana RW: URP 14 with a stacked UI camera, no TAA option
+    { L"AtelierReslerianaRW.exe", kForceTaa },
     // Shape of Dreams: URP 17 in Compatibility Mode, TAA only in its developer console, the whole UI through a
     // stacked overlay camera whose orthographic layout maps world units to screen pixels
     { L"Shape of Dreams.exe", kForceTaa | kOverlayUi },

@@ -943,6 +943,7 @@ static bool BridgeTaaPass(void* cmd, uint8_t* cd, uint8_t* source, uint8_t* dest
 static void HookedTaa14(void* cmd, void* material, uint8_t* cd, uint8_t* source, uint8_t* destination, void* mv,
                         const MethodInfo* method)
 {
+    NoteTaaPass();
     if (!BridgeTaaPass(cmd, cd, source, destination, mv, "URP 14-16 TAA"))
         g_urp14.orig(cmd, material, cd, source, destination, mv, method);
 }
