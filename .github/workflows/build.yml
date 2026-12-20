@@ -1,0 +1,42 @@
+# Builds the bridge on demand: Actions tab -> Build -> Run workflow. build.bat finds Visual Studio through vswhere,
+# runs the self-test and compiles the shaders; the .asi comes out with its ini and license, the map file apart.
+name: Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        shell: cmd
+        run: call build.bat
+
+      - name: Name
+        id: name
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path version.h -Pattern 'UUB_VERSION_(MAJOR|MINOR|PATCH) (\d+)').Matches |
+            ForEach-Object { $_.Groups[2].Value }
+          "name=UnityUpscalerBridge-$($v -join '.')-$('${{ github.sha }}'.Substring(0, 7))" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.name }}
+          path: |
+            UnityUpscalerBridge.asi
+            UnityUpscalerBridge.ini
+            LICENSE
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.name }}-map
+          path: UnityUpscalerBridge.map
+          if-no-files-found: error
