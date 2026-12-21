@@ -8,6 +8,15 @@ OptiScaler swaps one upscaler for another, but most Unity games give it nothing 
 or an upscaler Unity wires up internally. This plugin finds the game's anti-aliasing step and hands it to OptiScaler,
 so you can choose any upscaler OptiScaler offers.
 
+<div align="center">
+  <a href="https://discord.gg/wEyd9w4hG5"><img src="https://img.shields.io/badge/OptiScaler-blue?style=for-the-badge&logo=discord&logoColor=white&logoSize=auto&color=5865F2" alt="Discord invite"></a>
+  <a href="https://github.com/cdozdil/UnityUpscalerBridge/blob/master/COMPATIBILITY.md"><img src="https://img.shields.io/badge/Supported%20games-blue?style=for-the-badge&logo=gitbook&logoColor=white&logoSize=auto" alt="Supported games"></a>
+  <a href="https://github.com/cdozdil/UnityUpscalerBridge/releases"><img src="https://img.shields.io/badge/Releases-download-green?style=for-the-badge&logo=github&logoSize=auto" alt="Release"></a>
+  <a href="https://github.com/cdozdil/UnityUpscalerBridge/releases"><img src="https://img.shields.io/github/downloads/cdozdil/UnityUpscalerBridge/latest/total?style=for-the-badge&logo=gitextensions&logoSize=auto&label=Total" alt="Total DL"></a>
+  <a href="https://github.com/cdozdil/UnityUpscalerBridge/stargazers"><img src="https://img.shields.io/github/stars/cdozdil/UnityUpscalerBridge?style=for-the-badge&logo=githubsponsors&logoColor=white&label=S.T.A.R.S." alt="Stars"></a>
+</div>
+
+
 ## Features
 
 - Works with Unity's three render pipelines: HDRP, URP and the built-in pipeline (with or without Post Processing).
