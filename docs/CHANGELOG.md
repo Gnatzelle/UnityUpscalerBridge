@@ -19,6 +19,8 @@
   overlay's effects are not applied twice. TAA and TAA upscaling then work there.
 - URP 17 Force TAA leaves orthographic cameras that draw into a texture alone (Nuclear Option's cockpit screens).
 - The URP camera log line names each camera.
+- NGX is taken from OptiScaler's own module first (Tormented Souls: OptiScaler did not catch the bridge's
+  `_nvngx.dll` load, the NVIDIA driver's came back and DLSS creation failed with 0xBAD0000B).
 
 **0.5.0**
 - Warhammer 40,000: Rogue Trader (Owlcat's Waaagh pipeline, a URP fork): its TAA goes to the upscaler, at native

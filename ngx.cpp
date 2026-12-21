@@ -24,6 +24,12 @@ static bool HasNgx(HMODULE m) { return m && NgxExport(m, "EvaluateFeature"); }
 // HKLM ...\nvlddmkm\NGXCore\NGXPath. OptiScaler intercepts these loads and returns itself.
 static HMODULE FindNgxModule()
 {
+    // OptiScaler itself first: its interception of these loads can miss (Tormented Souls, OptiScaler 10 dev on NVIDIA:
+    // the driver's _nvngx.dll it had loaded for itself came back, and real DLSS found no nvngx_dlss.dll).
+    HMODULE opti = nullptr;
+    DWORD byAddress = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    if (g_opti && GetModuleHandleExW(byAddress, reinterpret_cast<LPCWSTR>(g_opti->RegisterTab), &opti) && HasNgx(opti))
+        return opti;
     const wchar_t* names[] = { L"_nvngx.dll", L"nvngx.dll" };
     for (const wchar_t* name : names)
         if (HMODULE m = LoadLibraryW(name); HasNgx(m))
