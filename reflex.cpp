@@ -90,13 +90,13 @@ IUnknown* Device()
     if (in && renderer == kRendererD3D11)
     {
         auto api = static_cast<ID3D11Device*(__stdcall**) ()>(
-            in->getInterfaceSplit(0xAAB37EF87A87D748ull, 0xBF76967F07EFB177ull));
+            in->Get(0xAAB37EF87A87D748ull, 0xBF76967F07EFB177ull));
         d = api ? api[0]() : nullptr;
     }
     else if (in && renderer == kRendererD3D12)
     {
         auto api =
-            static_cast<IUnityGraphicsD3D12v2*>(in->getInterfaceSplit(0xEC39D2F18446C745ull, 0xB1A2626641D6B11Full));
+            static_cast<IUnityGraphicsD3D12v2*>(in->Get(0xEC39D2F18446C745ull, 0xB1A2626641D6B11Full));
         d = api ? api->getDevice() : nullptr;
     }
     if (d)

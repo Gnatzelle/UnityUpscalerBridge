@@ -19,11 +19,15 @@
   overlay's effects are not applied twice. TAA and TAA upscaling then work there.
 - URP 17 Force TAA leaves orthographic cameras that draw into a texture alone (Nuclear Option's cockpit screens).
 - The URP camera log line names each camera.
-- NGX is taken from OptiScaler's own module first (Tormented Souls: OptiScaler did not catch the bridge's
-  `_nvngx.dll` load, the NVIDIA driver's came back and DLSS creation failed with 0xBAD0000B).
+- Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up
+  the way every Unity version offers.
+- A camera's upscaler context is freed 5 s after the camera stops rendering, instead of when 8 cameras have
+  passed (Dawn of War 4: each scene's new camera kept the previous one's alive, filling video memory).
 - PPv2 with a static `jitter` (GTFO) reads it as such; the jitter was read off the object's header (stuck, huge).
   A PPv2 TAA draw without depth logs the textures its shader reads, once per camera, and takes the global depth
   texture instead (GTFO in game: a 16-bit colour `_CameraDepthTexture`).
+- NGX is taken from OptiScaler's own module first (Tormented Souls: OptiScaler did not catch the bridge's
+  `_nvngx.dll` load, the NVIDIA driver's came back and DLSS creation failed with 0xBAD0000B).
 
 **0.5.0**
 - Warhammer 40,000: Rogue Trader (Owlcat's Waaagh pipeline, a URP fork): its TAA goes to the upscaler, at native

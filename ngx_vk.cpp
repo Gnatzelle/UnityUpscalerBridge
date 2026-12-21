@@ -225,7 +225,7 @@ using VkTwin = decltype(g_vk)::Twin;
 bool VulkanAttach(IUnityInterfaces* interfaces)
 {
     g_vk.unity = interfaces ? static_cast<IUnityGraphicsVulkan*>(
-                                  interfaces->getInterfaceSplit(0x95355348d4ef4e11ull, 0x9789313dfcffcc87ull))
+                                  interfaces->Get(0x95355348d4ef4e11ull, 0x9789313dfcffcc87ull))
                             : nullptr;
     if (!g_vk.unity)
         return false;

@@ -104,14 +104,14 @@ static bool RenderBuffersUsable()
     g_rbApi.bufferPtr = ok ? FieldOffset(renderBuffer, "m_BufferPtr", true, ok) : 0;
     if (renderer == kRendererD3D11)
     {
-        auto d3d11 = static_cast<void* const*>(ui->getInterfaceSplit(0xAAB37EF87A87D748ull, 0xBF76967F07EFB177ull));
+        auto d3d11 = static_cast<void* const*>(ui->Get(0xAAB37EF87A87D748ull, 0xBF76967F07EFB177ull));
         g_rbApi.fromRenderBuffer = d3d11 ? reinterpret_cast<decltype(g_rbApi.fromRenderBuffer)>(d3d11[1]) : nullptr;
     }
     else if (renderer == kRendererD3D12)
     { // v5+ only; v7 has three more entries before it
-        auto v7 = static_cast<void* const*>(ui->getInterfaceSplit(0x4624B0DA41B64AACull, 0x915AABCB9BC3F0D3ull));
-        auto v6 = static_cast<void* const*>(ui->getInterfaceSplit(0xA396DCE58CAC4D78ull, 0xAFDD9B281F20B840ull));
-        auto v5 = static_cast<void* const*>(ui->getInterfaceSplit(0xF5C8D8A37D37BC42ull, 0xB02DFE93B5064A27ull));
+        auto v7 = static_cast<void* const*>(ui->Get(0x4624B0DA41B64AACull, 0x915AABCB9BC3F0D3ull));
+        auto v6 = static_cast<void* const*>(ui->Get(0xA396DCE58CAC4D78ull, 0xAFDD9B281F20B840ull));
+        auto v5 = static_cast<void* const*>(ui->Get(0xF5C8D8A37D37BC42ull, 0xB02DFE93B5064A27ull));
         void* fn = v7 ? v7[9] : v6 ? v6[6] : v5 ? v5[6] : nullptr;
         g_rbApi.fromRenderBuffer = reinterpret_cast<decltype(g_rbApi.fromRenderBuffer)>(fn);
     }

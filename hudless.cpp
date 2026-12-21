@@ -112,9 +112,9 @@ ID3D12Resource* D3D12Backbuffer()
     IUnityInterfaces* in = g_unityInterfaces;
     if (!in)
         return nullptr;
-    auto v7 = static_cast<void* const*>(in->getInterfaceSplit(0x4624B0DA41B64AACull, 0x915AABCB9BC3F0D3ull));
+    auto v7 = static_cast<void* const*>(in->Get(0x4624B0DA41B64AACull, 0x915AABCB9BC3F0D3ull));
     auto v6 =
-        v7 ? nullptr : static_cast<void* const*>(in->getInterfaceSplit(0xA396DCE58CAC4D78ull, 0xAFDD9B281F20B840ull));
+        v7 ? nullptr : static_cast<void* const*>(in->Get(0xA396DCE58CAC4D78ull, 0xAFDD9B281F20B840ull));
     auto getSwapChain = reinterpret_cast<IDXGISwapChain*(__stdcall*) ()>(v7 ? v7[1] : v6 ? v6[1] : nullptr);
     IDXGISwapChain* chain = getSwapChain ? getSwapChain() : nullptr;
     IDXGISwapChain3* chain3 = nullptr;
@@ -291,7 +291,7 @@ void CaptureD3D11(Slot& slot, ID3D11Texture2D* source = nullptr)
 {
     IUnityInterfaces* in = g_unityInterfaces;
     auto api = in ? static_cast<ID3D11Device*(__stdcall**) ()>(
-                        in->getInterfaceSplit(0xAAB37EF87A87D748ull, 0xBF76967F07EFB177ull))
+                        in->Get(0xAAB37EF87A87D748ull, 0xBF76967F07EFB177ull))
                   : nullptr;
     ID3D11Device* device = api ? api[0]() : nullptr;
     if (!device)

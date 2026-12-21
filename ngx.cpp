@@ -248,6 +248,12 @@ static Feature* EnsureFeature(const void* key, const DLSSInit& in, void* target)
     QueryPerformanceCounter(&now);
     QueryPerformanceFrequency(&freq);
     bool stale = slot && slot->evaluations && now.QuadPart - slot->lastQpc.QuadPart > 5 * freq.QuadPart;
+    // Other cameras' features idle as long are never reused (recreated on return): free them now, not when 8 cameras
+    // have passed (Dawn of War 4: each scene's new HDRP camera kept the last one's 1440p XeSS context alive). Long
+    // past the GPU's last use, so released directly on every API.
+    for (auto& ft : g_ngx.features)
+        if (&ft != slot && ft.handle && ft.evaluations && now.QuadPart - ft.lastQpc.QuadPart > 5 * freq.QuadPart)
+            g_ngx.release(ft.handle), ft.handle = nullptr;
     const DLSSInit* c = slot && !stale ? &slot->init : nullptr;
     if (c && c->inW == in.inW && c->inH == in.inH && c->outW == in.outW && c->outH == in.outH &&
         c->quality == in.quality && c->flags == in.flags)
@@ -581,8 +587,8 @@ static IUnityInterfaces* StoredInterfaces(const uint8_t* code, const uint8_t* un
                 continue; // mov [rip+disp32], rcx
             auto ui = *reinterpret_cast<IUnityInterfaces* const*>(code + i + 7 +
                                                                   *reinterpret_cast<const int32_t*>(code + i + 3));
-            if (ui && inUnity(ui->getInterface) && inUnity(ui->registerInterface) && inUnity(ui->getInterfaceSplit) &&
-                inUnity(ui->registerInterfaceSplit))
+            if (ui && inUnity(reinterpret_cast<void*>(ui->getInterface)) && inUnity(ui->registerInterface) &&
+                inUnity(ui->getInterfaceSplit) && inUnity(ui->registerInterfaceSplit))
                 return ui;
             return nullptr;
         }
@@ -638,10 +644,10 @@ static RecordingStateFn g_recordingState;
 static void ConfigureNgxEvent(IUnityInterfaces* interfaces)
 {
     using ConfigureEventFn = void(__stdcall*)(int eventId, const UnityD3D12EventConfig* config);
-    auto v7 = static_cast<void* const*>(interfaces->getInterfaceSplit(0x4624B0DA41B64AACull, 0x915AABCB9BC3F0D3ull));
+    auto v7 = static_cast<void* const*>(interfaces->Get(0x4624B0DA41B64AACull, 0x915AABCB9BC3F0D3ull));
     auto v6 =
         v7 ? nullptr
-           : static_cast<void* const*>(interfaces->getInterfaceSplit(0xA396DCE58CAC4D78ull, 0xAFDD9B281F20B840ull));
+           : static_cast<void* const*>(interfaces->Get(0xA396DCE58CAC4D78ull, 0xAFDD9B281F20B840ull));
     auto configure = reinterpret_cast<ConfigureEventFn>(v7 ? v7[11] : v6 ? v6[8] : nullptr); // ConfigureEvent
     g_recordingState = reinterpret_cast<RecordingStateFn>(v7 ? v7[12] : v6 ? v6[9] : nullptr);
     if (!configure)
@@ -672,7 +678,7 @@ int UnityRenderer()
     using GetRendererFn = int(__stdcall*)();
     auto graphics =
         interfaces
-            ? static_cast<GetRendererFn*>(interfaces->getInterfaceSplit(0x7CBA0A9CA4DDB544ull, 0x8C5AD4926EB17B11ull))
+            ? static_cast<GetRendererFn*>(interfaces->Get(0x7CBA0A9CA4DDB544ull, 0x8C5AD4926EB17B11ull))
             : nullptr;
     return graphics ? graphics[0]() : -1;
 }
@@ -721,7 +727,7 @@ static bool DetectApi(void* anyGameResource)
         d3d12->Release();
         IUnityInterfaces* interfaces = g_unityInterfaces;
         g_d3d12 = interfaces
-                      ? static_cast<IUnityGraphicsD3D12v2*>(interfaces->getInterfaceSplit(kD3D12v2High, kD3D12v2Low))
+                      ? static_cast<IUnityGraphicsD3D12v2*>(interfaces->Get(kD3D12v2High, kD3D12v2Low))
                       : nullptr;
         if (!g_d3d12)
             return Disable(interfaces ? "D3D12, but Unity has no IUnityGraphicsD3D12v2"

@@ -132,14 +132,20 @@ struct GameApi
 };
 extern GameApi g_game;
 
-// Unity native plugin API (IUnityInterface.h / IUnityGraphicsD3D12.h). v2's four entries open every later
-// version too, so v2 works from Unity 2017 to 6.
+// Unity native plugin API (IUnityInterface.h / IUnityGraphicsD3D12.h). Unity 5 has only the first two entries
+// (the split pair came later; called on Unity 5.5, Motorsport Manager, it ran into the heap), so look up through
+// getInterface, which every version has.
+struct UnityInterfaceGUID
+{
+    unsigned long long high, low;
+};
 struct IUnityInterfaces
 {
-    void* getInterface; // takes a GUID struct by value; the split variant is simpler to call
+    void*(__stdcall* getInterface)(UnityInterfaceGUID guid);
     void* registerInterface;
-    void*(__stdcall* getInterfaceSplit)(unsigned long long high, unsigned long long low);
+    void* getInterfaceSplit; // Unity 2017+
     void* registerInterfaceSplit;
+    void* Get(unsigned long long high, unsigned long long low) { return getInterface({ high, low }); }
 };
 struct UnityD3D12ResourceState
 {
