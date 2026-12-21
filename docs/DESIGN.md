@@ -303,6 +303,9 @@ copied the camera's own setting into the camera data, before URP builds the jitt
 overlay is noted one frame and used from the next. A camera whose volumes update only from scripts keeps the stack it
 was given when it was made, which the mask reaches only if the stack is made while the mask is 0.
 
+URP 14-16 (VED) update the volumes just before InitializeCameraData. There the camera's own post-processing setting also
+reads as on during InitializeAdditionalCameraData, which decides from it whether post-processing needs depth.
+
 ### Lending post-processing to a stack's last camera
 
 _Source: urp.cpp, before LendPost_

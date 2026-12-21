@@ -17,6 +17,7 @@
 - URP 17 Force TAA: a base camera with post-processing off under an overlay camera that runs it (Nuclear Option:
   `postProcessingRenderer` on `Main Camera`) gets post-processing for TAA alone, with no volumes reaching it, so the
   overlay's effects are not applied twice. TAA and TAA upscaling then work there.
+- The same on URP 14-16 (VED: its second scene; a player reports it working).
 - URP 17 Force TAA leaves orthographic cameras that draw into a texture alone (Nuclear Option's cockpit screens).
 - The URP camera log line names each camera.
 - Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up

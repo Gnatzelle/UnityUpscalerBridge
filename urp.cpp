@@ -995,6 +995,7 @@ using CameraInitFn = void (*)(void* camera, uint8_t* additional, bool resolveFin
 static struct
 {
     CameraInitFn origCamera, origAdditional;
+    bool installed;              // both hooks in, offsets resolved
     bool additionalSeen;         // main thread
     size_t aa;                   // UniversalAdditionalCameraData.m_Antialiasing
     size_t post;                 // UniversalAdditionalCameraData.m_RenderPostProcessing
@@ -1013,7 +1014,7 @@ static void HookedInitCamera(void* camera, uint8_t* additional, bool resolveFina
         *aa = kUrpTaa;
     // Upscaling: game cameras that will run TAA (post-processing on, TAA their own or forced) get the render scale and
     // FSR filter (see SwapAsset).
-    bool post = additional && additional[g_urp14Force.post];
+    bool post = additional && (additional[g_urp14Force.post] || camera == g_taaOnlyCamera);
     AssetSwap swap =
         g_urpUp.ready && post ? SwapAsset(camera, force || original == kUrpTaa, true, force) : AssetSwap {};
     OnExit restore { [&]
@@ -1062,7 +1063,15 @@ static void HookedInitAdditional(void* camera, uint8_t* additional, bool resolve
     if (cd && additional && *reinterpret_cast<int*>(cd + g_urp14Force.cdAa) == kUrpTaa &&
         *reinterpret_cast<int*>(additional + g_urp14Force.aa) != kUrpTaa)
         DropMsaa(cdMsaa);
+    // TAA-only post-processing: on during the call, where URP also decides from it whether it needs depth.
+    bool taaOnly = cd && additional && camera && camera == g_taaOnlyCamera &&
+                   *reinterpret_cast<int*>(cd + g_urp14Force.cdAa) == kUrpTaa;
+    uint8_t ownPost = taaOnly ? additional[g_urp14Force.post] : 0;
+    if (taaOnly)
+        additional[g_urp14Force.post] = 1;
     g_urp14Force.origAdditional(camera, additional, resolveFinalTarget, cd, method);
+    if (taaOnly)
+        additional[g_urp14Force.post] = ownPost;
     if (!cd || !additional)
         return;
     int* cdAa = reinterpret_cast<int*>(cd + g_urp14Force.cdAa);
@@ -1100,6 +1109,7 @@ static void InstallUrp14ForceTaa(void* cameraData)
     g_urp14Force.post = FieldOffset(extra, "m_RenderPostProcessing", false, ok);
     ok = ok && Hook(additional, reinterpret_cast<void*>(&HookedInitAdditional), &g_urp14Force.origAdditional) &&
          Hook(init, reinterpret_cast<void*>(&HookedInitCamera), &g_urp14Force.origCamera);
+    g_urp14Force.installed = ok;
     Log("URP 14-16 Force TAA: %s", ok ? "available (ForceTaa)" : "unavailable");
     if (ok)
         InstallUrp14Upscale(cameraData, true);
@@ -1374,15 +1384,17 @@ static void* HookedValidateAndWarn(uint8_t* cd, bool stpRequested, const MethodI
     return g_stack.origValidate(cd, stpRequested, method);
 }
 
-// URP 17 Force TAA: a base camera with post-processing off under an overlay that runs it (Nuclear Option's
+// Force TAA: a base camera with post-processing off under an overlay that runs it (Nuclear Option's
 // 'postProcessingRenderer' on 'Main Camera') has no TAA pass. It gets post-processing for TAA alone: no volume reaches
 // it (layer mask 0 while URP updates its volumes, so the overlay's effects are not applied twice), and
 // HookedIsTemporalAAEnabled turns its post-processing on. How it works: docs/DESIGN.md, "TAA-only post-processing".
 static void HookedUpdateVolumeFramework(void* camera, uint8_t* additional, const MethodInfo* method)
 {
-    bool taaOnly = camera && additional && camera == g_stack.postOverlayBase && g_urpForce.fields &&
-                   !additional[g_urpForce.ownPost] && g_opt.forceTaa && g_opt.taa && g_opt.urpStackTaa && !g_disabled &&
-                   !g_stack.broken && CanForceTaa() && !CompatSeen() && TaaRenderer(false);
+    bool urp14 = g_urp14Force.installed;
+    size_t ownPost = urp14 ? g_urp14Force.post : g_urpForce.ownPost;
+    bool taaOnly = camera && additional && camera == g_stack.postOverlayBase && (urp14 || g_urpForce.fields) &&
+                   !additional[ownPost] && g_opt.forceTaa && g_opt.taa && g_opt.urpStackTaa && !g_disabled &&
+                   !g_stack.broken && CanForceTaa() && !CompatSeen() && (urp14 ? Taa14Renderer() : TaaRenderer(false));
     if (taaOnly && g_taaOnlyCamera != camera)
     {
         char name[64];
@@ -1449,7 +1461,9 @@ static void InstallUrpStackTaa(void* cameraData, bool structData)
     void* pipeline = FindClass(ns, "UniversalRenderPipeline");
     void* extra = FindClass(ns, "UniversalAdditionalCameraData");
     const MethodInfo* volume =
-        ok && !structData && pipeline && extra ? il2cpp.methodFromName(pipeline, "UpdateVolumeFramework", 2) : nullptr;
+        ok && (!structData || g_urp14Force.installed) && pipeline && extra
+            ? il2cpp.methodFromName(pipeline, "UpdateVolumeFramework", 2)
+            : nullptr;
     bool volumeOk = volume && !IsStub(volume);
     g_stack.volumeMask = volumeOk ? FieldOffset(extra, "m_VolumeLayerMask", false, volumeOk) : kNoField;
     if (volumeOk &&

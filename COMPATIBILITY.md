@@ -82,9 +82,11 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | The Rogue Prince of Persia | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/fdb51768-4b6b-4c47-8d40-c9e9fae3f64c) [2](https://github.com/user-attachments/assets/d9a74453-f0ab-45c1-b5db-2a0786f84328) |
 | The Stanley Parable: Ultra Deluxe | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/a8897762-c785-417b-859f-465a8347ac42) [2](https://github.com/user-attachments/assets/ec65d65d-9ba9-4f7d-bf46-85a5fbc15809) |
 | Timberborn | Yes | Force TAA | DX11 | The game itself doesn't run on DX12 |
+| Tormented Souls | Not reported | TAA | DX11 | Reported working by a player. On NVIDIA with OptiScaler 10 dev, DLSS failed to start before 0.5.1 |  |
 | Touhou Dystopian (demo) | Yes | Automatic | DX11, DX12 | |
 | TUNIC | No (DLAA) | Automatic | DX11 | Uses orthogonal camera which makes the depth act weird (FSR kinda deals with it, but XeSS and DLSS might have issues). Reflex works | [1](https://github.com/user-attachments/assets/32bc1e4a-2f9f-4b5e-a976-52510d7bf8a9) [2](https://github.com/user-attachments/assets/73ca6398-1986-4571-9220-50cc5cb351ac) |
 | Turbo Overkill | No (DLAA) | Automatic | DX11 | Game has TAA (also works with Force TAA). Debug view has some weirdness, but seems to work otherwise. Reflex works | [1](https://github.com/user-attachments/assets/b4e0181f-2ab7-4f8a-bd0d-6ceb5b522dfb) [2](https://github.com/user-attachments/assets/b39a4a04-6821-4d0c-aa7e-89e65fdc5707) |
+| VED | Not reported | Force TAA | DX11 | Reported working by a player. Needs 0.5.1 |  |
 | Untitled Goose Game | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/6b428e8f-c3a9-4b7a-8268-25ef1b16aa6d) [2](https://github.com/user-attachments/assets/17220c6a-88de-4702-914b-25f95d903a47) |
 | V Rising | No (DLAA) | TAA | DX11 | The game's DLSS isn't included in its build. `Fsr1ToTaau` (experimental) upscales but blurs the game's edge effects. Reflex works |
 | Valheim | No (DLAA) | TAA | DX11, DX12, Vulkan | The game's own render scale isn't taken over. Hudless needs that render scale off | [1](https://github.com/user-attachments/assets/34669370-a71b-4fd9-94a4-7048a0853ed5) [2](https://github.com/user-attachments/assets/3993e9f6-faf7-4bd0-8077-97ca9ac2b78f) [3](https://github.com/user-attachments/assets/864bd79a-78dd-4187-807f-40a63e10a78e) [4](https://github.com/user-attachments/assets/c170e61d-1d21-4643-846a-ae15bbacd337) |
@@ -99,9 +101,6 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 
 ## Reported by players
 
-**Working:**
-- Tormented Souls
-
 **Not working yet:**
 WIP
 
@@ -115,6 +114,7 @@ WIP
 | DREDGE | 32-bit game; OptiScaler and the bridge are 64-bit only |
 | Golden Light | Its Unity version has no TAA. 0.4.9's Force TAA for older URP may change that (not tried) |
 | Gunfire Reborn | Its render pipeline (LWRP) has no TAA to take over |
+| Motorsport Manager | Unity 5 with the old Mono runtime, which the bridge doesn't support; its only anti-aliasing is FXAA-style post effects (no TAA) |
 | Ori and the Will of the Wisps | Its own renderer draws the scene in separate layers, which can't be upscaled as one image |
 | Skul: The Hero Slayer | Not compatible: Unity's plugin-event/native-texture API is missing |
 | Solo Leveling: ARISE OVERDRIVE | The game's modified TAA crashes when forced on (black screen) |
