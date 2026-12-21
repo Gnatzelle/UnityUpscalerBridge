@@ -18,6 +18,8 @@
   `postProcessingRenderer` on `Main Camera`) gets post-processing for TAA alone, with no volumes reaching it, so the
   overlay's effects are not applied twice. TAA and TAA upscaling then work there.
 - The same on URP 14-16 (VED: its second scene; a player reports it working).
+- URP 14-16 Force TAA no longer stops after a short while (Atelier Resleriana RW, Force TAA on by default for it;
+  contributed in PR #1): its TAA pass was never noted as run.
 - URP 17 Force TAA leaves orthographic cameras that draw into a texture alone (Nuclear Option's cockpit screens).
 - The URP camera log line names each camera.
 - Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up

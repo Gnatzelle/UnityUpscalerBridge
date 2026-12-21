@@ -29,6 +29,7 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 
 | Game | Upscales | In game, choose | Tested with | Notes | Images |
 |---|---|---|---|---|---|
+| Atelier Resleriana RW | Not reported | Automatic | Not reported | Reported working by a contributor. Needs 0.5.1 |  |
 | ATLYSS | No (DLAA) | Automatic | DX11 | The game's MSAA is switched off while it runs |  |
 | Art of Rally | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/41b642a4-9e5b-4e01-ada4-cb41ec557269) |
 | BALL x PIT | No (DLAA) | Automatic | DX11 | _**UI ghosts when moving**_, Reflex works | [1](https://github.com/user-attachments/assets/6a7e528c-bdc4-40d0-bc93-90abd0ced92e) [2](https://github.com/user-attachments/assets/6eddca26-f6b9-4585-af0d-4ab46fc05467) |
@@ -52,6 +53,7 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | Kerbal Space Program | No (DLAA) | Automatic | DX11 | The game's MSAA is switched off while it runs. With the Scatterer mod, Scatterer's own TAA and SMAA are switched off while the bridge runs; its settings file isn't changed |
 | LEGO Builder's Journey | Yes | DLSS or TAA | DX12 | The game's FSR option is FSR 1 and isn't taken over |
 | Life is Strange: Before the Storm Remastered | No (DLAA) | Automatic | DX11 | |
+| Lost in Random: The Eternal Die | Yes | TAA; for upscaling lower the game's render scale | Not reported | Reported working by a player (FSR 4, render scale 0.75) |  |
 | Megabonk | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/630a4de1-1516-481d-ad7e-a5212bf2c013) |
 | NEBULOUS: Fleet Command (demo) | No (DLAA) | TAA | DX11 | Reflex and Hudless work. The game itself doesn't start on DX12 |
 | Neptunia Riders VS Dogoos | No (DLAA) | Force TAA | DX11 | Reflex works |
@@ -59,6 +61,7 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | Nunholy | No (DLAA) | Force TAA | | |
 | Neon White | No (DLAA) | Automatic | DX11 | Force TAA and `ObjectMotion` are on by default: the bridge draws motion vectors for moving objects itself (experimental; characters move as a whole, limb animation still relies on camera MVs). Reflex works | [1](https://github.com/user-attachments/assets/847ca94e-8583-4c9b-af93-60f07131fc3c) [2](https://github.com/user-attachments/assets/c1d40329-7f54-44dc-a9d1-9d6fcd77ee6f) |
 | Nuclear Option | Yes | Force TAA | DX11 | No hudless |  |
+| Occupy Mars: The Game | No (DLAA) | TAA | DX11 | Reported working by a player, also with frame generation |  |
 | Outer Wilds | No (DLAA) | Automatic | DX11 | NPCs, foliage and particles can smear. `ObjectMotion` (optional, experimental) gives walking NPCs and other moving objects their own motion (as a whole: animation in place still relies on camera MVs). Reflex works |  |
 | Outward: Definitive Edition | No (DLAA) | Force TAA | DX11 | The game's render scale only stretches the image. Hudless works at full render scale only |
 | Oxygen Not Included | No (DLAA) | Automatic | DX11 | Works, but not recommended due to artstyle changes, Reflex works | [1](https://github.com/user-attachments/assets/6ec5b8e3-14b7-4c4e-b91a-98d63574aa85) [2](https://github.com/user-attachments/assets/a2f1e329-4c56-4df2-8c56-eaff134970d4) |
