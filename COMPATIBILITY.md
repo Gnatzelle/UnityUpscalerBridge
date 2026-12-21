@@ -1,7 +1,10 @@
 # Compatibility
 
 Below is a list of games in which the Unity Upscaler Bridge has been tested. If your game isn't listed, feel free to try it: most Unity games that offer TAA, or that use one of the supported render pipelines, have a good chance of working.  
+
 Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/issues/new/choose), whether it works or not, so the list can be updated.
+
+---
 
 **How to read the table**
 
@@ -15,10 +18,10 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
   - Other APIs may work too; DirectX 11 is the most tested.
 
 ---
-
-- _Not all games will see benefits from using upscaling, especially if they have special artstyles led by creative direction. Below list is made for general testing purposes._
-- **Hudless** and **Reflex** are optional, experimental extras
-  - _Hudless gives OptiScaler's frame generation a frame without the UI, Reflex lowers input latency. Both are off by default._
+> [!NOTE]
+> - _Not all games will see benefits from using upscaling, especially if they have distinct artstyles led by creative direction. Below list is made for general testing purposes._
+> - **Hudless** and **Reflex** are optional, experimental extras
+>   - _Hudless gives OptiScaler's frame generation a frame without the UI, Reflex lowers input latency. Both are off by default._
 
 ---
 
@@ -96,7 +99,9 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 ## Reported by players
 
 **Not working yet:**
-- Skul: didn't work in 0.4.8; 0.4.9 adds support for its engine version, to be retested.
+WIP
+
+---
 
 ## Doesn't work
 
@@ -107,9 +112,12 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | Golden Light | Its Unity version has no TAA. 0.4.9's Force TAA for older URP may change that (not tried) |
 | Gunfire Reborn | Its render pipeline (LWRP) has no TAA to take over |
 | Ori and the Will of the Wisps | Its own renderer draws the scene in separate layers, which can't be upscaled as one image |
+| Skul: The Hero Slayer | Not compatible: Unity's plugin-event/native-texture API is missing |
 | Solo Leveling: ARISE OVERDRIVE | The game's modified TAA crashes when forced on (black screen) |
 | The Last Campfire | Built for OpenGL only, which OptiScaler doesn't support; `-force-d3d11` can't help (no DirectX shaders in the build) |
 | Viewfinder | The game has no TAA and lacks the motion data TAA needs, so Force TAA can't add it |
+
+---
 
 ## Not tested yet
 
