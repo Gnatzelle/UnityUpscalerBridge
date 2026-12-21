@@ -21,6 +21,9 @@
 - The URP camera log line names each camera.
 - NGX is taken from OptiScaler's own module first (Tormented Souls: OptiScaler did not catch the bridge's
   `_nvngx.dll` load, the NVIDIA driver's came back and DLSS creation failed with 0xBAD0000B).
+- PPv2 with a static `jitter` (GTFO) reads it as such; the jitter was read off the object's header (stuck, huge).
+  A PPv2 TAA draw without depth logs the textures its shader reads, once per camera, and takes the global depth
+  texture instead (GTFO in game: a 16-bit colour `_CameraDepthTexture`).
 
 **0.5.0**
 - Warhammer 40,000: Rogue Trader (Owlcat's Waaagh pipeline, a URP fork): its TAA goes to the upscaler, at native

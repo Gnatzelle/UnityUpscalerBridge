@@ -22,9 +22,11 @@ static struct
     size_t destination;                                // PostProcessRenderContext, D3D12 only (kNoField: no D3D12)
     bool copy;                                         // D3D12: the copy route (textures of ours)
     size_t jitter, reset;                              // TemporalAntialiasing
+    void* jitterStatic;                                // <jitter> when the game made it static (GTFO)
     int32_t rtiSize;
     bool apiChecked;
     ID3D11DeviceContext* context; // set once on the main thread, used on the render thread
+    std::atomic<bool> noDepthBound; // a TAA draw bound no depth buffer: the global depth offered from then on
 } g_pp;
 
 static void __stdcall OnCaptureEvent(int eventId, void* data)
@@ -61,9 +63,10 @@ static void __stdcall OnCaptureEvent(int eventId, void* data)
         f.output = nullptr;
     ID3D11ShaderResourceView* srv[16] = {};
     g_pp.context->PSGetShaderResources(0, 16, srv);
-    for (ID3D11ShaderResourceView* view : srv)
+    void* bound[16];
+    for (int i = 0; i < 16; i++)
     {
-        void* r = resource(view);
+        void* r = bound[i] = resource(srv[i]);
         D3D11_TEXTURE2D_DESC d;
         if (!Dx11Desc(r, d) || d.Width < f.init.inW || d.Height < f.init.inH)
             continue;
@@ -74,6 +77,8 @@ static void __stdcall OnCaptureEvent(int eventId, void* data)
         else if (!f.mv && twoChannel)
             f.mv = r;
     }
+    if (!f.depth)
+        f.depth = f.depthGlobal, g_pp.noDepthBound = true;
     static const void* described[8]; // render thread: the first 8 cameras' textures, once each
     auto* slot = std::find(std::begin(described), std::end(described), f.key);
     if (slot == std::end(described) &&
@@ -82,6 +87,10 @@ static void __stdcall OnCaptureEvent(int eventId, void* data)
         *slot = f.key;
         Log("PPv2 camera %p (%ux%u):", f.key, f.init.inW, f.init.inH);
         LogFrameTextures(f);
+        // No depth among them (GTFO in game, its menu has one): name what the TAA shader does read.
+        for (int i = 0; !f.depth && i < 16; i++)
+            if (D3D11_TEXTURE2D_DESC d; Dx11Desc(bound[i], d))
+                Log("  TAA shader input t%d: %ux%u format %d bind 0x%X", i, d.Width, d.Height, d.Format, d.BindFlags);
     }
 }
 
@@ -194,8 +203,11 @@ static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* met
     // Stock PPv2 builds the matrix from a pixel offset, then keeps it divided by the camera size (UV); forks may
     // keep pixels. Told apart by size: Halton offsets in pixels reach +-0.5*spread, in UV they stay below ~1e-3.
     static float largest; // main thread
-    float jitter[2] = { reinterpret_cast<const float*>(self + g_pp.jitter)[0],
-                        reinterpret_cast<const float*>(self + g_pp.jitter)[1] };
+    float jitter[2];
+    if (g_pp.jitterStatic)
+        il2cpp.fieldStaticGetValue(g_pp.jitterStatic, jitter);
+    else
+        memcpy(jitter, self + g_pp.jitter, sizeof jitter);
     largest = (std::max)(largest, (std::max)(fabsf(jitter[0]), fabsf(jitter[1])));
     if (largest < 0.01f)
         jitter[0] *= static_cast<float>(w), jitter[1] *= static_cast<float>(h);
@@ -250,6 +262,10 @@ static void HookedPpTaaRender(uint8_t* self, uint8_t* ctx, const MethodInfo* met
         f.mv = t, mvRoute = "global texture";
     if (void* t = g_gt.depthNamed ? GlobalDepthNative(g_gt.depthId) : nullptr; covers(t))
         f.depth = t, depthRoute = "global texture";
+    // GTFO in game binds its _CameraDepthTexture as a 16-bit colour texture, no depth buffer: the global one (its
+    // render texture's depth buffer if it has one) for draws without, from the first such frame on.
+    if (void* t = !f.depth && g_pp.noDepthBound ? GlobalDepthNative(g_gt.depthId) : nullptr; covers(t))
+        f.depthGlobal = t, depthRoute = "PPv2's TAA inputs, else the global depth texture";
     struct Route
     {
         uint32_t w, h;
@@ -410,6 +426,11 @@ void InstallPpv2Hooks()
     g_pp.format = FieldOffset(ctx, "<sourceFormat>k__BackingField", false, ok);
     g_pp.destination = OptionalOffset(ctx, "<destination>k__BackingField", false);
     g_pp.jitter = FieldOffset(taa, "<jitter>k__BackingField", false, ok);
+    // GTFO's PPv2 made it static: its "offset" is then into the class's statics, and reading the object there gave
+    // the class pointer as jitter (stuck, -9e25).
+    if (void* fj = taa ? il2cpp.fieldFromName(taa, "<jitter>k__BackingField") : nullptr;
+        fj && il2cpp.fieldGetFlags && il2cpp.fieldStaticGetValue && (il2cpp.fieldGetFlags(fj) & 0x10 /* static */))
+        g_pp.jitterStatic = fj;
     g_pp.reset = FieldOffset(taa, "m_ResetHistory", false, ok);
     if (!ok || (!g_pp.setRt && !g_pp.setRtSingle) || !g_pp.white.found() || g_pp.rtiSize <= 0 || g_pp.rtiSize > 64)
     {
@@ -442,8 +463,8 @@ void InstallPpv2Hooks()
     InstallPpv2ForceTaa();
     ResolvePpMatrices(); // CameraMotionVectors
     Log("hooked PPv2 TemporalAntialiasing.Render: context cmd +0x%zX src +0x%zX size +0x%zX/+0x%zX, "
-        "jitter +0x%zX, RenderTargetIdentifier %d bytes%s",
-        g_pp.cmd, g_pp.source, g_pp.width, g_pp.height, g_pp.jitter, g_pp.rtiSize,
+        "jitter +0x%zX%s, RenderTargetIdentifier %d bytes%s",
+        g_pp.cmd, g_pp.source, g_pp.width, g_pp.height, g_pp.jitter, g_pp.jitterStatic ? " (static)" : "", g_pp.rtiSize,
         g_pp.setRt ? "" : ", SetRenderTarget through SetRenderTargetSingle_Internal");
 }
 

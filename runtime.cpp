@@ -80,6 +80,8 @@ bool LoadIl2cppExports(HMODULE ga)
     IL2CPP(classIsValueType, "il2cpp_class_is_valuetype");
     IL2CPP(arrayNew, "il2cpp_array_new");
     IL2CPP(objectNew, "il2cpp_object_new");
+    IL2CPP(fieldGetFlags, "il2cpp_field_get_flags");
+    IL2CPP(fieldStaticGetValue, "il2cpp_field_static_get_value");
     // il2cpp handles are 32-bit: the upper half of rax is not defined, so mask it.
     static auto rawNew = reinterpret_cast<uint32_t (*)(void*, bool)>(GetProcAddress(ga, "il2cpp_gchandle_new"));
     static auto rawFree = reinterpret_cast<void (*)(uint32_t)>(GetProcAddress(ga, "il2cpp_gchandle_free"));

@@ -195,6 +195,7 @@ struct Frame
     float nearPlane, farPlane, fovY; // the Unity camera's, for OptiScaler's FSR depth handling; 0 = unknown (TND)
     bool boundOutput;  // D3D11: output is the render target bound when the event runs (a render graph raster pass's)
     void* mask;        // optional: HDRP's DLSS bias colour mask (OptiScaler's reactive mask for FSR / XeSS)
+    void* depthGlobal; // PPv2: the global depth, taken when its TAA draw binds no depth buffer
     MvRebuild rebuild; // URP 17: set at record time, used by the rebuild event (mvfix.cpp)
 };
 
@@ -284,6 +285,8 @@ struct RuntimeApi
     bool (*classIsValueType)(void*);                                // optional
     void* (*arrayNew)(void* elementClass, size_t length);           // optional: managed array (Reflex player loop)
     void* (*objectNew)(void* klass);                                // optional: managed object, constructor not run
+    uint32_t (*fieldGetFlags)(void*);                               // optional, IL2CPP only
+    void (*fieldStaticGetValue)(void* field, void* value);          // optional, IL2CPP only
     uintptr_t (*gchandleNew)(void* object, bool pinned);            // optional: keeps an object of ours alive
     void (*gchandleFree)(uintptr_t handle);                         // optional
     void* (*typeObject)(void* klass);                               // optional: a class's System.Type (Hudless log)
