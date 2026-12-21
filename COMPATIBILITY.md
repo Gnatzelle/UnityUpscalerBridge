@@ -42,6 +42,7 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | Deep Rock Survivor | Yes, see notes | TAA | DX11 | Upscaling works, but the UI goes through the upscaler too and moves with the camera: keep the render scale at 1.0 for now | [1](https://github.com/user-attachments/assets/19cc6e02-260a-4b62-90b6-cb450a32ff3c) [2](https://github.com/user-attachments/assets/bc8e482f-375a-446f-b898-3ce6d5be7f3c) |
 | Dinkum | Yes | Force TAA | DX11 | Fine after the intro; during the intro's zeppelin flight FSR 3.1 shows dark blocks around its moving shadow. Reflex and Hudless work |
 | FAR: Changing Tides | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/946d9535-0b90-48ce-a3b0-000d5b554671) [2](https://github.com/user-attachments/assets/50fe724d-aa4b-4098-8f50-41a12041e398) |
+| GTFO | Not tried (DLAA works) | TAA | DX11 | Reflex works; upscaling not tried yet |  |
 | Hell Clock | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/bdc65b50-a747-452b-9f9e-fc35d93b205c) [2](https://github.com/user-attachments/assets/74926a49-98c8-46c0-9f7d-c6b33e7ea090) |
 | Hollow Knight: Silksong | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/080d32c2-ed9b-4b2a-bdfe-8543260b4c7c) [2](https://github.com/user-attachments/assets/de0c806a-1618-4a31-b522-c9e55b72babf) |
 | House Flipper 2 | Yes | DLSS or TAA | DX11 | The game's own DLSS option actually runs FSR 3; with the bridge you get the upscaler picked in OptiScaler |
@@ -97,6 +98,9 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 ---
 
 ## Reported by players
+
+**Working:**
+- Tormented Souls
 
 **Not working yet:**
 WIP
