@@ -30,6 +30,7 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | Game | Upscales | In game, choose | Tested with | Notes | Images |
 |---|---|---|---|---|---|
 | ATLYSS | No (DLAA) | Automatic | DX11 | The game's MSAA is switched off while it runs |  |
+| Art of Rally | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/41b642a4-9e5b-4e01-ada4-cb41ec557269) |
 | BALL x PIT | No (DLAA) | Automatic | DX11 | _**UI ghosts when moving**_, Reflex works | [1](https://github.com/user-attachments/assets/6a7e528c-bdc4-40d0-bc93-90abd0ced92e) [2](https://github.com/user-attachments/assets/6eddca26-f6b9-4585-af0d-4ab46fc05467) |
 | Bendy and the Dark Revival | No (DLAA) | TAA (tested with Force TAA on) | DX11 | Hudless and Reflex work |
 | Blue Prince | No (DLAA) | TAA | DX11 | No Hudless: the game colour-grades the screen after drawing its UI |
@@ -42,7 +43,7 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | Deep Rock Survivor | Yes, see notes | TAA | DX11 | Upscaling works, but the UI goes through the upscaler too and moves with the camera: keep the render scale at 1.0 for now | [1](https://github.com/user-attachments/assets/19cc6e02-260a-4b62-90b6-cb450a32ff3c) [2](https://github.com/user-attachments/assets/bc8e482f-375a-446f-b898-3ce6d5be7f3c) |
 | Dinkum | Yes | Force TAA | DX11 | Fine after the intro; during the intro's zeppelin flight FSR 3.1 shows dark blocks around its moving shadow. Reflex and Hudless work |
 | FAR: Changing Tides | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/946d9535-0b90-48ce-a3b0-000d5b554671) [2](https://github.com/user-attachments/assets/50fe724d-aa4b-4098-8f50-41a12041e398) |
-| GTFO | Not tried (DLAA works) | TAA | DX11 | Reflex works; upscaling not tried yet |  |
+| GTFO | Not tried (DLAA works) | TAA | DX11 | Reflex works; upscaling not tried yet | [1](https://github.com/user-attachments/assets/d44b520a-2b0b-42f5-b652-9c29ff3c04e8) |
 | Hell Clock | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/bdc65b50-a747-452b-9f9e-fc35d93b205c) [2](https://github.com/user-attachments/assets/74926a49-98c8-46c0-9f7d-c6b33e7ea090) |
 | Hollow Knight: Silksong | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/080d32c2-ed9b-4b2a-bdfe-8543260b4c7c) [2](https://github.com/user-attachments/assets/de0c806a-1618-4a31-b522-c9e55b72babf) |
 | House Flipper 2 | Yes | DLSS or TAA | DX11 | The game's own DLSS option actually runs FSR 3; with the bridge you get the upscaler picked in OptiScaler |
@@ -57,7 +58,7 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | Nine Sols | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/520217db-3ce8-4832-8fc7-e8e8fb8d4a9f) [2](https://github.com/user-attachments/assets/6bdf9de5-931f-41c8-b5ae-b89792fe7176) |
 | Nunholy | No (DLAA) | Force TAA | | |
 | Neon White | No (DLAA) | Automatic | DX11 | Force TAA and `ObjectMotion` are on by default: the bridge draws motion vectors for moving objects itself (experimental; characters move as a whole, limb animation still relies on camera MVs). Reflex works | [1](https://github.com/user-attachments/assets/847ca94e-8583-4c9b-af93-60f07131fc3c) [2](https://github.com/user-attachments/assets/c1d40329-7f54-44dc-a9d1-9d6fcd77ee6f) |
-| Nuclear Option | Yes | Force TAA | DX11 | The game runs its post-processing on an overlay camera; the bridge gives the main camera post-processing for TAA alone. No Hudless: the game tonemaps after drawing the cockpit, so the cockpit stays in the Hudless frame |  |
+| Nuclear Option | Yes | Force TAA | DX11 | No hudless |  |
 | Outer Wilds | No (DLAA) | Automatic | DX11 | NPCs, foliage and particles can smear. `ObjectMotion` (optional, experimental) gives walking NPCs and other moving objects their own motion (as a whole: animation in place still relies on camera MVs). Reflex works |  |
 | Outward: Definitive Edition | No (DLAA) | Force TAA | DX11 | The game's render scale only stretches the image. Hudless works at full render scale only |
 | Oxygen Not Included | No (DLAA) | Automatic | DX11 | Works, but not recommended due to artstyle changes, Reflex works | [1](https://github.com/user-attachments/assets/6ec5b8e3-14b7-4c4e-b91a-98d63574aa85) [2](https://github.com/user-attachments/assets/a2f1e329-4c56-4df2-8c56-eaff134970d4) |
@@ -75,15 +76,17 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | shapez 2 | Yes | Automatic | DX11, DX12, Vulkan | The bridge repairs the game's motion data. Still smearing: the hub's centre portal, the trains' coloured panels and the belts' moving surface. The UI renders at the lower resolution when upscaling |
 | Sons of the Forest | Yes | DLSS or TAA | DX11 | The game's FSR 3 option isn't taken over. Hudless works |
 | Stick it to the Stickman | No (DLAA) | Automatic | DX11 | Works, but stutters during transitions (lots of camera hooks), Reflex works | [1](https://github.com/user-attachments/assets/5407170d-92bb-46aa-8e38-0c32446dc0f5) [2](https://github.com/user-attachments/assets/e6590c41-c2a7-4abf-ad6d-1f57d2d57817) |
-| Subnautica | No (DLAA) | Automatic | DX11 | Creatures and other things that move on their own can smear. No Hudless: the game tonemaps and adds film grain after drawing its UI |
+| Subnautica | No (DLAA) | Automatic | DX11 | Requires `Camere motion vectors...` & `Object motion over...` |
+| Subnautica: Below Zero | No (DLAA) | Automatic | DX11 | Requires `Camere motion vectors...` & `Object motion over...` | [1](https://github.com/user-attachments/assets/ed690a73-f152-4473-831e-789110a03d85) [2](https://github.com/user-attachments/assets/43eb2746-f417-4cd8-bb8a-7e88f84577fe) |
 | SULFUR | No (DLAA) | Automatic | DX11 | Reflex and Hudless work | [1](https://github.com/user-attachments/assets/bd4be8a5-f27c-41f1-a07d-ac0e77a4e059) [2](https://github.com/user-attachments/assets/5b41e7a0-d29d-4218-885e-00fe42c85e35) [3](https://github.com/user-attachments/assets/1926c555-3bcc-4e1c-be1b-7702bfe43ee1) [4](https://github.com/user-attachments/assets/f06eb902-3ba7-491a-b9ff-b3db59aeff5e) |
+| Synthetik 2 | No (DLAA) | TAA | DX11 | [1](https://github.com/user-attachments/assets/3d949377-b7af-42ae-b843-d72d203a5e6e) |
 | The Long Dark | No (DLAA) | TAA | DX11 | The game hands over poor depth information, which limits quality. Hudless works |
 | The Planet Crafter | Yes | Force TAA | DX11 | The game's MSAA is switched off while it runs. Hudless works |
 | The Rogue Prince of Persia | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/fdb51768-4b6b-4c47-8d40-c9e9fae3f64c) [2](https://github.com/user-attachments/assets/d9a74453-f0ab-45c1-b5db-2a0786f84328) |
 | The Stanley Parable: Ultra Deluxe | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/a8897762-c785-417b-859f-465a8347ac42) [2](https://github.com/user-attachments/assets/ec65d65d-9ba9-4f7d-bf46-85a5fbc15809) |
 | Timberborn | Yes | Force TAA | DX11 | The game itself doesn't run on DX12 |
-| Tormented Souls | Not reported | TAA | DX11 | Reported working by a player. On NVIDIA with OptiScaler 10 dev, DLSS failed to start before 0.5.1 |  |
-| Touhou Dystopian (demo) | Yes | Automatic | DX11, DX12 | |
+| Tormented Souls | No (DLAA) | TAA | DX11 | DLSS failed to start before 0.5.1 | [1](https://github.com/user-attachments/assets/9b5f386e-b209-46b6-bf11-b39f210770ba) |
+| Touhou Dystopian | Yes | Automatic | DX11, DX12 | [1](https://github.com/user-attachments/assets/7b5558b8-ed90-428e-a654-91956c7ee8b8) |
 | TUNIC | No (DLAA) | Automatic | DX11 | Uses orthogonal camera which makes the depth act weird (FSR kinda deals with it, but XeSS and DLSS might have issues). Reflex works | [1](https://github.com/user-attachments/assets/32bc1e4a-2f9f-4b5e-a976-52510d7bf8a9) [2](https://github.com/user-attachments/assets/73ca6398-1986-4571-9220-50cc5cb351ac) |
 | Turbo Overkill | No (DLAA) | Automatic | DX11 | Game has TAA (also works with Force TAA). Debug view has some weirdness, but seems to work otherwise. Reflex works | [1](https://github.com/user-attachments/assets/b4e0181f-2ab7-4f8a-bd0d-6ceb5b522dfb) [2](https://github.com/user-attachments/assets/b39a4a04-6821-4d0c-aa7e-89e65fdc5707) |
 | VED | Not reported | Force TAA | DX11 | Reported working by a player. Needs 0.5.1 |  |
@@ -94,15 +97,6 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | Warhammer 40,000: Rogue Trader | Yes | TAA; for upscaling also the game's FSR option (its quality sets the render scale) | DX11 | The bridge replaces the game's FSR 1 upscale. While upscaling, selection highlights are drawn before post-processing. Hudless has no UI, but its colours differ slightly from the final frame: the game colour-grades the whole screen again after drawing its UI. Reflex works | [1](https://github.com/user-attachments/assets/8aa2e9f7-ad23-4f1d-8ab3-9acb72c32a48) [2](https://github.com/user-attachments/assets/673c0eee-4da3-4e4b-81d5-360fa7dfb6c7) |
 | Wasteland 3 | No (DLAA) | Automatic | DX11 | Use in-game TAA, using Force TAA makes the UI ghost, Reflex works | [1](https://github.com/user-attachments/assets/3909ee81-1c6b-48cd-9dd4-736d827516c0) [2](https://github.com/user-attachments/assets/b32e4ee0-9854-4edb-9c2d-f321e943853a) |
 | Windblown | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/c85b66c1-7bc9-49e2-9b61-4a28116e9364) [2](https://github.com/user-attachments/assets/1d88e567-713f-40a5-b84f-01b267a74366) |
-
----
----
----
-
-## Reported by players
-
-**Not working yet:**
-WIP
 
 ---
 
