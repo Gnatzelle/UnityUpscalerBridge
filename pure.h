@@ -85,6 +85,17 @@ inline float GpuJitterPixels(const float jittered[16], const float plain[16], in
     return UrpJitterPixels(axis ? -clip : clip, size);
 }
 
+// Unity's own (OpenGL-like) projection back from a D3D render-texture GPU projection (column-major): Y turned over again,
+// depth from 1..0 to -1..1. CommandBuffer.SetViewProjectionMatrices takes the former.
+inline void GlProjection(const float gpu[16], float gl[16])
+{
+    for (int c = 0; c < 4; c++)
+    {
+        const float *g = gpu + c * 4;
+        gl[c * 4] = g[0], gl[c * 4 + 1] = -g[1], gl[c * 4 + 2] = g[3] - 2.0f * g[2], gl[c * 4 + 3] = g[3];
+    }
+}
+
 // D3D11 formats a depth input can come in: depth-stencil typeless/views and single-channel R32 / R16.
 // The same two questions for Unity's RenderTextureFormat (as RenderTexture.format answers on the main thread):
 // HDR = ARGBHalf, DefaultHDR, ARGB64, ARGBFloat, ARGBInt, RGB111110Float, RGBAUShort; depth-like = Depth, Shadowmap and

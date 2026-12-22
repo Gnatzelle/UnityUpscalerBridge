@@ -105,6 +105,14 @@ Textures go as render-buffer references like PPv1's, depth and motion vectors ar
 D3D11, D3D12 and Vulkan all work. Managed methods only (Mono keeps them all; an IL2CPP build that stripped one
 gets the path off, named in the log).
 
+ObjectMotion on REPLACED (_source: scs.cpp, ScsObjectMotion; unity.cpp, SpriteBox_): the numbered meshes and boxes
+described next for Outer Wilds, though this build has Unity's motion shader: the characters are SpriteRenderers, which
+that shader would draw with their cut-out surround, and the matrix Unity draws a lone sprite with is unknown. A sprite
+is a flat box on its own plane (Sprite.bounds, 5 cm each way): boxmotion.hlsl finds a pixel's place from its depth, so
+only the sprite's visible pixels lie in it (the ground right at its feet does too). Measured in game: the pixels on the
+plane held the motion wanted, within 0.01 px. A picture changed in place is no motion: no vectors for it. Numbers are
+depth-tested against SceneFrame's texSceneDepth, with Unity-style projections made back from the GPU ones.
+
 ObjectMotion where Unity draws no motion vectors (Outer Wilds; _source: unity.cpp, mvfix.cpp, boxmotion.hlsl_): the
 moving meshes as on URP 10-11 (URP 10-13 Force TAA, ObjectMotion), with the ground body: matrices are compared in the
 frame of the body the rebuild follows (GroundBodyMotion), so what stands on the planet is still, and a mover's last

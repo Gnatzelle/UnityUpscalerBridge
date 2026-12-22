@@ -5,7 +5,7 @@
 // and last frame's result exists (else it copies the colour), then executes the command buffer. The game's pass is
 // recorded as usual and NGX writes over its output, so a frame NGX cannot do keeps the game's own result.
 // The game has no motion vectors: its TAA reprojects from depth and the camera's matrices, as the rebuild here does
-// (objects moving on their own get camera motion only, as in the game).
+// (objects moving on their own get camera motion only, as in the game; ObjectMotion gives them theirs, D3D11).
 static struct
 {
     void (*origStage)(void* self, void* ctx, void* cmd, void* frame, uint8_t* frp, const MethodInfo* method);
@@ -19,6 +19,9 @@ static struct
     Mat4 prevProj, prevView;
     bool encoded; // the TAA pass was recorded this frame
     bool hooked;
+    void* ids; // ObjectMotion: the moving meshes' numbers per pixel
+    uintptr_t idsHandle;
+    uint32_t idsW, idsH;
     // Hudless (main thread): the present pass (scene and UI to the screen), and the UI pipeline it was last seen with
     void (*origUi)(void* self, void* ctx, void* cameras, void* coreParams, void* globals, void* result, int msaa,
                    const MethodInfo* method);
@@ -28,6 +31,34 @@ static struct
 } g_scs;
 
 static const float* MatrixAt(const uint8_t* frp, size_t off) { return reinterpret_cast<const float*>(frp + off); }
+
+// ObjectMotion (before the rebuild event): the meshes and sprites that moved since last frame, their motion written over
+// the rebuilt one. Always as boxes, also where Unity's motion shader is in the build: the characters are sprites, which
+// that shader would draw with their cut-out surround. Meshes are numbered, sprites found by their plane (unity.cpp).
+static void ScsObjectMotion(Frame& f, void* cmd, void* camera, const uint8_t* depth, const Mat4 view,
+                            const Mat4 prevView)
+{
+    if (!g_opt.objectMotion || !MoversAvailable() || Renderer() != kRendererD3D11)
+        return;
+    const uint8_t* frp = g_scs.frp;
+    MoverCamera mc {};
+    memcpy(mc.view, MatrixAt(frp, g_scs.view), sizeof mc.view);
+    GlProjection(MatrixAt(frp, g_scs.proj), mc.proj), GlProjection(MatrixAt(frp, g_scs.nonJittered), mc.nonJittered);
+    f.rebuild.boxes = BoxMovers(camera, mc, view, prevView);
+    if (!f.rebuild.boxes || !f.rebuild.boxes->count)
+        return;
+    uint32_t w = f.init.inW, h = f.init.inH;
+    if (!Alive(g_scs.ids) || g_scs.idsW != w || g_scs.idsH != h)
+    {
+        FreeTexture(g_scs.ids, g_scs.idsHandle);
+        g_scs.ids = NewTexture(w, h, kArgbHalf, false, g_scs.idsHandle);
+        g_scs.idsW = w, g_scs.idsH = h;
+        Log("SCS TAA: %ux%u object number texture %s", w, h, g_scs.ids ? "created" : "FAILED");
+    }
+    void* depthTexture = *reinterpret_cast<void* const*>(depth + g_scs.texture);
+    if (Alive(depthTexture) && DrawMoverIds(cmd, g_scs.ids, RtiOf(0, depthTexture), mc))
+        f.rebuild.boxIds = TextureRef(g_scs.ids);
+}
 
 static void QueueScsTaa(void* cmd, const uint8_t* color, const uint8_t* depth, const uint8_t* output)
 {
@@ -83,6 +114,7 @@ static void QueueScsTaa(void* cmd, const uint8_t* color, const uint8_t* depth, c
             prevProj[r][c] += projJittered[r][c] - proj[r][c];
     if (!FillRebuild(f.rebuild, projJittered, view, prevProj, prevView, 2.0f))
         return;
+    ScsObjectMotion(f, cmd, camera, depth, view, prevView);
     IssueRebuildEvent(cmd, &f);
     IssueNgxEvent(cmd, &f);
     static bool logged; // main thread
@@ -177,6 +209,7 @@ void InstallScsHooks()
     g_scs.texture = FieldOffset(resource, "texture", true, ok);
     if (!ok)
         return Log("SCS pipeline found but its TAA pass changed (method, field or struct), TAA path off");
+    InstallMovers(), MoversWithSprites();
     // Encode first: it does nothing of ours until the stage's hook gives it the frame's parameters.
     g_scs.hooked = Hook(encode, reinterpret_cast<void*>(&HookedScsEncode), &g_scs.origEncode) &&
                    Hook(encodeStage, reinterpret_cast<void*>(&HookedScsStage), &g_scs.origStage);

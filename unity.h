@@ -89,6 +89,7 @@ struct MoverCamera
     float bodyToWorld[16];
 };
 void InstallMovers();    // install thread, attached; once
+void MoversWithSprites(); // after it: BoxMovers takes SpriteRenderers too (REPLACED's characters)
 bool MoversAvailable();  // what drawing needs is there
 // Main thread, recorded into `cmd` before the rebuild: the meshes that moved since last frame drawn into `target` (a
 // motion texture of ours, the camera's size), depth-tested against `depth` (the camera's depth texture). False:

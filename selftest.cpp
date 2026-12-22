@@ -58,6 +58,15 @@ int main()
     CHECK(std::fabs(GpuJitterPixels(moved, plain, 0, 1920) - 0.25f) < 1e-3f);
     CHECK(std::fabs(GpuJitterPixels(moved, plain, 1, 1080) + 0.25f) < 1e-3f); // up: rows get smaller
 
+    // A Unity projection made a GPU one (Y turned over, z' = (w - z) / 2), and back
+    float unity[16] = { 1.0f, 0, 0, 0, 0, 1.8f, 0, 0, 0.1f, 0.2f, -1.004f, -1.0f, 0, 0, -0.6f, 0 }, gpu[16], back[16];
+    std::copy(unity, unity + 16, gpu);
+    for (int c = 0; c < 4; c++)
+        gpu[c * 4 + 1] = -unity[c * 4 + 1], gpu[c * 4 + 2] = 0.5f * (unity[c * 4 + 3] - unity[c * 4 + 2]);
+    GlProjection(gpu, back);
+    for (int i = 0; i < 16; i++)
+        CHECK(std::fabs(back[i] - unity[i]) < 1e-5f);
+
     CHECK(DepthLikeFormat(DXGI_FORMAT_R32G8X24_TYPELESS) && DepthLikeFormat(DXGI_FORMAT_R32_FLOAT) &&
           DepthLikeFormat(DXGI_FORMAT_R24G8_TYPELESS) && DepthLikeFormat(DXGI_FORMAT_D16_UNORM));
     CHECK(!DepthLikeFormat(DXGI_FORMAT_R16G16B16A16_FLOAT) && !DepthLikeFormat(DXGI_FORMAT_R11G11B10_FLOAT) &&

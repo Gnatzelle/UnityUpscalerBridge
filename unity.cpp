@@ -583,6 +583,10 @@ static struct
     const MethodInfo *getComponent, *meshBounds; // Component.GetComponent(Type), Mesh.bounds: mesh renderers' boxes
     Managed sharedMesh;                          // MeshFilter.sharedMesh
     void* meshFilterType;                        // System.Type of MeshFilter
+    // Sprites, only where a pipeline asks for them (MoversWithSprites: REPLACED), always as boxes
+    void* spriteClass;
+    Managed sprite;                 // SpriteRenderer.sprite
+    const MethodInfo* spriteBounds; // Sprite.bounds, in the renderer's own space
     // Object numbers where the build has no motion shader (Outer Wilds): Hidden/Internal-Colored, in every build (GL
     // lines), draws a mesh in its _Color times its vertex colour; one material per number, the number as the colour
     const MethodInfo *setVector, *setMatFloat; // Material.SetVector / SetFloat(int)
@@ -727,7 +731,8 @@ static void MoversScan(const double camera[3])
     {
         void* r = reinterpret_cast<void**>(list + kArrayData)[g_mov.scanPos++ % n];
         void* klass = Alive(r) ? ObjectClass(r) : nullptr;
-        bool inRange = (klass == g_mov.meshClass || klass == g_mov.skinnedClass) &&
+        bool inRange = klass &&
+                    (klass == g_mov.meshClass || klass == g_mov.skinnedClass || klass == g_mov.spriteClass) &&
                     (!g_mov.isVisible.found() || CallManaged<bool>(g_mov.isVisible, r));
         if (inRange && g_mov.bounds)
         {
@@ -832,7 +837,7 @@ template <class Use> static void MoversEach(MoverFrame& mf, Use use)
     for (auto& [r, p] : g_movPrev)
     {
         void* klass = Alive(r) ? ObjectClass(r) : nullptr;
-        if (klass != g_mov.meshClass && klass != g_mov.skinnedClass)
+        if (!klass || (klass != g_mov.meshClass && klass != g_mov.skinnedClass && klass != g_mov.spriteClass))
             continue;
         // The object's own transform says whether and how it moved. A skinned mesh's root bone (the hips) sways with
         // its animation: compared, an idle character always moved, its hips' turn spread over the whole body (COCOON)
@@ -859,7 +864,10 @@ template <class Use> static void MoversEach(MoverFrame& mf, Use use)
         // Transparent materials (queue 2500+) write no depth: drawn, they would pass the depth test over everything
         // behind them (a camera-attached overlay took the whole frame). Opaque and cut-out only, as URP 12's pass.
         // shortcut: the first material decides for every submesh
-        void* material = g_mov.renderQueue.found() ? CallManaged<void*>(g_mov.sharedMaterial, r) : nullptr;
+        // Sprites are never drawn here, only matched by depth: one that writes none matches nothing
+        void* material = g_mov.renderQueue.found() && klass != g_mov.spriteClass
+                             ? CallManaged<void*>(g_mov.sharedMaterial, r)
+                             : nullptr;
         if (material && CallManaged<int>(g_mov.renderQueue, material) >= 2500)
         {
             g_mov.transparent++;
@@ -1022,6 +1030,36 @@ static void* IdMaterial(unsigned n)
     return m;
 }
 
+// Main thread: a moved sprite's box, flat on its plane (its vertices lie at z 0; BoxMovers adds the margin). The box
+// pass finds a pixel's place from its depth, so only the sprite's visible pixels fall in it, not its cut-out surround.
+// False: turned around since last frame (a flip of its transform), which is no motion of its pixels, or no sprite.
+static bool SpriteBox(void* r, const Mat4 prev, const Mat4 cur, float lo[3], float hi[3])
+{
+    if (prev[0][0] * cur[0][0] + prev[1][0] * cur[1][0] + prev[2][0] * cur[2][0] <= 0.0)
+        return false;
+    void* sprite = CallManaged<void*>(g_mov.sprite, r); // read every frame: the animation swaps it
+    if (!Alive(sprite))
+        return false;
+    float b[16] = {};
+    GetBounds(g_mov.spriteBounds, sprite, b);
+    // flipX / flipY mirror the sprite about its pivot, not its bounds: both sides taken
+    for (int a = 0; a < 2; a++)
+        hi[a] = fabsf(b[a]) + b[3 + a], lo[a] = -hi[a];
+    lo[2] = hi[2] = 0.0f;
+    static void* seen[16]; // main thread, diagnosis: the first moving sprites, once each
+    static unsigned seenCount;
+    if (seenCount < 16 && std::find(seen, seen + seenCount, r) == seen + seenCount)
+    {
+        seen[seenCount++] = r;
+        void* material = g_mov.renderQueue.found() ? CallManaged<void*>(g_mov.sharedMaterial, r) : nullptr;
+        char name[64];
+        Ascii(CallManaged<void*>(g_mov.name, r), name, sizeof name);
+        Log("object motion: moving sprite '%s' %.2f x %.2f, queue %d", name, 2 * b[3], 2 * b[4],
+            Alive(material) ? CallManaged<int>(g_mov.renderQueue, material) : -1);
+    }
+    return true;
+}
+
 // This frame's numbered movers (BoxMovers -> DrawMoverIds), main thread.
 static std::vector<std::pair<void*, unsigned>> g_idDraws;
 
@@ -1075,13 +1113,23 @@ const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, 
         Mat4 prev, cur;
         float lo[3], hi[3];
         double volume;
-        bool skinned;
+        bool skinned, sprite;
     };
     static std::vector<Box> boxes; // main thread
     boxes.clear();
     MoversEach(mf,
                [&](void* r, const Mat4 prev, const Mat4 cur, const Mat4, const MoverPrev& p)
                {
+                   if (ObjectClass(r) == g_mov.spriteClass)
+                   {
+                       Box s { r, {}, {}, {}, {}, 0.0, false, true };
+                       if (!SpriteBox(r, prev, cur, s.lo, s.hi))
+                           return false;
+                       memcpy(s.prev, prev, sizeof(Mat4)), memcpy(s.cur, cur, sizeof(Mat4));
+                       s.volume = 1e-6 * s.hi[0] * s.hi[1]; // before every mesh, the smaller sprite first
+                       boxes.push_back(s);
+                       return true;
+                   }
                    // Not a surface the player sees but an effect volume moving with them (Outer Wilds' ShadowProjector,
                    // a cube projecting a blob shadow: the floor in it took the player's motion). Solid movers cast
                    // shadows. shortcut: a moving prop set to cast none gets camera motion only
@@ -1094,7 +1142,7 @@ const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, 
                        return false;
                    }
                    Box x { r, {}, {}, { 1e30f, 1e30f, 1e30f }, { -1e30f, -1e30f, -1e30f }, 0.0,
-                           ObjectClass(r) == g_mov.skinnedClass };
+                           ObjectClass(r) == g_mov.skinnedClass, false };
                    memcpy(x.prev, prev, sizeof(Mat4)), memcpy(x.cur, cur, sizeof(Mat4));
                    // The mesh's own bounds fit a long, turned object (a stick's world bounds took the ground in)
                    if (p.hasBox)
@@ -1143,7 +1191,8 @@ const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, 
             double dx = x.cur[0][3] - x.prev[0][3], dy = x.cur[1][3] - x.prev[1][3], dz = x.cur[2][3] - x.prev[2][3];
             char item[160];
             sprintf_s(item, "%s%s '%s' %.1f x %.1f x %.1f, moved %.1f mm", *line ? "; " : "",
-                      x.skinned ? "skinned" : "mesh", name, x.hi[0] - x.lo[0], x.hi[1] - x.lo[1], x.hi[2] - x.lo[2],
+                      x.skinned ? "skinned" : x.sprite ? "sprite" : "mesh", name, x.hi[0] - x.lo[0],
+                      x.hi[1] - x.lo[1], x.hi[2] - x.lo[2],
                       1000.0 * sqrt(dx * dx + dy * dy + dz * dz));
             strcat_s(line, item);
         }
@@ -1186,7 +1235,7 @@ const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, 
         }
         // w: 1 = tested as a box (no numbers in this build); 0 = numbered, its own pixels only. Vertex colours with an
         // alpha other than 1 would scale the number: not a whole number, the box pass leaves that pixel alone.
-        bool numbered = ids;
+        bool numbered = ids && !x.sprite;
         rows[6][3] = numbered ? 0.0f : 1.0f, rows[7][3] = x.skinned ? 1.0f : 0.0f; // w: skinned, for the log only
         (numbered ? g_mov.numbered : g_mov.boxed)[x.skinned]++;
         out.count++;
@@ -1291,6 +1340,16 @@ void InstallMovers()
     Log("drawn object motion: %s",
         g_mov.ready ? "available (ObjectMotion, experimental; moving meshes drawn with Unity's motion shader)"
                     : "unavailable (a method it needs is missing, stripped?)");
+}
+
+void MoversWithSprites()
+{
+    void* spriteClass = FindClass("UnityEngine", "Sprite");
+    g_mov.sprite = FindManaged("UnityEngine", "SpriteRenderer", "get_sprite", 0, nullptr);
+    g_mov.spriteBounds = spriteClass ? il2cpp.methodFromName(spriteClass, "get_bounds", 0) : nullptr;
+    if (g_mov.sprite.found() && g_mov.spriteBounds)
+        g_mov.spriteClass = FindClass("UnityEngine", "SpriteRenderer");
+    Log("object motion: sprites %s", g_mov.spriteClass ? "included" : "not included (Sprite.bounds missing)");
 }
 
 bool MoversAvailable() { return g_mov.ready; }

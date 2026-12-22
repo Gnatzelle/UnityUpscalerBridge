@@ -75,7 +75,7 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | Project Warlock II | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/52fbe9f3-49fc-471e-8915-d19680e27d65) [2](https://github.com/user-attachments/assets/5dabaa24-8c1f-41c3-bb43-a59d65f18564) |
 | Raft | No (DLAA) | Automatic | DX11 | Reflex works |
 | R.E.P.O. | No (DLAA) | Automatic | DX11, DX12 | The image is darker with TAA on (the game's own TAA does the same). No Hudless |
-| REPLACED | No (DLAA) | Automatic | DX11 | Things that move on their own can smear (camera MVs only, as in the game's own TAA). Hudless works. Needs 0.5.1 |  |
+| REPLACED | No (DLAA) | Automatic | DX11 | Things that move on their own can smear (camera MVs only, as in the game's own TAA); `ObjectMotion` (optional, experimental) gives moving characters and objects their own motion as a whole, animation in place still gets none. Hudless works. Needs 0.5.1 |  |
 | Risk of Rain 2 | No (DLAA) | Automatic | DX11 | | [1](https://github.com/user-attachments/assets/9c48be7e-5065-476d-b99f-c67230fcbc6e) [2](https://github.com/user-attachments/assets/77df3ac0-2f0a-41b0-8dec-3f52a905968e) |
 | Rogue Legacy 2 | No (DLAA) | Automatic | DX11 | Works, but not recommended due to artstyle changes | [1](https://github.com/user-attachments/assets/e82270b3-1e8c-4f6b-9a71-9aeb36fef5a8) [2](https://github.com/user-attachments/assets/4bef1a21-4c8d-42b2-9372-3fbfac4fccf8) |
 | Shape of Dreams | Yes | Automatic | DX11 | Turn the game's dynamic resolution off: it switches TAA off while it scales | [1](https://github.com/user-attachments/assets/c213d301-43dd-4c08-8253-b1358daf6ed0) [2](https://github.com/user-attachments/assets/262789ca-be29-4459-a804-d2a0835fb20b) |
