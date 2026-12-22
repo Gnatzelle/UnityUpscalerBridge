@@ -4,6 +4,8 @@
 - REPLACED (Sad Cat Studios' own render pipeline): its TAA goes to the upscaler, at native resolution (DLAA). The game
   has no motion vectors; camera motion is rebuilt from depth, as the game's own TAA does (tested on D3D11). `Hudless`:
   the game's present pass runs once more before its UI is drawn, and the screen is copied then.
+- Unity 6 IL2CPP games: no crash when the bridge frees one of its object handles (textures remade at a new resolution,
+  `ObjectMotion`'s object list); they are 64-bit there and were cut to 32.
 - `ObjectMotion` on URP 10-11 Force TAA (Neon White; experimental): URP 10 draws no motion vectors, so the bridge
   draws the meshes that moved since last frame with Unity's built-in motion shader, depth-tested against the scene;
   their motion is kept over the rebuilt camera motion. Skinned meshes move as a whole by their own transform (drawn

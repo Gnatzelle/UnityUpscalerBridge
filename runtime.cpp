@@ -82,13 +82,10 @@ bool LoadIl2cppExports(HMODULE ga)
     IL2CPP(objectNew, "il2cpp_object_new");
     IL2CPP(fieldGetFlags, "il2cpp_field_get_flags");
     IL2CPP(fieldStaticGetValue, "il2cpp_field_static_get_value");
-    // il2cpp handles are 32-bit: the upper half of rax is not defined, so mask it.
-    static auto rawNew = reinterpret_cast<uint32_t (*)(void*, bool)>(GetProcAddress(ga, "il2cpp_gchandle_new"));
-    static auto rawFree = reinterpret_cast<void (*)(uint32_t)>(GetProcAddress(ga, "il2cpp_gchandle_free"));
-    if (rawNew)
-        il2cpp.gchandleNew = [](void* object, bool pinned) -> uintptr_t { return rawNew(object, pinned); };
-    if (rawFree)
-        il2cpp.gchandleFree = [](uintptr_t handle) { rawFree(static_cast<uint32_t>(handle)); };
+    // Handles are pointers in Unity 6 (cut to 32 bits, freeing one crashed REPLACED) and 32-bit numbers before: there the
+    // upper half of rax is undefined, but free reads only the lower one, so the whole register is kept for both.
+    IL2CPP(gchandleNew, "il2cpp_gchandle_new");
+    IL2CPP(gchandleFree, "il2cpp_gchandle_free");
     static auto classType = reinterpret_cast<const void* (*) (void*)>(GetProcAddress(ga, "il2cpp_class_get_type"));
     static auto typeObject = reinterpret_cast<void* (*) (const void*)>(GetProcAddress(ga, "il2cpp_type_get_object"));
     if (classType && typeObject)
