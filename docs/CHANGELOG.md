@@ -39,7 +39,7 @@
   `runtime_invoke` needs no inline hook there and Unity's plugin interfaces are captured as on Windows (a player
   reports The Eternal Die still working with it). The log says when the inline hook is used.
 - The compatibility summary no longer scans the loaded modules for Unity's interfaces before the render pipeline is
-  found (Lost in Random on Proton, issue #3, crashes while its D3D11 device is created; not confirmed as the cause).
+  found. It does not fix Lost in Random on Proton (issue #3), which later also failed to start without the bridge.
 - A camera's upscaler context is freed 5 s after the camera stops rendering, instead of when 8 cameras have
   passed (Dawn of War 4: each scene's new camera kept the previous one's alive, filling video memory).
 - PPv2 with a static `jitter` (GTFO) reads it as such; the jitter was read off the object's header (stuck, huge).

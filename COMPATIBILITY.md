@@ -115,10 +115,12 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | DREDGE | 32-bit game; OptiScaler and the bridge are 64-bit only |
 | Golden Light | Its Unity version has no TAA. 0.4.9's Force TAA for older URP may change that (not tried) |
 | Gunfire Reborn | Its render pipeline (LWRP) has no TAA to take over |
+| Lost in Random (2021) | The game has no TAA (FXAA only) and its build lacks what Force TAA needs. It also closes at start on Proton |
 | Motorsport Manager | Unity 5 with the old Mono runtime, which the bridge doesn't support; its only anti-aliasing is FXAA-style post effects (no TAA) |
 | Ori and the Will of the Wisps | Its own renderer draws the scene in separate layers, which can't be upscaled as one image |
 | Skul: The Hero Slayer | Not compatible: Unity's plugin-event/native-texture API is missing |
 | Solo Leveling: ARISE OVERDRIVE | The game's modified TAA crashes when forced on (black screen) |
+| Tales of Berseria Remastered | Its own renderer has no TAA (FXAA and SMAA only) and no motion data, so there is nothing to take over |
 | The Good Life (demo) | Its own renderer has no TAA (FXAA only) and no motion data, so there is nothing to take over |
 | The Last Campfire | Built for OpenGL only, which OptiScaler doesn't support; `-force-d3d11` can't help (no DirectX shaders in the build) |
 | Viewfinder | The game has no TAA and lacks the motion data TAA needs, so Force TAA can't add it |
