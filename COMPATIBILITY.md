@@ -4,6 +4,8 @@ Below is a list of games in which the Unity Upscaler Bridge has been tested. If 
 
 Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/issues/new/choose), whether it works or not, so the list can be updated.
 
+The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019.4. Unity 5 games can't work.
+
 ---
 
 **How to read the table**
@@ -108,6 +110,7 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | Game | Why |
 |---|---|
 | Blasphemous 2 | 2D camera, upscaling won't work |
+| Cities Skylines | Unity 5 with the old Mono runtime, which the bridge doesn't support |
 | DREDGE | 32-bit game; OptiScaler and the bridge are 64-bit only |
 | Golden Light | Its Unity version has no TAA. 0.4.9's Force TAA for older URP may change that (not tried) |
 | Gunfire Reborn | Its render pipeline (LWRP) has no TAA to take over |

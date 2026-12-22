@@ -192,6 +192,14 @@ static DWORD Install()
             g_mono = true;
             break;
         }
+        // Unity 5, and 2017-2018 games built for the old .NET 3.5 runtime (Cities Skylines, Motorsport Manager)
+        if (GetModuleHandleW(L"mono.dll"))
+        {
+            int year = 0, minor = 0, patch = 0;
+            UnityVersion(year, minor, patch);
+            return Log("old Mono runtime (mono.dll), Unity %d.%d.%d: not supported", year, minor, patch),
+                   Stop("this game's Unity is too old, Unity 2019 or newer is needed");
+        }
     }
     if (!runtime)
         return Log("neither GameAssembly.dll (IL2CPP) nor mono-2.0-bdwgc.dll (Mono) loaded"),

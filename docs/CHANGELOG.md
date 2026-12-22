@@ -24,6 +24,10 @@
 - The URP camera log line names each camera.
 - Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up
   the way every Unity version offers.
+- Unity 5 games whose own plugin looks up `mono_runtime_invoke` no longer crash at start (Cities Skylines, Unity 5.6,
+  issue #5): the bridge answered the lookup without having loaded that Mono. Unity 5 stays unsupported.
+- Games on Unity's old Mono runtime (Unity 5) are reported as too old, at once instead of after a minute as "not a Unity
+  IL2CPP or Mono game"; the README says which Unity versions work.
 - Wine/Proton: Unity's lookups are watched through `GetProcAddress` (Wine has no `GetProcAddressForCaller`), so
   `runtime_invoke` needs no inline hook there and Unity's plugin interfaces are captured as on Windows (not tested in
   a game yet). The log says when the inline hook is used.

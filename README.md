@@ -32,7 +32,9 @@ See which games work, and how well, in the [compatibility list](COMPATIBILITY.md
 
 ## Requirements
 
-- A 64-bit Windows Unity game (Unity 2019 or newer).
+- A 64-bit Windows Unity game, Unity 2019 or newer. The oldest version a game is confirmed to work on is 2019.4.
+  Unity 5 games can't work; the bridge's menu tab says so. To see a game's Unity version, open the Properties of
+  `UnityPlayer.dll` (or of the game's `.exe` if there is none) and look at the file version on the Details tab.
 - One of:
   - [OptiScaler](https://github.com/optiscaler/OptiScaler), on any graphics card: choose DLSS, FSR, XeSS or any other
     upscaler it offers. For the bridge's menu tab, an OptiScaler build from 2026-11-03 or newer; older builds still

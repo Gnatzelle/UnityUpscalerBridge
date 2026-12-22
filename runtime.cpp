@@ -319,7 +319,11 @@ static const MethodInfo* MonoClassGetMethods(void* klass, void** iter)
 static const char* MonoMethodGetName(const MethodInfo* m) { return mono.methodGetName(MonoUnwrap(m)); }
 const char* InvokedMethodName(const MethodInfo* m)
 {
-    return g_mono ? mono.methodGetName(const_cast<MethodInfo*>(m)) : il2cpp.methodGetName(m);
+    // Null exports: a runtime we don't load, whose runtime_invoke lookup was still answered with ours (Unity 5's
+    // mono.dll: Cities Skylines, issue #5).
+    if (g_mono)
+        return mono.methodGetName ? mono.methodGetName(const_cast<MethodInfo*>(m)) : nullptr;
+    return il2cpp.methodGetName ? il2cpp.methodGetName(m) : nullptr;
 }
 static uint32_t MonoMethodGetParamCount(const MethodInfo* m)
 {
