@@ -82,17 +82,17 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | shapez 2 | Yes | Automatic | DX11, DX12, Vulkan | The bridge repairs the game's motion data. Still smearing: the hub's centre portal, the trains' coloured panels and the belts' moving surface. The UI renders at the lower resolution when upscaling |
 | Sons of the Forest | Yes | DLSS or TAA | DX11 | The game's FSR 3 option isn't taken over. Hudless works |
 | Stick it to the Stickman | No (DLAA) | Automatic | DX11 | Works, but stutters during transitions (lots of camera hooks), Reflex works | [1](https://github.com/user-attachments/assets/5407170d-92bb-46aa-8e38-0c32446dc0f5) [2](https://github.com/user-attachments/assets/e6590c41-c2a7-4abf-ad6d-1f57d2d57817) |
-| Subnautica | No (DLAA) | Automatic | DX11 | Requires `Camere motion vectors...` & `Object motion over...` |
-| Subnautica: Below Zero | No (DLAA) | Automatic | DX11 | Requires `Camere motion vectors...` & `Object motion over...` | [1](https://github.com/user-attachments/assets/ed690a73-f152-4473-831e-789110a03d85) [2](https://github.com/user-attachments/assets/43eb2746-f417-4cd8-bb8a-7e88f84577fe) |
+| Subnautica | No (DLAA) | Automatic | DX11 | Requires `Camera motion vectors...` & `Object motion over...` |
+| Subnautica: Below Zero | No (DLAA) | Automatic | DX11 | Requires `Camera motion vectors...` & `Object motion over...` | [1](https://github.com/user-attachments/assets/ed690a73-f152-4473-831e-789110a03d85) [2](https://github.com/user-attachments/assets/43eb2746-f417-4cd8-bb8a-7e88f84577fe) |
 | SULFUR | No (DLAA) | Automatic | DX11 | Reflex and Hudless work | [1](https://github.com/user-attachments/assets/bd4be8a5-f27c-41f1-a07d-ac0e77a4e059) [2](https://github.com/user-attachments/assets/5b41e7a0-d29d-4218-885e-00fe42c85e35) [3](https://github.com/user-attachments/assets/1926c555-3bcc-4e1c-be1b-7702bfe43ee1) [4](https://github.com/user-attachments/assets/f06eb902-3ba7-491a-b9ff-b3db59aeff5e) |
-| Synthetik 2 | No (DLAA) | TAA | DX11 | [1](https://github.com/user-attachments/assets/3d949377-b7af-42ae-b843-d72d203a5e6e) |
+| Synthetik 2 | No (DLAA) | TAA | DX11 |  | [1](https://github.com/user-attachments/assets/3d949377-b7af-42ae-b843-d72d203a5e6e) |
 | The Long Dark | No (DLAA) | TAA | DX11 | The game hands over poor depth information, which limits quality. Hudless works |
 | The Planet Crafter | Yes | Force TAA | DX11 | The game's MSAA is switched off while it runs. Hudless works |
 | The Rogue Prince of Persia | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/fdb51768-4b6b-4c47-8d40-c9e9fae3f64c) [2](https://github.com/user-attachments/assets/d9a74453-f0ab-45c1-b5db-2a0786f84328) |
 | The Stanley Parable: Ultra Deluxe | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/a8897762-c785-417b-859f-465a8347ac42) [2](https://github.com/user-attachments/assets/ec65d65d-9ba9-4f7d-bf46-85a5fbc15809) |
 | Timberborn | Yes | Force TAA | DX11 | The game itself doesn't run on DX12 |
 | Tormented Souls | No (DLAA) | TAA | DX11 | DLSS failed to start before 0.5.1 | [1](https://github.com/user-attachments/assets/9b5f386e-b209-46b6-bf11-b39f210770ba) |
-| Touhou Dystopian | Yes | Automatic | DX11, DX12 | [1](https://github.com/user-attachments/assets/7b5558b8-ed90-428e-a654-91956c7ee8b8) |
+| Touhou Dystopian | Yes | Automatic | DX11, DX12 |  | [1](https://github.com/user-attachments/assets/7b5558b8-ed90-428e-a654-91956c7ee8b8) |
 | TUNIC | No (DLAA) | Automatic | DX11 | Uses orthogonal camera which makes the depth act weird (FSR kinda deals with it, but XeSS and DLSS might have issues). Reflex works | [1](https://github.com/user-attachments/assets/32bc1e4a-2f9f-4b5e-a976-52510d7bf8a9) [2](https://github.com/user-attachments/assets/73ca6398-1986-4571-9220-50cc5cb351ac) |
 | Turbo Overkill | No (DLAA) | Automatic | DX11 | Game has TAA (also works with Force TAA). Debug view has some weirdness, but seems to work otherwise. Reflex works | [1](https://github.com/user-attachments/assets/b4e0181f-2ab7-4f8a-bd0d-6ceb5b522dfb) [2](https://github.com/user-attachments/assets/b39a4a04-6821-4d0c-aa7e-89e65fdc5707) |
 | VED | Not reported | Force TAA | DX11 | Reported working by a player. Needs 0.5.1 |  |
