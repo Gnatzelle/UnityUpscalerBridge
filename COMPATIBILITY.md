@@ -67,6 +67,7 @@ Please [report your feedback](https://github.com/cdozdil/UnityUpscalerBridge/iss
 | Prince of Persia: The Lost Crown | No (DLAA) | Automatic | DX11 | Relies on Camera MVs due to old engine version (ML upscalers deal with it), Reflex works | [1](https://github.com/user-attachments/assets/b76fd944-4ba4-4635-b350-c8f72d11bbd7) [2](https://github.com/user-attachments/assets/c71b70a5-35f6-4625-aec7-b116d1747338) |
 | Prodeus | No (DLAA) | Force TAA | DX11 | Some MV blob issue. Reflex works | [1](https://github.com/user-attachments/assets/810077cf-cc9b-45f5-a263-57fc938b7de9) [2](https://github.com/user-attachments/assets/f68cfeb5-fb60-493a-90fa-1802fb268737) |
 | Project Warlock II | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/52fbe9f3-49fc-471e-8915-d19680e27d65) [2](https://github.com/user-attachments/assets/5dabaa24-8c1f-41c3-bb43-a59d65f18564) |
+| Punishing: Gray Raven | No (DLAA) | Force TAA | DX11 | Camera motion only: characters have no motion of their own and may ghost. Tested on one PC (RX 9070, FSR 4), Reflex works. Online game with an anti-cheat (ACE): use at your own risk |  |
 | Raft | No (DLAA) | Automatic | DX11 | Reflex works |
 | R.E.P.O. | No (DLAA) | Automatic | DX11, DX12 | The image is darker with TAA on (the game's own TAA does the same). No Hudless |
 | Risk of Rain 2 | No (DLAA) | Automatic | DX11 | | [1](https://github.com/user-attachments/assets/9c48be7e-5065-476d-b99f-c67230fcbc6e) [2](https://github.com/user-attachments/assets/77df3ac0-2f0a-41b0-8dec-3f52a905968e) |

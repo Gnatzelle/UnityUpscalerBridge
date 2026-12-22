@@ -502,6 +502,11 @@ bool Ppv1TaaRecent();        // main thread: v1's own TAA ran within the last se
 // urp10.cpp
 void InstallUrp10Taa(void* cameraData); // URP 10-13 Force TAA: jitter, depth rebuild, NGX before post-processing
 bool Urp10TaaHooked();
+bool RestoreAlpha11(ID3D11Resource* scene, ID3D11Resource* upscaled, ID3D11Resource* result); // alpha.cpp
+void IssueAlphaEvent(void* cmd, void* scene, void* upscaled, void* result);
+bool InstallKuroTaa(void* cameraData); // kuro.cpp: Kuro Games' own URP (Punishing: Gray Raven)
+bool KuroTaaHooked();
+bool KuroForceTaaAvailable();
 bool Urp10ObjectMotionAvailable(); // URP 12-13: URP's motion-vector pass can be queued (ObjectMotion)
 // builtin_taa.cpp
 void InstallBuiltinTaa(); // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)

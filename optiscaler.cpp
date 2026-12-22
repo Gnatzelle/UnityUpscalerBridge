@@ -314,6 +314,10 @@ const char* CompatSummary(char* buf, size_t size)
                                          "with post-processing"
                                        : "Compatible (URP 10-13): tick Force TAA to add TAA"),
                buf;
+    if (KuroTaaHooked() && KuroForceTaaAvailable())
+        return snprintf(buf, size, "Compatible (Kuro's URP), idle: %s",
+                        g_opt.forceTaa ? "Force TAA is on, waiting for a 3D scene" : "tick Force TAA"),
+               buf;
     if (urp == 13)
         return snprintf(buf, size, "Not compatible: LWRP / URP before 14 has no TAA, jitter or motion vectors"), buf;
     // A scriptable pipeline that is neither HDRP nor URP (Rogue Trader: Owlcat's own): built-in hooks never run there
