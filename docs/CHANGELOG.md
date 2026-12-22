@@ -24,6 +24,9 @@
 - The URP camera log line names each camera.
 - Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up
   the way every Unity version offers.
+- Wine/Proton: Unity's lookups are watched through `GetProcAddress` (Wine has no `GetProcAddressForCaller`), so
+  `runtime_invoke` needs no inline hook there and Unity's plugin interfaces are captured as on Windows (not tested in
+  a game yet). The log says when the inline hook is used.
 - A camera's upscaler context is freed 5 s after the camera stops rendering, instead of when 8 cameras have
   passed (Dawn of War 4: each scene's new camera kept the previous one's alive, filling video memory).
 - PPv2 with a static `jitter` (GTFO) reads it as such; the jitter was read off the object's header (stuck, huge).

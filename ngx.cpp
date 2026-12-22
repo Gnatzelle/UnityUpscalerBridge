@@ -684,8 +684,7 @@ int UnityRenderer()
 }
 
 // Main thread: Unity's renderer from its plugin interfaces, else from SystemInfo.graphicsDeviceType (same numbering).
-// Wine/Proton never routes GetProcAddress through kernelbase's GetProcAddressForCaller, so there the interfaces are
-// never captured and only the C# answer is available.
+// The C# answer serves launches where the interfaces were not captured (every Wine/Proton one before 0.5.1).
 int MainThreadRenderer()
 {
     int renderer = UnityRenderer();

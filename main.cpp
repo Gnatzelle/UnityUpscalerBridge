@@ -122,6 +122,8 @@ static void __stdcall AnswerPluginLoad(IUnityInterfaces* interfaces)
 
 // kernel32's GetProcAddress is a stub jumping to kernelbase's GetProcAddressForCaller (so does kernelbase's own
 // GetProcAddress): hooking GetProcAddress alone never saw Unity's lookups, which go through kernel32.
+// Wine has no GetProcAddressForCaller; its kernel32 goes to kernelbase's GetProcAddress, hooked instead. That one takes
+// two arguments: the third is an unused register there (x64), passed through.
 using GetProcAddressForCallerFn = FARPROC(WINAPI*)(HMODULE, LPCSTR, void*);
 static GetProcAddressForCallerFn g_origForCaller;
 static FARPROC WINAPI OriginalGetProcAddress(HMODULE module, LPCSTR name)
@@ -166,12 +168,16 @@ static DWORD Install()
     // First, before Unity loads its native plugins.
     MH_STATUS s = MH_Initialize();
     g_unityMainThread = FirstThread();
-    void* gpa = reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "GetProcAddressForCaller"));
+    HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
+    const char* lookup = "GetProcAddressForCaller";
+    void* gpa = reinterpret_cast<void*>(GetProcAddress(kernelbase, lookup));
+    if (!gpa)
+        gpa = reinterpret_cast<void*>(GetProcAddress(kernelbase, lookup = "GetProcAddress"));
     if (s == MH_OK && gpa &&
         (MH_CreateHook(gpa, reinterpret_cast<void*>(&HookedGetProcAddress),
                        reinterpret_cast<void**>(&g_origForCaller)) != MH_OK ||
          MH_EnableHook(gpa) != MH_OK))
-        Log("cannot hook GetProcAddressForCaller, Unity's plugin interfaces only from plugins loaded before us");
+        Log("cannot hook %s, Unity's plugin interfaces only from plugins loaded before us", lookup);
     else if (s == MH_OK && gpa)
         g_origGetProcAddress = &OriginalGetProcAddress; // lookups of our own that must not be answered by the hook
 
@@ -198,6 +204,8 @@ static DWORD Install()
         Log("scripting backend: %s, Unity %d.%d.%d", g_mono ? "Mono" : "IL2CPP", year, minor, patch);
     else
         Log("scripting backend: %s, Unity version unknown", g_mono ? "Mono" : "IL2CPP");
+    if (g_origGetProcAddress)
+        Log("Unity's lookups watched through %s", lookup);
 
     // Touch nothing until Unity starts invoking managed code (runtime init done), then register this thread
     // with the runtime/GC; an unattached caller aborts with "Collecting from unknown thread".
@@ -214,6 +222,8 @@ static DWORD Install()
         const char* export_ = g_mono ? "mono_runtime_invoke" : "il2cpp_runtime_invoke";
         void* invoke = reinterpret_cast<void*>(g_origForCaller ? OriginalGetProcAddress(runtime, export_)
                                                                : GetProcAddress(runtime, export_));
+        // Before and after: a game that checks its own code can die right here (Lost in Random, issue #3).
+        Log("runtime_invoke: Unity's lookup not seen, hooking its code at %p", invoke);
         if (s == MH_OK)
             s = invoke ? MH_CreateHook(invoke, reinterpret_cast<void*>(&HookedRuntimeInvoke),
                                        reinterpret_cast<void**>(&g_origRuntimeInvoke))
@@ -223,6 +233,7 @@ static DWORD Install()
         if (s != MH_OK)
             return Log("cannot watch runtime_invoke (%s), not hooking", MH_StatusToString(s)),
                    Stop("hooking failed (see log)");
+        Log("runtime_invoke: inline hook in");
     }
     for (int i = 0; i < 2400 && !g_runtimeReady; i++)
         Sleep(50);
