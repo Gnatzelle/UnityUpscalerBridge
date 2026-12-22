@@ -221,6 +221,8 @@ def probe(folder):
         verdict = 'not compatible: old PPv1 TAA layout (as SIGNALIS)'
     elif ppv1 or ppv2:
         verdict = f'likely: {"PPv2" if ppv2 else "PPv1"} TAA (turn it on in the game, or Force TAA)'
+    elif has(blob, 'SadCatStudios.Rendering', 'TaaPass'):
+        verdict = "likely: Sad Cat Studios' own pipeline (REPLACED), its TAA as DLAA"
     else:
         verdict = 'maybe: built-in Force TAA, if the build kept the Camera / CommandBuffer methods it needs (see the log)'
     out.append(f'  verdict: {verdict}')

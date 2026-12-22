@@ -77,6 +77,14 @@ inline float UrpJitterPixels(float clipTranslation, uint32_t size)
     return clipTranslation * static_cast<float>(size) * 0.5f;
 }
 
+// The jitter as NGX is handed it (the image's shift in pixels, rows downwards), from a perspective camera's GPU
+// projections with and without it (Unity's column-major matrices); axis 0 is x, 1 is y. Clip y points up the texture.
+inline float GpuJitterPixels(const float jittered[16], const float plain[16], int axis, uint32_t size)
+{
+    float clip = (jittered[8 + axis] - plain[8 + axis]) / plain[11]; // m02 or m12 over m32
+    return UrpJitterPixels(axis ? -clip : clip, size);
+}
+
 // D3D11 formats a depth input can come in: depth-stencil typeless/views and single-channel R32 / R16.
 // The same two questions for Unity's RenderTextureFormat (as RenderTexture.format answers on the main thread):
 // HDR = ARGBHalf, DefaultHDR, ARGB64, ARGBFloat, ARGBInt, RGB111110Float, RGBAUShort; depth-like = Depth, Shadowmap and

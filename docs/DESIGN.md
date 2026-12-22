@@ -362,6 +362,8 @@ ours. Capture points:
               Unity adds its overlay UI to the screen camera's ScriptableRenderContext.Submit, inside the loop
               (PEAK: HUD in a copy queued after the loop), so the capture is a command buffer of ours executed
               into the context before each Submit; the last one of the frame wins. After the loop otherwise.
+  REPLACED:   its pipeline draws the UI into the scene's image before presenting it. The game's present pass is run
+              once more before the UI, the screen captured there; the real present draws over it (scs.cpp).
   Built-in:   the same command buffer attached to Camera.main at CameraEvent.AfterEverything: after its whole
               image-effect chain (PPv1 is not always the last one: Valheim adds its own), before Unity's overlay UI.
 A capture later in the frame overwrites an earlier one (a camera rendered by script runs before the main

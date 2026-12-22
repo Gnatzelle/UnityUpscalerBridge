@@ -80,6 +80,7 @@ except where the game needs compute shaders, which Unity builds per API (NEBULOU
 | VED | 2022.3 | URP 14 | IL2CPP | TAA (via `ForceTaa`, `UrpStackTaa`) | D3D11 | | Player report (2560x1440, NVIDIA, OptiScaler 10 dev). The game's own mode is SMAA with MSAA 8x; cameras are stacked. First scene: orthographic base camera with post-processing. Second: post-processing off on the base camera, on in overlays above it: post-processing for TAA alone (0.5.1). Upscaling not reported |
 | Occupy Mars: The Game | 2021.3 | Built-in + PPv2 | Mono | TAA (as DLAA) | D3D11 | | Player report with log (3840x2160, RX 9070 XT, 0.5.1, OptiScaler 10 nightly). Reflex's low latency mode turned on without errors; frame generation works per the player. Ships PPv1 too |
 | GTFO | 2019.4 | Built-in + PPv2 | IL2CPP | TAA (as DLAA) | D3D11 | | PPv2's `jitter` is static (0.5.1). In game its TAA draw binds no depth buffer: the shader's inputs are logged and the global `_CameraDepthTexture` (16-bit colour) taken. Reflex works; Hudless textures created, not checked on screen; upscaling not tried |
+| REPLACED | 6000.0 | Sad Cat Studios' own SRP (`ScsRenderPipeline`) | IL2CPP | TAA (as DLAA) | D3D11 | D3D11, D3D12, Vulkan | `TaaPass.Encode` (compute) is recorded as usual and NGX writes over its output. No motion vectors in the game: rebuilt from depth and `FrameRenderingParams`' matrices. TAA can be off per scene (volume settings); not run in the menu. `Hudless`: the present pass runs once more before `UIRenderPipeline.Render` |
 
 ## Reported by users (0.4.8)
 

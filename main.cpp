@@ -278,7 +278,8 @@ static DWORD Install()
                            FindClass("UnityEngine.Rendering.Universal", "UniversalRenderPipeline") ||
                            FindClass("Owlcat.Runtime.Visual.Waaagh", "WaaaghPipeline")))
         {
-            InstallHdrpHooks(), InstallUrpHooks(), InstallPpv2Hooks(), InstallPpv1Hooks(), InstallWaaaghHooks();
+            InstallHdrpHooks(), InstallUrpHooks(), InstallPpv2Hooks(), InstallPpv1Hooks(), InstallWaaaghHooks(),
+                InstallScsHooks();
             hdrpTried = true;
             InstallHudless();    // Mono: needs the pipeline assemblies loaded (URP UI pass, PPv1)
             InstallBuiltinTaa(); // after the others: only when none of their pipelines is there

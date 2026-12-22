@@ -51,6 +51,13 @@ int main()
     CHECK(std::fabs(UrpJitterPixels(2.0f / 1920.0f, 1920) - 1.0f) < 1e-5f); // clip translation of one pixel
     CHECK(UrpJitterPixels(-0.5f * 2.0f / 1080.0f, 1080) < 0.0f);
 
+    // T(offset) * P, as REPLACED jitters: clip x and y move by offset * w, and w is -view z (m32 = -1)
+    float plain[16] = { 1.0f, 0, 0, 0, 0, 1.8f, 0, 0, 0.1f, 0.2f, 0, -1.0f, 0, 0, 0.3f, 0 }, moved[16];
+    std::copy(plain, plain + 16, moved);
+    moved[8] -= 2.0f * 0.25f / 1920.0f, moved[9] -= 2.0f * 0.25f / 1080.0f; // right and up by a quarter pixel
+    CHECK(std::fabs(GpuJitterPixels(moved, plain, 0, 1920) - 0.25f) < 1e-3f);
+    CHECK(std::fabs(GpuJitterPixels(moved, plain, 1, 1080) + 0.25f) < 1e-3f); // up: rows get smaller
+
     CHECK(DepthLikeFormat(DXGI_FORMAT_R32G8X24_TYPELESS) && DepthLikeFormat(DXGI_FORMAT_R32_FLOAT) &&
           DepthLikeFormat(DXGI_FORMAT_R24G8_TYPELESS) && DepthLikeFormat(DXGI_FORMAT_D16_UNORM));
     CHECK(!DepthLikeFormat(DXGI_FORMAT_R16G16B16A16_FLOAT) && !DepthLikeFormat(DXGI_FORMAT_R11G11B10_FLOAT) &&

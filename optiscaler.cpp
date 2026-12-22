@@ -323,6 +323,10 @@ const char* CompatSummary(char* buf, size_t size)
         return snprintf(buf, size, "Compatible (Owlcat's Waaagh pipeline), idle: %s",
                         g_opt.taa ? "turn on TAA in the game's settings" : "Bridge TAA is unticked"),
                buf;
+    if (ScsTaaHooked())
+        return snprintf(buf, size, "Compatible (Sad Cat Studios' pipeline), idle: %s",
+                        g_opt.taa ? "waiting for the game's own TAA to run" : "Bridge TAA is unticked"),
+               buf;
     if (const char* srp = SrpRunning(); srp && !g_found.hdrp && !urp && !g_found.waaagh)
         return snprintf(buf, size, "Not compatible: the game's own render pipeline (%s), no pass the bridge knows",
                         *srp ? srp : "?"),

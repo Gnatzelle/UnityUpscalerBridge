@@ -289,11 +289,13 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
     device->GetImmediateContext(&ctx);
     D3D11_TEXTURE2D_DESC dd {}, md {};
     static_cast<ID3D11Texture2D*>(depth)->GetDesc(&dd);
-    static_cast<ID3D11Texture2D*>(mv)->GetDesc(&md);
-    DXGI_FORMAT dv = DepthView(dd.Format), mvv = MotionView(md.Format);
+    if (mv)
+        static_cast<ID3D11Texture2D*>(mv)->GetDesc(&md);
+    // Without motion vectors every pixel is rebuilt: an empty slot, read as 0
+    DXGI_FORMAT dv = DepthView(dd.Format), mvv = mv ? MotionView(md.Format) : DXGI_FORMAT_R16G16_FLOAT;
     Own* o = nullptr;
     ID3D11ShaderResourceView *depthSrv = nullptr, *mvSrv = nullptr;
-    bool ok = dv && mvv && dd.SampleDesc.Count == 1 && md.SampleDesc.Count == 1 && Ready11(device) &&
+    bool ok = dv && mvv && dd.SampleDesc.Count == 1 && (!mv || md.SampleDesc.Count == 1) && Ready11(device) &&
               (o = OwnFor(f.key, c.width, c.height)) && Textures11(device, *o);
     if (ok)
     {
@@ -302,7 +304,7 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
         v.Format = dv;
         ok = SUCCEEDED(device->CreateShaderResourceView(depth, &v, &depthSrv));
         v.Format = mvv;
-        ok = ok && SUCCEEDED(device->CreateShaderResourceView(mv, &v, &mvSrv));
+        ok = ok && (!mv || SUCCEEDED(device->CreateShaderResourceView(mv, &v, &mvSrv)));
     }
     if (ok)
     {
@@ -460,10 +462,13 @@ bool Textures12(ID3D12Device* device, Own& o)
 bool Rebuild12(Frame& f, ID3D12Resource* depth, ID3D12Resource* mv, const Constants& c)
 {
     ID3D12Device* device = g_d3d12 ? g_d3d12->getDevice() : nullptr;
-    D3D12_RESOURCE_DESC dd = depth->GetDesc(), md = mv->GetDesc();
-    DXGI_FORMAT dv = DepthView(dd.Format), mvv = MotionView(md.Format);
+    D3D12_RESOURCE_DESC dd = depth->GetDesc(), md {};
+    if (mv)
+        md = mv->GetDesc();
+    // Without motion vectors every pixel is rebuilt: a null descriptor, read as 0
+    DXGI_FORMAT dv = DepthView(dd.Format), mvv = mv ? MotionView(md.Format) : DXGI_FORMAT_R16G16_FLOAT;
     Own* o = nullptr;
-    if (!device || !dv || !mvv || dd.SampleDesc.Count != 1 || md.SampleDesc.Count != 1 || !Ready12(device) ||
+    if (!device || !dv || !mvv || dd.SampleDesc.Count != 1 || (mv && md.SampleDesc.Count != 1) || !Ready12(device) ||
         !(o = OwnFor(f.key, c.width, c.height)) || !Textures12(device, *o))
         return false;
     ID3D12GraphicsCommandList* list = nullptr;
@@ -509,7 +514,7 @@ bool Rebuild12(Frame& f, ID3D12Resource* depth, ID3D12Resource* mv, const Consta
         std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
     list->ResourceBarrier(2, b);
     UnityD3D12ResourceState states[2] = { { depth, kRead, kRead }, { mv, kRead, kRead } };
-    D3D12SubmitList(slot, states, 2);
+    D3D12SubmitList(slot, states, mv ? 2 : 1);
     f.mv = o->mv12, f.depth = o->depth12;
     return true;
 }
@@ -667,12 +672,13 @@ static void LogUrpMotion(ID3D11Resource* in, ID3D11Resource* out, const Frame& f
 
 // Render thread, in an event recorded where URP's depth and motion vectors are current (its TAA pass): `f`'s depth
 // and motion vectors are swapped for textures of ours. False (Vulkan, an unsupported format, an API failure) leaves
-// them as they were.
+// them as they were. No motion vectors at all (REPLACED) is fine when every pixel is rebuilt.
 bool RebuildInputs(Frame& f)
 {
     void* depth = ResolveTexture(f.depth);
     void* mv = ResolveTexture(f.mv);
-    if (g_disabled || !depth || !mv)
+    bool rebuildAll = f.rebuild.on && !f.rebuild.keepObjects && f.rebuild.p1[3] > 1.0f; // threshold past any depth
+    if (g_disabled || !depth || (!mv && (f.mv || !rebuildAll)))
         return false;
     int api = RenderThreadApi(depth);
     Constants c {};

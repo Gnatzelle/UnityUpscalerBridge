@@ -528,6 +528,15 @@ bool EnsureCaptureBuffer()
     return true;
 }
 
+// The screen as it is at this point of the context's commands.
+void ExecuteCapture(void* context)
+{
+    UpdateScreenBuffer();
+    reinterpret_cast<void (*)(void*, void*, const MethodInfo*)>(Code(g_submit.execute))(context, g_submit.cmd,
+                                                                                        g_submit.execute);
+    g_submit.captures++;
+}
+
 // ScriptableRenderContext.Submit: self is the context struct (by reference, as for any struct method).
 void HookedSubmit(void* self, const MethodInfo* method)
 {
@@ -536,12 +545,7 @@ void HookedSubmit(void* self, const MethodInfo* method)
         CallManaged<void>(g_uiBySrp, &uiBySrp);
     // A capture the pipeline queued this frame comes before the UI: the screen at a later Submit has it
     if (g_opt.hudless && !uiBySrp && FrameLoopReady() && g_ownCaptureFrame != g_mainFrame && EnsureCaptureBuffer())
-    {
-        UpdateScreenBuffer();
-        reinterpret_cast<void (*)(void*, void*, const MethodInfo*)>(Code(g_submit.execute))(self, g_submit.cmd,
-                                                                                            g_submit.execute);
-        g_submit.captures++;
-    }
+        ExecuteCapture(self);
     g_submit.orig(self, method);
 }
 
@@ -782,6 +786,19 @@ void HudlessCaptureTexture(void* cmd, void* textureRef)
     if (!g_opt.hudless || !FrameLoopReady() || !cmd || !textureRef || UnityRenderer() != kRendererD3D11)
         return;
     IssueEvent(cmd, &OnCaptureTexture, kHudlessEvent, textureRef);
+    g_ownCaptureFrame = g_mainFrame.load();
+}
+
+// The same for a pipeline that puts its UI-free image on the screen itself for a moment (REPLACED): asked first, then
+// captured in the context's order. Once a render loop ran: everything InstallHudless resolves is there by then.
+bool HudlessScreenWanted()
+{
+    return g_opt.hudless && !g_disabled && g_srpSeen && FrameLoopReady() && g_submit.ctor && g_submit.execute &&
+           EnsureCaptureBuffer();
+}
+void HudlessCaptureScreen(void* context)
+{
+    ExecuteCapture(context);
     g_ownCaptureFrame = g_mainFrame.load();
 }
 

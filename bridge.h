@@ -10,9 +10,9 @@
 // render-buffer references), ngx_vk.cpp (Vulkan), hdrp.cpp (HDRP and TND),
 // ppv2.cpp / ppv1.cpp (Post Processing Stack v2 / v1), builtin_taa.cpp (built-in pipeline Force TAA), urp10.cpp (URP
 // 10-13 Force TAA), unity.h / unity.cpp (their shared managed helpers), urp.cpp (URP STP, TAA, Force TAA, TAA
-// upscaling, Compatibility Mode, stacked cameras), waaagh.cpp (Owlcat's pipeline: Rogue Trader), optiscaler.cpp
-// (options, per-game defaults, menu tab, OptiPatcher exports), reflex.cpp (Reflex, player loop steps), hudless.cpp
-// (frame without UI), mvfix.cpp / mvrebuild.hlsl (camera motion rebuilt from depth), instancemv.cpp (instanced draw
+// upscaling, Compatibility Mode, stacked cameras), waaagh.cpp (Owlcat's pipeline: Rogue Trader), scs.cpp (Sad Cat
+// Studios' pipeline: REPLACED), optiscaler.cpp (options, per-game defaults, menu tab, OptiPatcher exports), reflex.cpp
+// (Reflex, player loop steps), hudless.cpp (frame without UI), mvfix.cpp / mvrebuild.hlsl (camera motion rebuilt from depth), instancemv.cpp (instanced draw
 // motion), pure.h (conversion rules, checked by selftest.cpp).
 #pragma once
 
@@ -345,6 +345,8 @@ void* HudlessForEvaluate(
 const char* HudlessStatus(char* buf, size_t size);
 const char* CameraName(void* object, char (&text)[64]); // main thread: Object.name, "?" if unknown
 void HudlessCaptureTexture(void* cmd, void* textureRef); // a pipeline's UI-free image, in cmd's order (D3D11)
+bool HudlessScreenWanted();               // main thread: a pipeline may show its UI-free image and capture it
+void HudlessCaptureScreen(void* context); // the screen as it is now in this ScriptableRenderContext's order
 const char* SrpRunning(); // the running scriptable pipeline asset's class, null if none ran
 
 // main.cpp, optiscaler.cpp, ngx.cpp: shared state
@@ -481,6 +483,9 @@ void* GraphCmdOf(const uint8_t* context, const GraphCmd& g);
 // waaagh.cpp
 void InstallWaaaghHooks();
 bool WaaaghTaaHooked();
+// scs.cpp
+void InstallScsHooks();
+bool ScsTaaHooked();
 // unity.cpp (the rest of its helpers: unity.h)
 bool ResolveGlobalTextureApi();         // install thread: Shader.PropertyToID / GetGlobalTexture available
 int ShaderPropertyId(const char* name); // main thread
