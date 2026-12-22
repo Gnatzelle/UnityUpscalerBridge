@@ -285,7 +285,9 @@ const char* CompatSummary(char* buf, size_t size)
         return buf;
     }
     ULONGLONG now = GetTickCount64();
-    int renderer = CurrentRenderer();
+    // Not before the pipelines are found: until then nothing below needs it, and without Unity's interfaces it scans every
+    // loaded module, right while the game creates its device (Lost in Random on Proton dies there, issue #3).
+    int renderer = g_ngx.params || g_found.done ? CurrentRenderer() : -1;
     for (const Feature& ft : g_ngx.features)
         if (ft.handle && now - ft.lastTick < 1000)
         {
