@@ -58,6 +58,8 @@ static const struct GameDefaults
     { L"POSTAL Brain Damaged.exe", kForceTaa | kObjectMotion },
     // Neon White: URP 10 without TAA or motion vectors; the bridge draws its moving meshes' motion itself
     { L"Neon White.exe", kForceTaa | kObjectMotion },
+    // Hell Clock: PPv2 without a TAA option
+    { L"Hell Clock.exe", kForceTaa },
 };
 static const GameDefaults* g_gameDefaults;
 

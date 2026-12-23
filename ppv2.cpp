@@ -412,7 +412,7 @@ void InstallPpv2Hooks()
     g_pp.setRt = ok ? FindSetRenderTarget(commandBuffer, rti, 1) : nullptr;
     if (const MethodInfo* m =
             ok && !g_pp.setRt ? il2cpp.methodFromName(commandBuffer, "SetRenderTargetSingle_Internal", 5) : nullptr;
-        m && m->methodPointer && !IsStub(m) && il2cpp.classFromType(il2cpp.methodGetParam(m, 0)) == rti)
+        m && !IsStub(m) && il2cpp.classFromType(il2cpp.methodGetParam(m, 0)) == rti)
         g_pp.setRtSingle = m;
     g_pp.white =
         FindManaged("UnityEngine", "Texture2D", "get_whiteTexture", 0, "UnityEngine.Texture2D::get_whiteTexture");

@@ -34,6 +34,9 @@
   missing" (Hell Clock 1.2.1, from a player's log; maybe Skul): the engine bindings behind them are used, as on IL2CPP.
   Mono looks one up for a method only, so it is asked with a renamed copy of another method of the class. Tested on
   the Mono runtimes of five games with a stand-in for the stripped assembly; works in Hell Clock.
+- PPv2 on Mono games without `SetRenderTarget(RenderTargetIdentifier)` (Hell Clock 1.2.1, stripped too): the method it
+  calls is used, as on IL2CPP; it was refused for not being compiled yet. Force TAA on by default for Hell Clock
+  (a player reports it working).
 - URP 17 Force TAA leaves orthographic cameras that draw into a texture alone (Nuclear Option's cockpit screens).
 - The URP camera log line names each camera.
 - Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up
