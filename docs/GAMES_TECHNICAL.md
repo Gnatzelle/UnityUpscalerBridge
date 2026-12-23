@@ -105,7 +105,8 @@ Working, with notes:
 Not working at 0.4.8:
 - Skul, COCOON (URP 10), POSTAL: Brain Damaged, Prince of Persia: The Lost Crown (URP 12), Neon White (URP 10): URP
   before 14. 0.4.9's URP 10-13 Force TAA covers these (Neon White tested); to be retried. Skul's own log (Mono) also
-  found no plugin-event / native-texture API, unexplained.
+  found no plugin-event / native-texture API: probably managed stripping, as Hell Clock 1.2.1 (0.5.1 uses the engine
+  bindings there); to be retried.
 - TUNIC, Blasphemous 2: built-in pipeline, IL2CPP stripped what built-in Force TAA needs (as Disco Elysium):
   waits for engine-binding fallbacks.
 - Turbo Overkill: "weird inputs"; unclear whether the bridge (Reflex) or OptiScaler's menu input.

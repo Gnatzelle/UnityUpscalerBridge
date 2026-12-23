@@ -130,6 +130,7 @@ static struct
     void* (*typeGetObject)(void* domain, const void* type);
     uintptr_t (*gchandleNew)(void* object, int32_t pinned);
     void* (*jitCodeStart)(void*);
+    const void* (*lookupInternalCall)(void* method); // optional
 } mono;
 
 // Hooks waiting for their method to be JIT-compiled, and methods compiled before their hook was queued.
@@ -297,6 +298,31 @@ static void** MonoDomainGetAssemblies(void*, size_t* count)
     return g_monoAssemblies;
 }
 
+// An engine binding by its full name. Mono looks one up for a method object only (by its class and name), and managed
+// stripping removed that with the wrapper (Hell Clock 1.2.1: IssuePluginEventAndData): so a copy of any method of the
+// class, renamed. Works whenever it is asked, unlike watching Unity register them (missed when Unity started first).
+static void* MonoResolveIcall(const char* name)
+{
+    const char* method = strstr(name, "::");
+    if (!method || !mono.lookupInternalCall)
+        return nullptr;
+    std::string type(name, method);
+    size_t dot = type.rfind('.');
+    void* klass = dot != std::string::npos ? FindClass(type.substr(0, dot).c_str(), type.c_str() + dot + 1) : nullptr;
+    void* iter = nullptr;
+    void* any = klass ? mono.classGetMethods(klass, &iter) : nullptr;
+    if (!any)
+        return nullptr;
+    // MonoMethod: flags (2 x 16 bits), token (32), class, signature, name, then bit fields; the same in Unity 2019-6
+    constexpr size_t kName = 3;
+    void* copy[8];
+    memcpy(copy, any, sizeof copy);
+    if (copy[1] != klass || copy[kName] != mono.methodGetName(any))
+        return nullptr; // another layout
+    copy[kName] = const_cast<char*>(method + 2);
+    return const_cast<void*>(mono.lookupInternalCall(copy));
+}
+
 static const MethodInfo* MonoWrap(void* method)
 {
     if (!method)
@@ -389,6 +415,7 @@ bool LoadMonoExports(HMODULE m)
     MONO(mono, sigReturnType, "mono_signature_get_return_type");
     MONO(mono, compileMethod, "mono_compile_method");
     MONO(mono, jitCodeStart, "mono_jit_info_get_code_start");
+    MONO(mono, lookupInternalCall, "mono_lookup_internal_call");
 #undef MONO
     // Registered as soon as the runtime DLL shows up, before Unity initialises it, so every compile is seen.
     auto createProfiler = reinterpret_cast<void* (*) (void*)>(GetProcAddress(m, "mono_profiler_create"));
@@ -404,7 +431,7 @@ bool LoadMonoExports(HMODULE m)
     il2cpp.methodGetParamCount = &MonoMethodGetParamCount;
     il2cpp.methodGetParam = &MonoMethodGetParam;
     il2cpp.methodGetReturnType = &MonoMethodGetReturnType;
-    il2cpp.resolveIcall = nullptr; // Mono keeps the C# wrappers, nothing is stripped
+    il2cpp.resolveIcall = &MonoResolveIcall; // managed stripping can remove C# wrappers on Mono too
     if (mono.stringNew)
         il2cpp.stringNew = [](const char* text) { return mono.stringNew(il2cpp.domainGet(), text); };
     if (mono.arrayNew)

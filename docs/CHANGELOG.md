@@ -30,6 +30,10 @@
 - URP 10-13 Force TAA runs on orthographic (2D, isometric) cameras too, where it was left off (Death Must Die; a
   player reports it working). The motion rebuild from depth now handles them on every path: on built-in
   Force TAA without Unity's motion vectors they got wrong motion.
+- Mono games whose build was stripped of Unity's C# wrappers no longer stop at "plugin-event / native-texture API is
+  missing" (Hell Clock 1.2.1, from a player's log; maybe Skul): the engine bindings behind them are used, as on IL2CPP.
+  Mono looks one up for a method only, so it is asked with a renamed copy of another method of the class. Tested on
+  the Mono runtimes of five games with a stand-in for the stripped assembly; works in Hell Clock.
 - URP 17 Force TAA leaves orthographic cameras that draw into a texture alone (Nuclear Option's cockpit screens).
 - The URP camera log line names each camera.
 - Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up
