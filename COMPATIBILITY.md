@@ -43,6 +43,7 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | Contraband Police | No (DLAA) | Force TAA | DX11 | Hudless and Reflex work |
 | Cult of the Lamb | No (DLAA) | Automatic | DX11 | See-through object outlines flicker; turning `JitterTransparents` off may help, Reflex works | [1](https://github.com/user-attachments/assets/f162f431-7e76-469e-9d4e-4253bb6b3164) [2](https://github.com/user-attachments/assets/9ff45e47-2711-40b3-82f7-52d24644eae6) |
 | Darkest Dungeon II | Yes, see notes | TAA, or Force TAA | DX11 | The carriage's dust can show in the wrong place. TAA in fights: fix being tested |
+| Death Must Die | No (DLAA) | Force TAA | DX11 | Player report. Things that move on their own can smear (camera motion only). Needs a build from 23 December 2026 or later |  |
 | Deep Rock Survivor | Yes, see notes | TAA | DX11 | Upscaling works, but the UI goes through the upscaler too and moves with the camera: keep the render scale at 1.0 for now | [1](https://github.com/user-attachments/assets/19cc6e02-260a-4b62-90b6-cb450a32ff3c) [2](https://github.com/user-attachments/assets/bc8e482f-375a-446f-b898-3ce6d5be7f3c) |
 | Dinkum | Yes | Force TAA | DX11 | Fine after the intro; during the intro's zeppelin flight FSR 3.1 shows dark blocks around its moving shadow. Reflex and Hudless work |
 | FAR: Changing Tides | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/946d9535-0b90-48ce-a3b0-000d5b554671) [2](https://github.com/user-attachments/assets/50fe724d-aa4b-4098-8f50-41a12041e398) |

@@ -27,6 +27,9 @@
 - The same on URP 14-16 (VED: its second scene; a player reports it working).
 - URP 14-16 Force TAA no longer stops after a short while (Atelier Resleriana RW, Force TAA on by default for it;
   contributed in PR #1): its TAA pass was never noted as run.
+- URP 10-13 Force TAA runs on orthographic (2D, isometric) cameras too, where it was left off (Death Must Die; a
+  player reports it working). The motion rebuild from depth now handles them on every path: on built-in
+  Force TAA without Unity's motion vectors they got wrong motion.
 - URP 17 Force TAA leaves orthographic cameras that draw into a texture alone (Nuclear Option's cockpit screens).
 - The URP camera log line names each camera.
 - Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up

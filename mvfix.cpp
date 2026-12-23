@@ -18,9 +18,9 @@ struct Constants
 {
     float p0[4], p1[4], m[12], q[12];
     uint32_t width, height, keepObjects, unused;
-    float fix[4];
+    float fix[4], p2[4];
 };
-static_assert(sizeof(Constants) == 160, "matches the shader's cbuffer");
+static_assert(sizeof(Constants) == 176, "matches the shader's cbuffer");
 
 // Readable view formats for depth / motion-vector textures; UNKNOWN: not supported.
 DXGI_FORMAT DepthView(DXGI_FORMAT f)
@@ -573,7 +573,8 @@ bool FillRebuild(MvRebuild& r, const Mat4 p, const Mat4 v, const Mat4 pp, const 
     MatMul(pv, invV, rel); // current view -> previous view: the camera's own motion, small numbers
     float p0[4] = { float(p[0][0]), float(p[0][2]), float(p[1][1]), float(p[1][2]) };
     float p1[4] = { float(p[2][2]), float(p[2][3]), float(p[3][2]), threshold };
-    memcpy(r.p0, p0, sizeof p0), memcpy(r.p1, p1, sizeof p1);
+    float p2[4] = { float(p[0][3]), float(p[1][3]), float(p[3][3]) };
+    memcpy(r.p0, p0, sizeof p0), memcpy(r.p1, p1, sizeof p1), memcpy(r.p2, p2, sizeof p2);
     for (int i = 0; i < 3; i++)
         for (int c = 0; c < 4; c++)
             r.m[i * 4 + c] = float(rel[i][c]), r.q[i * 4 + c] = float(pp[i == 2 ? 3 : i][c]);
@@ -683,6 +684,7 @@ bool RebuildInputs(Frame& f)
     int api = RenderThreadApi(depth);
     Constants c {};
     memcpy(c.p0, f.rebuild.p0, sizeof c.p0), memcpy(c.p1, f.rebuild.p1, sizeof c.p1);
+    memcpy(c.p2, f.rebuild.p2, sizeof c.p2);
     memcpy(c.m, f.rebuild.m, sizeof c.m), memcpy(c.q, f.rebuild.q, sizeof c.q);
     if (!f.rebuild.on)
         c.p1[3] = -1.0f; // a plain copy

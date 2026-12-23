@@ -158,6 +158,10 @@ camera motion is rebuilt from depth (objects moving on their own get none, unles
 result is blitted back, so bloom and grading follow as before. Cameras with post-processing only (the hook point);
 D3D11 / D3D12 (the rebuild).
 
+Orthographic cameras: the jitter goes into m03 / m13 (as on the built-in pipeline) and the rebuild uses P03, P13 and
+P33 as well (0 in perspective). While such a camera only pans, its motion is the same at every depth, so sprites that
+write no depth still get the right camera motion. boxmotion.hlsl (ObjectMotion as boxes) stays perspective only.
+
 ObjectMotion (URP 12-13): URP has a motion-vector pass (MotionVectorRenderPass, built for XR Application
 SpaceWarp) that UniversalRenderer.Setup queues only when a pass asks for motion input, which no desktop game does. After
 Setup the bridge queues it for the jittered camera as URP would (MotionVectorRendering.GetMotionDataForCamera, the

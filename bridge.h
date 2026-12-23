@@ -180,6 +180,7 @@ struct BoxMotion
 struct MvRebuild
 {
     float p0[4], p1[4]; // current GPU projection: P00 P02 P11 P12, P22 P23 P32 threshold
+    float p2[4];        // P03 P13 P33 (orthographic; 0 in perspective), unused
     float m[12];        // current view -> previous view, rows 0-2
     float q[12];        // previous GPU projection, rows 0, 1, 3
     bool on;            // rebuild where depth < threshold (else a plain copy)

@@ -15,6 +15,7 @@ cbuffer Constants : register(b0) {
     uint width, height, keepObjects, unused;  // keepObjects: URP's value stays where it reads as object motion
     float4 Fix;  // xy: taken off URP's value (URP 12: the jitter it bakes in); z: tolerance per pixel of camera motion;
                  // w: 1 = an exact zero is missing motion (Unity's own on some surfaces), never kept
+    float4 P2;   // current GPU projection: P03, P13, P33 (an orthographic camera's; 0 in perspective), unused
 };
 
 Texture2D<float> Depth : register(t0);
@@ -31,10 +32,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (z < P1.w) {
         float2 uv = (float2(id.xy) + 0.5) / float2(width, height);
         float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);  // D3D viewport: v grows downwards
-        // Device depth z = (P22 vz + P23) / (P32 vz), solved for view z; then x and y from their rows.
-        float vz = P1.y / (z * P1.z - P1.x);
-        float w = P1.z * vz;
-        float4 view = float4((ndc.x * w - P0.y * vz) / P0.x, (ndc.y * w - P0.w * vz) / P0.z, vz, 1.0);
+        // Device depth z = (P22 vz + P23) / (P32 vz + P33), solved for view z; then x and y from their rows.
+        float vz = (P1.y - z * P2.z) / (z * P1.z - P1.x);
+        float w = P1.z * vz + P2.z;
+        float4 view = float4((ndc.x * w - P0.y * vz - P2.x) / P0.x, (ndc.y * w - P0.w * vz - P2.y) / P0.z, vz, 1.0);
         float4 prev = float4(dot(M0, view), dot(M1, view), dot(M2, view), 1.0);
         float3 clip = float3(dot(Q0, prev), dot(Q1, prev), dot(Q3, prev));
         float2 camera = 0;  // behind last frame's camera: none

@@ -211,24 +211,12 @@ static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8
         U10GiveBack(); // an EndCameraRendering that never came
     bool want = camera && additional && g_opt.forceTaa && g_opt.taa && !g_disabled &&
                 (Renderer() == kRendererD3D11 || Renderer() == kRendererD3D12) && CameraTypeU10(camera) == kCameraGame;
-    // Why the view camera is left alone, once each: the log is all a remote report has
-    auto skip = [&](int why, const char* text)
-    {
-        static bool told[3]; // main thread
-        if (!told[why] && (told[why] = true))
-            Log("URP 10-13 TAA: %s", text);
-        want = false;
-    };
     if (want)
     {
         void* main = CallManaged<void*>(g_u10.main);
         U10LogCamera(camera, additional, main);
         want = U10IsView(camera, additional, main);
     }
-    // The rebuild reconstructs positions through a perspective projection: an orthographic camera (2D games) is left
-    // alone
-    if (want && CallManaged<bool>(g_u10.ortho, camera))
-        skip(1, "the view camera is orthographic (2D), not supported");
     float p[16] = {};
     if (want)
     {
@@ -244,8 +232,11 @@ static void HookedU10Init(void* camera, uint8_t* additional, bool resolve, uint8
         g_u10.jx = Halton(i, 2) - 0.5f, g_u10.jy = Halton(i, 3) - 0.5f;
         float jittered[16];
         memcpy(jittered, p, sizeof p);
-        jittered[8] += 2.0f * g_u10.jx / static_cast<float>(g_u10.jw); // m02, m12
-        jittered[9] += 2.0f * g_u10.jy / static_cast<float>(g_u10.jh);
+        float dx = 2.0f * g_u10.jx / static_cast<float>(g_u10.jw), dy = 2.0f * g_u10.jy / static_cast<float>(g_u10.jh);
+        if (CallManaged<bool>(g_u10.ortho, camera)) // as built-in TAA
+            jittered[12] -= dx, jittered[13] -= dy; // m03, m13
+        else
+            jittered[8] += dx, jittered[9] += dy; // m02, m12
         CallManaged<void>(g_u10.setProj, camera, jittered);
         PpCaptureMatrices(camera); // jittered and not, and the view: the rebuild's
         g_u10.camera = camera, g_u10.additional = additional;
@@ -407,8 +398,9 @@ static void HookedU10Setup(uint8_t* self, uint64_t context, uint8_t* renderingDa
     int frame = CallManaged<int>(g_u10.frameCount);
     g_u10.objPrevOk = g_u10.objCamera == camera && g_u10.objFrame == frame - 1;
     memcpy(g_u10.prevShift, g_u10.shift, sizeof g_u10.shift);
+    int c = g_ppMv.proj[3][3] != 0.0 ? 3 : 2; // where the jitter went in: orthographic or perspective
     for (int r = 0; r < 2; r++)
-        g_u10.shift[r] = (g_ppMv.projJittered[r][2] - g_ppMv.proj[r][2]) / g_ppMv.proj[3][2];
+        g_u10.shift[r] = (g_ppMv.projJittered[r][c] - g_ppMv.proj[r][c]) / g_ppMv.proj[3][c];
     g_u10.objCamera = camera, g_u10.objFrame = frame;
     static bool told; // main thread
     if (!told && (told = true))
