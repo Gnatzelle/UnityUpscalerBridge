@@ -1,6 +1,7 @@
 // builtin_taa.cpp: TAA of our own on the built-in pipeline without a post-processing stack (Force TAA), and Kerbal
 // Space Program's Scatterer mod alongside it.
 #include <string>
+#include <unordered_set>
 #include "unity.h"
 
 // --- Built-in pipeline without a TAA pass: TAA of our own (ForceTaa) ---
@@ -64,7 +65,11 @@ constexpr int kDepthModeDepth = 1, kDepthModeMotionVectors = 4; // Camera.depthT
 
 // PPv1 does not count: games ship it with TAA they never turn on (Life is Strange: Before the Storm Remastered), and
 // its TAA, when on, replaces ours frame by frame (BuiltinTaaOn).
-static bool BuiltinOnly() { return !g_found.hdrp && !g_found.urp && !g_found.ppv2 && !g_found.waaagh; }
+// PPv2 counts once a layer of it renders: games ship it unused (Frontier Hunter). Unwatched, it counts from the start.
+static bool BuiltinOnly()
+{
+    return !g_found.hdrp && !g_found.urp && !g_found.waaagh && (!g_found.ppv2 || Ppv2LayerWatched());
+}
 
 static void GetProjection(void* camera, float m[16]) { GetMatrix(g_bt.getProjection, camera, m); }
 
@@ -80,8 +85,11 @@ static bool EnsureTextures(uint32_t w, uint32_t h)
     return g_bt.in && g_bt.out;
 }
 
-// While PPv1's own TAA runs (it jitters the camera itself), ours stays out.
-static bool BuiltinTaaOn() { return g_bt.hooked && g_opt.forceTaa && g_opt.taa && !g_disabled && !Ppv1TaaRecent(); }
+// While PPv1's own TAA runs (it jitters the camera itself), and once PPv2 is in use (ppv2.cpp), ours stays out.
+static bool BuiltinTaaOn()
+{
+    return g_bt.hooked && g_opt.forceTaa && g_opt.taa && !g_disabled && !Ppv1TaaRecent() && !Ppv2LayerSeen();
+}
 
 // Each camera rendered without Camera.main, once (main thread): what the view camera was chosen from.
 static void LogCamera(void* camera)
@@ -450,11 +458,12 @@ void BuiltinTaaOnMainThread(const MethodInfo* invoked)
 }
 
 static void InstallScatterer();
+static void InstallCtaa();
 
 void InstallBuiltinTaa()
 {
     if (!BuiltinOnly())
-        return; // HDRP / URP / PPv2 have their own TAA paths
+        return; // HDRP / URP / PPv2 (when its layer cannot be watched) have their own TAA paths
     void* camera = FindClass("UnityEngine", "Camera");
     // With its engine binding: IL2CPP strips the wrappers a game never calls (TUNIC, Prodeus)
     auto cam = [&](const char* name, int params)
@@ -562,14 +571,61 @@ void InstallBuiltinTaa()
     }
     g_bt.hooked = PreHook(preCull, &PreFireOnPreCull, &g_bt.origPreCull) &&
                   PreHook(postRender, &PreFireOnPostRender, &g_bt.origPostRender);
-    Log("built-in TAA (%s): %s", g_found.ppv1 ? "alongside PPv1, while its TAA is off" : "no post-processing stack",
+    Log("built-in TAA (%s): %s",
+        g_found.ppv2   ? "alongside PPv2, until a layer of it renders"
+        : g_found.ppv1 ? "alongside PPv1, while its TAA is off"
+                       : "no post-processing stack",
         g_bt.hooked ? "available (ForceTaa)" : "hooks failed");
     if (g_bt.hooked)
-        InstallScatterer(), InstallMovers(); // ObjectMotion where Unity draws no motion vectors (Outer Wilds)
+        InstallScatterer(), InstallCtaa(), InstallMovers(); // ObjectMotion where Unity draws no motion vectors (Outer Wilds)
 }
 
 bool BuiltinTaaHooked() { return g_bt.hooked; }
 bool GroundBodyAvailable() { return g_bt.getLastGroundBody.found(); }
+
+// --- Livenda's CTAA (Frontier Hunter): off on the camera built-in Force TAA runs on ---
+// It jitters the camera and blends frames in OnRenderImage, after ours. With CTAA_Enabled false both only pass through;
+// the game switches the component's own `enabled`, not this. How it works: docs/DESIGN.md, "CTAA". Main thread.
+static struct
+{
+    size_t enabled; // CTAA_PC.CTAA_Enabled
+    void* origPreCull;
+    std::unordered_set<void*> off; // the components turned off, compared only (they may be gone)
+} g_ctaa;
+
+static void PreCtaaPreCull(void* self, void*, void*, void*)
+{
+    if (!self)
+        return;
+    // Only once ours ran on this camera: others (Frontier Hunter's character screen) keep CTAA.
+    // shortcut: Camera.main only; a CTAA game that tags no camera would need the view camera here too
+    void* camera = BuiltinTaaOn() ? CallManaged<void*>(g_bt.main) : nullptr;
+    bool ours = camera && camera == g_bt.prevCamera && camera != g_bt.offCamera &&
+                CallManaged<void*>(g_bt.getTransform, self) == CallManaged<void*>(g_bt.getTransform, camera);
+    uint8_t& enabled = static_cast<uint8_t*>(self)[g_ctaa.enabled];
+    if (ours && enabled)
+    {
+        static bool told;
+        if (!told && (told = true))
+            Log("CTAA: the game's own TAA off on the camera Force TAA runs on");
+        enabled = 0, g_ctaa.off.insert(self);
+    }
+    else if (!ours && g_ctaa.off.erase(self))
+        enabled = 1;
+}
+
+static void InstallCtaa()
+{
+    void* ctaa = FindClass("", "CTAA_PC");
+    if (!ctaa)
+        return;
+    bool ok = g_bt.getTransform.found();
+    g_ctaa.enabled = FieldOffset(ctaa, "CTAA_Enabled", false, ok);
+    const MethodInfo* preCull = il2cpp.methodFromName(ctaa, "OnPreCull", 0);
+    ok = ok && preCull && !IsStub(preCull) && PreHook(preCull, &PreCtaaPreCull, &g_ctaa.origPreCull);
+    Log("CTAA found: %s", ok ? "goes off on the camera Force TAA runs on"
+                             : "its API changed, turn the game's TAA off in its settings");
+}
 
 // --- Kerbal Space Program's Scatterer mod: its own TAA and SMAA off while built-in Force TAA runs ---
 // Under ours Scatterer's own TAA / SMAA would jitter, blur (two temporal resolves) and keep old sky motion vectors.

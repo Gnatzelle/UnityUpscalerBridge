@@ -356,10 +356,13 @@ static struct
     } forced[8];
     unsigned clock;
     ULONGLONG nativeTick; // main thread: last time a layer ran the game's own TAA (not forced by us)
+    bool watched;         // the hook is in, or (Mono) waits for the game to compile the method
+    bool seen;            // main thread: a layer has rendered
 } g_ppForce;
 
 static void HookedPpLayerPreCull(uint8_t* self, const MethodInfo* method)
 {
+    g_ppForce.seen = true;
     int* mode = reinterpret_cast<int*>(self + g_ppForce.mode);
     auto* entry = std::find_if(std::begin(g_ppForce.forced), std::end(g_ppForce.forced),
                                [&](auto& e) { return e.layer == self; });
@@ -414,9 +417,8 @@ static void InstallPpv2ForceTaa()
     g_ppForce.mode = FieldOffset(layer, "antialiasingMode", false, ok);
     g_ppForce.camera = OptionalOffset(layer, "m_Camera", false);
     g_ppForce.changed = OptionalOffset(layer, "volumeSettingsChanged", false);
-    Log("PPv2 Force TAA: %s%s",
-        ok && Hook(preCull, reinterpret_cast<void*>(&HookedPpLayerPreCull), &g_ppForce.orig) ? "available (ForceTaa)"
-                                                                                             : "unavailable",
+    g_ppForce.watched = ok && Hook(preCull, reinterpret_cast<void*>(&HookedPpLayerPreCull), &g_ppForce.orig);
+    Log("PPv2 Force TAA: %s%s", g_ppForce.watched ? "available (ForceTaa)" : "unavailable",
         g_ppForce.changed != kNoField ? ", layer caches its command buffers: re-recorded each TAA frame" : "");
 }
 
@@ -497,3 +499,5 @@ void InstallPpv2Hooks()
 bool Ppv2Hooked() { return g_pp.orig != nullptr; }
 bool Ppv2RebuildAvailable() { return g_pp.orig && g_ppMv.getProj; }
 bool ForceTaaAvailable() { return g_ppForce.orig != nullptr; }
+bool Ppv2LayerWatched() { return g_ppForce.watched; }
+bool Ppv2LayerSeen() { return g_ppForce.seen; }

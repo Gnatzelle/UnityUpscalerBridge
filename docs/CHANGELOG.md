@@ -44,6 +44,9 @@
   runs TAA (Nuclear Option's targeting screen, 360x240): each opening made an upscaler for it, which stalled the game for
   about 0.5 s, and freeing it 5 s after it closed for about 1 s (a player's log: 58 times in 80 minutes).
 - The URP camera log line names each camera.
+- Built-in Force TAA runs in games that ship Post Processing v2 without using it (Frontier Hunter; works in
+  game); it stays out once a PPv2 layer renders. Livenda's CTAA, that game's own TAA, is off on the camera it runs on.
+  Force TAA on by default for Frontier Hunter.
 - Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up
   the way every Unity version offers.
 - Unity 5 games whose own plugin looks up `mono_runtime_invoke` no longer crash at start (Cities Skylines, Unity 5.6,

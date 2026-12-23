@@ -503,6 +503,8 @@ void InstallPpv2Hooks();
 bool Ppv2Hooked();
 bool Ppv2RebuildAvailable(); // PPv2 TAA with CameraMotionVectors (camera matrices found)
 bool ForceTaaAvailable();
+bool Ppv2LayerWatched(); // PostProcessLayer.OnPreCull is hooked, or will be as Mono compiles it
+bool Ppv2LayerSeen();    // main thread: a PPv2 layer has rendered (built-in TAA stays out from then on)
 // ppv1.cpp
 void InstallPpv1Hooks();
 bool Ppv1Hooked();
@@ -515,7 +517,7 @@ bool Urp10TaaHooked();
 bool Urp10LateDepthAvailable();    // URP 12-13: the renderer's own depth buffer can be found (LateDepth)
 bool Urp10ObjectMotionAvailable(); // URP 12-13: URP's motion-vector pass can be queued (ObjectMotion)
 // builtin_taa.cpp
-void InstallBuiltinTaa(); // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)
+void InstallBuiltinTaa(); // built-in pipeline, no post-processing stack in use: TAA of our own (ForceTaa)
 bool BuiltinTaaHooked();
 bool GroundBodyAvailable();  // the game has the ground body API built-in TAA's motion rebuild can follow (Outer Wilds)
 const char* ScattererNote(); // KSP's Scatterer mod: its TAA / SMAA state for the menu, null without it

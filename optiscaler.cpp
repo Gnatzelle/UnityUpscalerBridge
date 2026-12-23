@@ -61,6 +61,8 @@ static const struct GameDefaults
     { L"Neon White.exe", kForceTaa | kObjectMotion },
     // Hell Clock: PPv2 without a TAA option
     { L"Hell Clock.exe", kForceTaa },
+    // Frontier Hunter: built-in pipeline, PPv1 and PPv2 shipped unused, its own TAA is CTAA
+    { L"Frontier_Hunter.exe", kForceTaa },
     // Between Horizons (demo): URP 12; its holograms are transparent and write depth, after URP's depth texture is made
     { L"Between Horizons Demo.exe", kLateDepth },
 };
@@ -345,10 +347,10 @@ const char* CompatSummary(char* buf, size_t size)
         // Paths that are hooked but cannot run on this API.
         if (pp2 && !hdrp && !urpStp && !urpTaa && !pp1 && renderer == kRendererVulkan)
             return snprintf(buf, size, "Not compatible on Vulkan: Post Processing v2 TAA needs D3D11 or D3D12"), buf;
-        const char* what = hdrp               ? (HdrpDlssHooked() ? "DLSS, FSR 2, STP or TAA" : "TAA")
-                           : urpStp && urpTaa ? "STP or TAA"
         if (HdrpForceTaaAvailable() && g_opt.forceTaa && g_opt.taa)
             return snprintf(buf, size, "Compatible (HDRP), idle: Force TAA is on, waiting for the game's camera"), buf;
+        const char* what = hdrp               ? (HdrpDlssHooked() ? "DLSS, FSR 2, STP or TAA" : "TAA")
+                           : urpStp && urpTaa ? "STP or TAA"
                            : urpStp           ? "STP upscaling"
                                               : "TAA";
         bool taaOnly = !hdrp && !urpStp;
@@ -367,9 +369,9 @@ const char* CompatSummary(char* buf, size_t size)
         return buf;
     }
     bool found = g_found.hdrp || urp || g_found.ppv1 || g_found.ppv2;
-    if (found && g_mono) // Mono hooks go in when the game first runs the method
+    if (found && g_mono && !BuiltinTaaHooked()) // Mono hooks go in when the game first runs the method
         return snprintf(buf, size, "Checking: render pipeline found, waiting for the game to use it"), buf;
-    if (found)
+    if (found && !BuiltinTaaHooked())
         return snprintf(buf, size,
                         "Not compatible: render pipeline found but its passes could not be hooked (see log)"),
                buf;
@@ -462,9 +464,9 @@ static void DrawStatusTab(void*)
         a.Text(line), anyHooked = true;
     };
     hooked("HDRP DLSS", HdrpDlssHooked());
+    hooked("HDRP TAA", HdrpTaaHooked());
     hooked("URP STP", UrpStpHooked());
     hooked("URP TAA (URP 14-17)", UrpTaaHooked());
-    hooked("HDRP TAA", HdrpTaaHooked());
     hooked("PPv2 TAA (built-in pipeline, D3D11 / D3D12)", Ppv2Hooked());
     hooked("PPv1 TAA (built-in pipeline)", Ppv1Hooked());
     hooked("TND DLSSContext (fallback)", g_game.origExecute != nullptr);

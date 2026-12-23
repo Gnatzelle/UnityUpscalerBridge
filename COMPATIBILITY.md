@@ -49,6 +49,7 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | Dinkum | Yes | Force TAA | DX11 | Fine after the intro; during the intro's zeppelin flight FSR 3.1 shows dark blocks around its moving shadow. Reflex and Hudless work |
 | Echoes of Mystralia | Not reported | Force TAA | DX11 | Player report (DLAA). The game's MSAA is switched off while it runs. Needs 0.5.2 |  |
 | FAR: Changing Tides | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/946d9535-0b90-48ce-a3b0-000d5b554671) [2](https://github.com/user-attachments/assets/50fe724d-aa4b-4098-8f50-41a12041e398) |
+| Frontier Hunter | No (DLAA) | Automatic | DX11 | The game's own TAA (CTAA) and MSAA are switched off while it runs. Needs 0.5.2 |  |
 | GTFO | Not tried (DLAA works) | TAA | DX11 | Reflex works; upscaling not tried yet | [1](https://github.com/user-attachments/assets/d44b520a-2b0b-42f5-b652-9c29ff3c04e8) |
 | Hell Clock | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/bdc65b50-a747-452b-9f9e-fc35d93b205c) [2](https://github.com/user-attachments/assets/74926a49-98c8-46c0-9f7d-c6b33e7ea090) |
 | Hollow Knight: Silksong | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/080d32c2-ed9b-4b2a-bdfe-8543260b4c7c) [2](https://github.com/user-attachments/assets/de0c806a-1618-4a31-b522-c9e55b72babf) |

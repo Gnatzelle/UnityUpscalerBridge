@@ -105,7 +105,9 @@ carries the g_frames slot.
 
 _Source: builtin_taa.cpp, before g_bt_
 
-Games on the built-in pipeline with no post-processing stack (MSAA / FXAA / SMAA only). For Camera.main, rendering
+Games on the built-in pipeline with no post-processing stack in use (MSAA / FXAA / SMAA only). A build may ship PPv2
+that no camera uses (Frontier Hunter): this path is installed next to it and stays out for good once a
+PostProcessLayer renders (its OnPreCull, hooked for PPv2 Force TAA; without that hook PPv2 rules this path out). For Camera.main, rendering
 to the screen without MSAA, Unity's per-camera callbacks (static Camera.FireOnPreCull / FireOnPostRender, called
 for every camera) carry it:
   before culling: request depth + motion vectors, jitter the projection (Halton, as PPv1/PPv2; the unjittered one
@@ -145,6 +147,15 @@ first, up to 128), and what lies inside a box moves with it. Effect volumes are 
 that follows the player) and shadow-only meshes on every path (the player's own body). Outer Wilds keeps 37 000
 renderers loaded, nearly all moving against the planet (the other planets): reading every one cost 19 ms a frame, the
 candidates (a few hundred) 0.3-0.5 ms. Off by default there.
+
+### CTAA
+
+_Source: builtin_taa.cpp, before g_ctaa_
+
+Livenda's CTAA (Frontier Hunter: CTAA_PC on its MainCamera cameras) jitters the camera in OnPreCull and blends with its
+history in OnRenderImage, which comes after our frame. On the camera built-in Force TAA last ran on, CTAA_Enabled is
+set false before its OnPreCull: no jitter, and OnRenderImage only copies. Its first frame still has both. Other
+cameras keep theirs, and it comes back when Force TAA stops or moves to another camera.
 
 ### Scatterer mod
 
