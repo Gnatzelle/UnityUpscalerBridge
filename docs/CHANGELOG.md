@@ -31,7 +31,18 @@
   (a player reports it working).
 - PPv2 on D3D11: an orthographic camera's frame without any depth texture gets a flat one of the bridge's instead of
   skipping the upscaler (Realm of Ink ran for about a second; a player reports it working).
+- Vulkan: a camera with HDR off (8-bit sRGB) no longer switches the bridge off for the rest of the session (Nuclear
+  Option, from a player's log: after five minutes). Colour and output go through UNORM copies, as sRGB images cannot be
+  written by the upscaler. A texture Vulkan cannot hand over pauses the bridge for 2 s, the third time for good. Tested
+  on a GPU with Vulkan's validation layers; works in game (player report).
+- Mono games whose first managed call comes before Unity's core module is loaded no longer stop at "plugin-event /
+  native-texture API is missing" (Nuclear Option, some launches): the bridge waits for it, up to a minute.
+- Force TAA works on HDRP too (Tainted Grail: no TAA option in the game; not yet tried in game). Cameras that draw into
+  a texture, or have motion vectors or anti-aliasing off in their frame settings, keep their own mode.
 - URP 17 Force TAA leaves orthographic cameras that draw into a texture alone (Nuclear Option's cockpit screens).
+- URP Force TAA (14-17) also leaves a camera alone that draws into a texture under half the view's size while the view
+  runs TAA (Nuclear Option's targeting screen, 360x240): each opening made an upscaler for it, which stalled the game for
+  about 0.5 s, and freeing it 5 s after it closed for about 1 s (a player's log: 58 times in 80 minutes).
 - The URP camera log line names each camera.
 - Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up
   the way every Unity version offers.

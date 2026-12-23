@@ -347,11 +347,14 @@ const char* CompatSummary(char* buf, size_t size)
             return snprintf(buf, size, "Not compatible on Vulkan: Post Processing v2 TAA needs D3D11 or D3D12"), buf;
         const char* what = hdrp               ? (HdrpDlssHooked() ? "DLSS, FSR 2, STP or TAA" : "TAA")
                            : urpStp && urpTaa ? "STP or TAA"
+        if (HdrpForceTaaAvailable() && g_opt.forceTaa && g_opt.taa)
+            return snprintf(buf, size, "Compatible (HDRP), idle: Force TAA is on, waiting for the game's camera"), buf;
                            : urpStp           ? "STP upscaling"
                                               : "TAA";
         bool taaOnly = !hdrp && !urpStp;
-        bool force =
-            (ForceTaaAvailable() || UrpForceTaaAvailable() || BuiltinTaaHooked() || Ppv1Forceable()) && !g_opt.forceTaa;
+        bool force = (ForceTaaAvailable() || UrpForceTaaAvailable() || BuiltinTaaHooked() || Ppv1Forceable() ||
+                      HdrpForceTaaAvailable()) &&
+                     !g_opt.forceTaa;
         snprintf(buf, size, "Compatible (%s), idle: %s%s%s",
                  hdrp               ? "HDRP"
                  : urpStp || urpTaa ? (urp == 17 ? "URP 17" : "URP 14-16")
@@ -461,6 +464,7 @@ static void DrawStatusTab(void*)
     hooked("HDRP DLSS", HdrpDlssHooked());
     hooked("URP STP", UrpStpHooked());
     hooked("URP TAA (URP 14-17)", UrpTaaHooked());
+    hooked("HDRP TAA", HdrpTaaHooked());
     hooked("PPv2 TAA (built-in pipeline, D3D11 / D3D12)", Ppv2Hooked());
     hooked("PPv1 TAA (built-in pipeline)", Ppv1Hooked());
     hooked("TND DLSSContext (fallback)", g_game.origExecute != nullptr);
@@ -491,8 +495,9 @@ static void DrawStatusTab(void*)
     toggle("Write log", g_opt.log, "Logging", true,
            "UnityUpscalerBridge.log in the plugins folder,\nalso copied into OptiScaler's log.");
     toggle("Force TAA (games without TAA)", g_opt.forceTaa, "ForceTaa",
-           ForceTaaAvailable() || UrpForceTaaAvailable() || BuiltinTaaHooked() || Ppv1Forceable() || Urp10TaaHooked(),
-           "Ticked: PPv1, PPv2, URP and built-in pipeline games without a TAA option\n"
+           ForceTaaAvailable() || UrpForceTaaAvailable() || BuiltinTaaHooked() || Ppv1Forceable() || Urp10TaaHooked() ||
+               HdrpForceTaaAvailable(),
+           "Ticked: PPv1, PPv2, URP, HDRP and built-in pipeline games without a TAA option\n"
            "get TAA, which the bridge hands to OptiScaler (built-in: the main\n"
            "camera, TAA of the bridge's own). Not with MSAA. Changes the game's look.");
     toggle("TAA on stacked cameras (URP 14+)", g_opt.urpStackTaa, "UrpStackTaa", UrpStackTaaAvailable(),

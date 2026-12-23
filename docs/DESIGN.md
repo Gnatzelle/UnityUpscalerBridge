@@ -47,6 +47,18 @@ one or two hops) to that exact resource, and TextureFromRenderBuffer on it givin
 agree every texture keeps that answer as a fallback; no match or any difference turns the route off for good.
 D3D11 / D3D12 only: Vulkan's AccessRenderBufferTexture changes resource state, so it cannot be probed this way.
 
+## HDRP
+
+### HDRP Force TAA
+
+_Source: hdrp.cpp, HookedUpdateAntialiasing_
+
+HDCamera.UpdateAntialiasing copies the camera's own mode (HDAdditionalCameraData.antialiasing) once a frame, before the
+jitter, history buffers and post-processing are set up from it. The mode reads TAA during that call only, so HDRP runs
+its own TAA pass, which goes to NGX as in a game that offers it, and the game's setting is never changed. Left alone:
+cameras that are not game cameras or draw into a texture, and cameras whose frame settings have post-processing,
+anti-aliasing (HDRP would jitter without running TAA) or motion vectors off. The setting bits are the same in HDRP 10-17.
+
 ## Built-in pipeline
 
 ### PPv2 TAA capture
@@ -259,7 +271,9 @@ unticking reverts at once. TAA cannot run with MSAA, so a forced camera also get
 is what URP sizes the camera's attachments from and what IsTemporalAAEnabled checks (shapez 2 defaults to MSAA 4x and
 offers no TAA). Plain TAA rather than STP: builds that never use STP strip its compute shaders (Timberborn threw in
 STP.Execute). An orthographic camera drawing into a texture is a display inside the scene, not the view (Nuclear
-Option's cockpit screens): it is not forced.
+Option's cockpit screens): it is not forced. Nor is any camera drawing into a texture under half the view's width and
+height while the view (a camera drawing to the screen) runs TAA: such screens come and go, and creating and freeing an
+upscaler each time stalls the game. Without a view the small picture may be the game itself, so it keeps TAA.
 
 ### URP 17 Compatibility Mode
 

@@ -44,6 +44,53 @@ static int CameraTypeOf(void* camera)
     return camera ? CallManaged<int>(getter, camera) : 0;
 }
 
+// The view: the last camera drawing to the screen that ran TAA through the bridge. Main thread.
+static struct
+{
+    uint32_t w, h;
+    ULONGLONG tick;
+} g_view;
+
+static bool DrawsIntoTexture(void* camera)
+{
+    static const Managed target =
+        FindManaged("UnityEngine", "Camera", "get_targetTexture", 0, "UnityEngine.Camera::get_targetTexture");
+    return camera && CallManaged<void*>(target, camera);
+}
+
+// A display inside the scene, which Force TAA leaves alone: an orthographic camera drawing into a texture, or one
+// drawing into a small texture while the view runs TAA (Nuclear Option: 'screenCam', and its targeting camera, whose
+// upscaler stalled the game for 0.5 s each time it opened and 1 s when it was freed).
+static bool InSceneDisplay(void* camera)
+{
+    if (!DrawsIntoTexture(camera))
+        return false;
+    static const Managed orthographic =
+        FindManaged("UnityEngine", "Camera", "get_orthographic", 0, "UnityEngine.Camera::get_orthographic");
+    static const Managed width =
+        FindManaged("UnityEngine", "Camera", "get_pixelWidth", 0, "UnityEngine.Camera::get_pixelWidth");
+    static const Managed height =
+        FindManaged("UnityEngine", "Camera", "get_pixelHeight", 0, "UnityEngine.Camera::get_pixelHeight");
+    if (CallManaged<bool>(orthographic, camera))
+        return true;
+    uint32_t w = CallManaged<int>(width, camera), h = CallManaged<int>(height, camera);
+    if (!g_view.tick || !SmallBesideView(w, h, g_view.w, g_view.h, GetTickCount64() - g_view.tick))
+        return false;
+    static void* told[8]; // main thread
+    for (void*& t : told)
+        if (t == camera)
+            break;
+        else if (!t)
+        {
+            t = camera;
+            char name[64];
+            Log("URP Force TAA: camera %p '%s' draws a %ux%u screen inside the scene, left alone", camera,
+                CameraName(camera, name), w, h);
+            break;
+        }
+    return true;
+}
+
 // The pipeline asset's render scale and upscale filter (UniversalRenderPipelineAsset.m_RenderScale /
 // m_UpscalingFilter), swapped in while URP sizes a camera. How it works: docs/DESIGN.md, "URP asset swap".
 static struct
@@ -172,6 +219,8 @@ static Frame* CameraFrame(const uint8_t* cd, bool upscale, const char* source)
     f = {};
     f.key = *reinterpret_cast<void* const*>(cd + g_urp.camera);
     SetCamera(f, const_cast<void*>(f.key));
+    if (!DrawsIntoTexture(const_cast<void*>(f.key)))
+        g_view = { ow, oh, GetTickCount64() };
     f.source = source;
     f.init = { w, h, ow, oh, QualityFor(w, ow), {}, TaaFlags(hdr), 0 };
     f.exec = { reset ? 1 : 0,
@@ -703,16 +752,7 @@ static struct
     size_t ownAa, ownPost; // UniversalAdditionalCameraData.m_Antialiasing / m_RenderPostProcessing
     bool fields;           // the offsets above resolved
     bool hooked;           // hook requested (Mono fills the originals only when the game compiles the method)
-    Managed orthographic, targetTexture; // Camera getters
 } g_urpForce;
-
-// An orthographic camera drawing into a texture is a display inside the scene, not the view (Nuclear Option's cockpit
-// screens, 'screenCam'): Force TAA leaves it alone.
-static bool InSceneDisplay(void* camera)
-{
-    return camera && CallManaged<bool>(g_urpForce.orthographic, camera) &&
-           CallManaged<void*>(g_urpForce.targetTexture, camera);
-}
 
 // Main thread: a base camera without post-processing given post-processing for TAA alone (HookedUpdateVolumeFramework)
 static void* g_taaOnlyCamera;
@@ -796,10 +836,6 @@ static void InstallUrpForceTaa(void* cameraData)
     g_urpForce.ownAa = FieldOffset(extra, "m_Antialiasing", false, ok);
     g_urpForce.ownPost = FieldOffset(extra, "m_RenderPostProcessing", false, ok);
     g_urpForce.fields = ok;
-    g_urpForce.orthographic =
-        FindManaged("UnityEngine", "Camera", "get_orthographic", 0, "UnityEngine.Camera::get_orthographic");
-    g_urpForce.targetTexture =
-        FindManaged("UnityEngine", "Camera", "get_targetTexture", 0, "UnityEngine.Camera::get_targetTexture");
     ok = ok && (create3 ? Hook(create3, reinterpret_cast<void*>(&HookedCreateCameraData3), &g_urpForce.orig3)
                         : Hook(create4, reinterpret_cast<void*>(&HookedCreateCameraData4), &g_urpForce.orig4));
     g_urpForce.hooked = ok;
@@ -1009,7 +1045,7 @@ static void HookedInitCamera(void* camera, uint8_t* additional, bool resolveFina
     int original = aa ? *aa : 0;
     bool force = aa && g_urp14Force.additionalSeen && g_opt.forceTaa && g_opt.taa && !g_disabled &&
                  original != kUrpTaa && camera && Taa14Renderer() && CameraTypeOf(camera) == kCameraGame &&
-                 CanForceTaa();
+                 CanForceTaa() && !InSceneDisplay(camera);
     if (force)
         *aa = kUrpTaa;
     // Upscaling: game cameras that will run TAA (post-processing on, TAA their own or forced) get the render scale and

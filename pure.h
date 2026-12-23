@@ -106,6 +106,13 @@ inline bool HdrRenderTextureFormat(int f)
 }
 inline bool DepthLikeRenderTextureFormat(int f) { return f == 1 || f == 3 || f == 14 || f == 15 || f == 28; }
 
+// A camera's texture under half the view's width and height, the view seen in the last 5 s: a screen inside the scene.
+// Without a view it may be the game's own low-resolution picture, shown by another camera.
+inline bool SmallBesideView(uint32_t w, uint32_t h, uint32_t viewW, uint32_t viewH, uint64_t msSinceView)
+{
+    return w && h && msSinceView < 5000 && w * 2 < viewW && h * 2 < viewH;
+}
+
 inline bool DepthLikeFormat(DXGI_FORMAT f)
 {
     return (f >= DXGI_FORMAT_R32G8X24_TYPELESS && f <= DXGI_FORMAT_X32_TYPELESS_G8X24_UINT) ||

@@ -259,6 +259,11 @@ static DWORD Install()
     // shortcut: the TND fallback swaps an il2cpp vtable slot; Mono would need a hook on Execute instead.
     bool hdrpTried = false, tndOff = g_mono;
     void** slot = nullptr;
+    // Mono: Unity's first managed call can come before its core module is loaded (Nuclear Option, some launches).
+    for (int i = 0; g_mono && i < 1200 &&
+                    !(FindClass("UnityEngine.Rendering", "CommandBuffer") && FindClass("UnityEngine", "Texture"));
+         i++)
+        Sleep(50);
     if (!ResolveCommon())
     { // metadata is complete once il2cpp runs, so a miss here is final
         il2cpp.threadDetach(thread);

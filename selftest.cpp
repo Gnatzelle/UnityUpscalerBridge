@@ -76,6 +76,10 @@ int main()
           !HdrRenderTextureFormat(1));
     CHECK(DepthLikeRenderTextureFormat(1) && DepthLikeRenderTextureFormat(14) && !DepthLikeRenderTextureFormat(2));
 
+    CHECK(SmallBesideView(360, 240, 2560, 1440, 16)); // Nuclear Option's targeting screen
+    CHECK(!SmallBesideView(2560, 1440, 2560, 1440, 16) && !SmallBesideView(1280, 720, 2560, 1440, 16));
+    CHECK(!SmallBesideView(360, 240, 0, 0, 16) && !SmallBesideView(360, 240, 2560, 1440, 6000));
+
     if (g_failed)
         return 1;
     std::printf("selftest ok\n");

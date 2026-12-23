@@ -475,6 +475,7 @@ bool HdrpMaskAvailable(); // HDRP 14+ upscaler passes carry a bias colour mask
 bool HdrpFsr2Hooked();
 bool HdrpStpHooked();
 bool HdrpTaaHooked();
+bool HdrpForceTaaAvailable();
 bool Fsr1SwapAvailable();
 const MethodInfo* FindHandleToRenderTexture(void* textureHandle);
 const MethodInfo* FindTaaExecute(void* owner); // its <>c lambda <DoTemporalAntialiasing>b__* (pass data, context)

@@ -690,6 +690,77 @@ static bool InstallTaaHooks(void* hdrp)
     return true;
 }
 
+// --- Force TAA ---
+// How it works: docs/DESIGN.md, "HDRP Force TAA".
+static struct
+{
+    void (*orig)(uint8_t* self, const MethodInfo* method); // HDCamera.UpdateAntialiasing
+    size_t mode;                                           // HDAdditionalCameraData.antialiasing
+    size_t bits;                                           // HDCamera.frameSettings.bitDatas (128 bits)
+    Managed cameraType, targetTexture;
+} g_force;
+
+static void HookedUpdateAntialiasing(uint8_t* self, const MethodInfo* method)
+{
+    constexpr int kTaa = 2, kGameCamera = 1; // AntialiasingMode, CameraType
+    auto* data = *reinterpret_cast<uint8_t**>(self + g_cam.extra);
+    void* camera = *reinterpret_cast<void**>(self + g_cam.camera);
+    int* mode = data ? reinterpret_cast<int*>(data + g_force.mode) : nullptr;
+    if (!g_opt.forceTaa || !g_opt.taa || g_disabled || !mode || !camera || *mode == kTaa)
+        return g_force.orig(self, method);
+    // FrameSettingsField, the same in HDRP 10-17. Jitter without the TAA pass shakes, TAA without motion vectors
+    // smears.
+    auto* bits = reinterpret_cast<const uint64_t*>(self + g_force.bits);
+    auto enabled = [&](int field) { return (bits[field / 64] >> (field % 64) & 1) != 0; };
+    const char* skip = CallManaged<int>(g_force.cameraType, camera) != kGameCamera ? "not a game camera"
+                       : CallManaged<void*>(g_force.targetTexture, camera)         ? "draws into a texture"
+                       : !enabled(15)                                              ? "post-processing off"
+                       : !enabled(91)                                              ? "anti-aliasing off in its settings"
+                       : !enabled(10) ? "motion vectors off in its settings"
+                                      : nullptr;
+    static struct
+    {
+        void* camera;
+        const char* skip;
+    } told[16]; // main thread
+    for (auto& t : told)
+        if (t.camera == camera && t.skip == skip)
+            break;
+        else if (!t.camera)
+        {
+            t = { camera, skip };
+            char name[64];
+            Log("HDRP Force TAA: camera %p '%s', own mode %d: %s", camera, CameraName(camera, name), *mode,
+                skip ? skip : "TAA on");
+            break;
+        }
+    if (skip)
+        return g_force.orig(self, method);
+    int own = *mode; // the game's setting stays as it was
+    *mode = kTaa;
+    g_force.orig(self, method);
+    *mode = own;
+}
+
+// shortcut: a build whose compiler inlined UpdateAntialiasing into HDCamera.Update (IL2CPP) never reaches the hook;
+// then Update itself needs one.
+static void InstallForceTaa(void* hdCamera)
+{
+    const MethodInfo* update = il2cpp.methodFromName(hdCamera, "UpdateAntialiasing", 0);
+    g_force.cameraType =
+        FindManaged("UnityEngine", "Camera", "get_cameraType", 0, "UnityEngine.Camera::get_cameraType");
+    g_force.targetTexture =
+        FindManaged("UnityEngine", "Camera", "get_targetTexture", 0, "UnityEngine.Camera::get_targetTexture");
+    bool ok = update && !IsStub(update) && g_cam.camera != kNoField && g_force.cameraType.found() &&
+              g_force.targetTexture.found();
+    g_force.mode = FieldOffset(FieldClass(hdCamera, "m_AdditionalCameraData"), "antialiasing", false, ok);
+    const char* settings = "<frameSettings>k__BackingField";
+    g_force.bits =
+        FieldOffset(hdCamera, settings, false, ok) + FieldOffset(FieldClass(hdCamera, settings), "bitDatas", true, ok);
+    ok = ok && Hook(update, reinterpret_cast<void*>(&HookedUpdateAntialiasing), &g_force.orig);
+    Log("HDRP Force TAA: %s", ok ? "available (ForceTaa)" : "unavailable");
+}
+
 // TND's FreezeJitterPass (an HDRP custom pass) sets HDCamera.taaFrameIndex to 0x5400 every frame, whose Halton
 // jitter is ~0 (pixel centre). TND enables it unless its active plugin is a temporal upscaler
 // (enabled = !activePlugin?.IsTemporalUpscaler), i.e. also in plain TAA and in the DLSS mode the bridge now runs.
@@ -748,12 +819,16 @@ void InstallHdrpHooks()
     if (!hdrp)
         return Log("HDRP not present, HDRP paths off");
     g_found.hdrp = true;
-    if (!ResolveCamera(FindClass(ns, "HDCamera")))
+    void* hdCamera = FindClass(ns, "HDCamera");
+    if (!ResolveCamera(hdCamera))
         return Log("HDCamera changed (field missing), HDRP paths off");
     InstallUpscalerHooks(hdrp, ns); // first: DLSSPass.SetupFeature runs when HDRP builds its pipeline
-    if (InstallTaaHooks(hdrp))      // HDRP 10 has neither FSR 1 nor TAAU
+    if (InstallTaaHooks(hdrp))
+    { // HDRP 10 has neither FSR 1 nor TAAU
         Log("FSR 1 -> TAAU swap: %s",
             g_taa.runsTaau != kNoField && InstallFsr1Swap() ? "available (Fsr1ToTaau)" : "unavailable");
+        InstallForceTaa(hdCamera);
+    }
     InstallTndJitterFix();
 }
 
@@ -762,4 +837,5 @@ bool HdrpMaskAvailable() { return g_up.biasMask != kNoField && (g_up.dlssHooked 
 bool HdrpFsr2Hooked() { return g_up.origFsr2[0] || g_up.origFsr2[1]; }
 bool HdrpStpHooked() { return g_up.origStp != nullptr; }
 bool HdrpTaaHooked() { return g_taa.origExecute != nullptr; }
+bool HdrpForceTaaAvailable() { return g_force.orig != nullptr; }
 bool Fsr1SwapAvailable() { return g_fsr1.orig != nullptr; }

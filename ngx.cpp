@@ -929,7 +929,11 @@ void __stdcall OnRenderEvent(int, void* data)
         ReleaseRetired(false);
         Frame vk = f;
         if (!VulkanResources(cmd, f, vk))
-            return Disable("Vulkan: a texture could not be accessed or viewed", 0);
+        { // one odd frame (a camera of another kind) must not end it for all; a lasting failure must not flicker
+            static int failures; // render thread
+            const char* why = "Vulkan: a texture could not be accessed or viewed";
+            return ++failures < 3 ? Pause(why, 0, 2000) : Disable(why, 0);
+        }
         Feature* feature = EnsureFeature(f.key, f.init, cmd);
         VulkanFinish(cmd, feature && Evaluate(vk, *feature, cmd, vk.output));
         return;

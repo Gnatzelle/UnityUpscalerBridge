@@ -1,6 +1,8 @@
 // ngx_vk.cpp: Vulkan backend. NGX records into Unity's own command buffer inside the plugin event, with Unity doing the
 // image layout transitions (IUnityGraphicsVulkan::AccessTexture); textures go to NGX as image views. An output without
 // storage usage (PPv1's render target) gets a twin: our own storage image, copied into the game's after NGX.
+// sRGB (a URP camera with HDR off) cannot be storage: NGX then works on the encoded values, colour and output both
+// going through UNORM twins (copies between the two formats keep the bits), as D3D's typeless textures have it.
 #include "bridge.h"
 
 bool g_vulkan;
@@ -212,8 +214,9 @@ static struct
         uint32_t format, width, height;
         bool general; // past its first use (layout GENERAL from then on)
         bool copied;  // its last access was the copy out (else NGX's compute write)
+        bool input;   // holds a copy of the colour, not NGX's output
         unsigned long long lastUse;
-    } twins[4]; // render thread
+    } twins[8]; // render thread
     struct
     {
         Twin* twin;
@@ -343,12 +346,16 @@ static bool TwinFunctions()
            fn.copy && fn.memoryProperties && fn.formatProperties;
 }
 
+// VK_FORMAT_R8G8B8A8_SRGB 43 -> _UNORM 37, B8G8R8A8 50 -> 44; others as they are.
+static uint32_t WithoutSrgb(uint32_t format) { return format == 43 ? 37 : format == 50 ? 44 : format; }
+
 // A storage image like `like` (single-sampled 2D), reused across frames; one is only replaced once the GPU is done.
-static VkTwin* TwinFor(const UnityVulkanImage& like)
+static VkTwin* TwinFor(UnityVulkanImage like, bool input)
 {
+    like.format = WithoutSrgb(like.format);
     uint32_t w = like.extent.width, h = like.extent.height;
     for (auto& t : g_vk.twins)
-        if (t.image && t.format == like.format && t.width == w && t.height == h)
+        if (t.image && t.input == input && t.format == like.format && t.width == w && t.height == h)
             return t.lastUse = g_vk.current, &t;
     static uint32_t failedFormat = ~0u; // render thread: a format without storage support fails every time
     if (like.format == failedFormat || !TwinFunctions())
@@ -370,7 +377,7 @@ static VkTwin* TwinFor(const UnityVulkanImage& like)
                 break;
         }
     if (!slot)
-        return nullptr; // all four still in flight
+        return nullptr; // all eight still in flight
     VkHandle dev = g_vk.instance.device, image = nullptr, memory = nullptr;
     VkImageCreateInfo info { 14,
                              nullptr,
@@ -382,7 +389,7 @@ static VkTwin* TwinFor(const UnityVulkanImage& like)
                              1,
                              1,
                              0,
-                             kUsageStorage | kUsageTransferSrc | kUsageSampled,
+                             kUsageStorage | kUsageTransferSrc | kUsageTransferDst | kUsageSampled,
                              0,
                              0,
                              nullptr,
@@ -414,8 +421,10 @@ static VkTwin* TwinFor(const UnityVulkanImage& like)
                 g_vk.destroyView(dev, v.view, nullptr), v = {};
         g_vk.fn.destroyImage(dev, slot->image, nullptr), g_vk.fn.free(dev, slot->memory, nullptr);
     }
-    *slot = { image, memory, like.format, w, h, false, false, g_vk.current };
-    Log("Vulkan output has no storage usage: evaluating into a %ux%u twin (format %u), copied back", w, h, like.format);
+    *slot = { image, memory, like.format, w, h, false, false, input, g_vk.current };
+    Log(input ? "Vulkan color is sRGB as the output: read from a %ux%u twin (format %u), copied in"
+              : "Vulkan output has no storage usage: evaluating into a %ux%u twin (format %u), copied back",
+        w, h, like.format);
     return slot;
 }
 
@@ -437,7 +446,7 @@ static NgxResourceVk* Output(VkHandle cmd, void* native, NgxResourceVk& out)
         return Access(native, true, out);
     if (!(image.usage & kUsageTransferDst) || image.samples > 1)
         return nullptr;
-    auto* twin = TwinFor(image);
+    auto* twin = TwinFor(image, false);
     VkHandle view = twin ? ViewFor(twin->image, twin->format, kAspectColor) : nullptr;
     if (!view)
         return nullptr;
@@ -455,16 +464,51 @@ static NgxResourceVk* Output(VkHandle cmd, void* native, NgxResourceVk& out)
     return &out;
 }
 
+// An sRGB colour's encoded values, copied into a UNORM twin, for an sRGB output written the same way.
+static NgxResourceVk* EncodedColor(VkHandle cmd, void* native, NgxResourceVk& out)
+{
+    UnityVulkanImage image {};
+    if (!native || !g_vk.unity->accessTexture(native, nullptr, 0, 0, 0, kAccessObserveOnly, &image) ||
+        WithoutSrgb(image.format) == image.format || !(image.usage & kUsageTransferSrc) || image.samples > 1)
+        return nullptr;
+    auto* twin = TwinFor(image, true);
+    VkHandle view = twin ? ViewFor(twin->image, twin->format, kAspectColor) : nullptr;
+    if (!view || !g_vk.unity->accessTexture(native, nullptr, kLayoutTransferSrc, kStageTransfer, kAccessTransferRead,
+                                            kAccessPipelineBarrier, &image))
+        return nullptr;
+    // Its last use was NGX reading it (or none): nothing to flush, only to wait for.
+    Barrier(cmd, twin->image, kStageCompute, 0, kStageTransfer, kAccessTransferWrite,
+            twin->general ? kLayoutGeneral : kLayoutUndefined, kLayoutGeneral);
+    twin->general = true;
+    VkImageCopy region {
+        { kAspectColor, 0, 0, 1 }, {}, { kAspectColor, 0, 0, 1 }, {}, { twin->width, twin->height, 1 }
+    };
+    g_vk.fn.copy(cmd, image.image, kLayoutTransferSrc, twin->image, kLayoutGeneral, 1, &region);
+    Barrier(cmd, twin->image, kStageTransfer, kAccessTransferWrite, kStageCompute, kAccessShaderRead, kLayoutGeneral,
+            kLayoutGeneral);
+    out = {};
+    out.resource.image = { view, twin->image, { kAspectColor, 0, 1, 0, 1 }, twin->format, twin->width, twin->height };
+    return &out;
+}
+
 // The frame's textures as NGX image-view resources (in `out`), or false.
 bool VulkanResources(void* cmd, const Frame& f, Frame& out)
 {
     g_vk.pending = {};
-    out.color = Access(f.color, false, g_vk.resources[0]);
+    UnityVulkanImage target {};
+    bool encoded = f.output && g_vk.unity->accessTexture(f.output, nullptr, 0, 0, 0, kAccessObserveOnly, &target) &&
+                   WithoutSrgb(target.format) != target.format;
+    out.color = encoded ? EncodedColor(cmd, f.color, g_vk.resources[0]) : Access(f.color, false, g_vk.resources[0]);
     out.depth = Access(f.depth, false, g_vk.resources[1]);
     out.mv = Access(f.mv, false, g_vk.resources[2]);
     out.output = Output(cmd, f.output, g_vk.resources[3]);
     out.exposure = nullptr;
-    return out.color && out.depth && out.mv && out.output;
+    bool ok = out.color && out.depth && out.mv && out.output;
+    if (!ok)
+        Log("%s on Vulkan: color %s, depth %s, motion vectors %s, output %s (format %u, usage 0x%X, samples %u)",
+            f.source, out.color ? "ok" : "FAILED", out.depth ? "ok" : "FAILED", out.mv ? "ok" : "FAILED",
+            out.output ? "ok" : "FAILED", target.format, target.usage, target.samples);
+    return ok;
 }
 
 // After NGX: a twin's result is copied into the game's texture, which Unity puts into TRANSFER_DST first.
