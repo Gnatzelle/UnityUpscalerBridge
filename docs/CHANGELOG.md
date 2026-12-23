@@ -26,7 +26,7 @@
   overlay's effects are not applied twice. TAA and TAA upscaling then work there.
 - The same on URP 14-16 (VED: its second scene; a player reports it working).
 - URP 14-16 Force TAA no longer stops after a short while (Atelier Resleriana RW, Force TAA on by default for it;
-  contributed in PR #1): its TAA pass was never noted as run.
+  contributed in PR #1): its TAA pass was never noted as run. Echoes of Mystralia works with it too (player report).
 - URP 10-13 Force TAA runs on orthographic (2D, isometric) cameras too, where it was left off (Death Must Die; a
   player reports it working). The motion rebuild from depth now handles them on every path: on built-in
   Force TAA without Unity's motion vectors they got wrong motion.
