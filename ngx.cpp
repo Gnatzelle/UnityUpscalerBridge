@@ -684,7 +684,7 @@ int UnityRenderer()
 }
 
 // Main thread: Unity's renderer from its plugin interfaces, else from SystemInfo.graphicsDeviceType (same numbering).
-// The C# answer serves launches where the interfaces were not captured (every Wine/Proton one before 0.5.1).
+// The C# answer serves launches where the interfaces were not captured (every Wine/Proton one before 0.5.2).
 int MainThreadRenderer()
 {
     int renderer = UnityRenderer();

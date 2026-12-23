@@ -31,7 +31,7 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 
 | Game | Upscales | In game, choose | Tested with | Notes | Images |
 |---|---|---|---|---|---|
-| Atelier Resleriana RW | Not reported | Automatic | Not reported | Reported working by a contributor. Needs 0.5.1 |  |
+| Atelier Resleriana RW | Not reported | Automatic | Not reported | Reported working by a contributor. Needs 0.5.2 |  |
 | ATLYSS | No (DLAA) | Automatic | DX11 | The game's MSAA is switched off while it runs |  |
 | Art of Rally | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/41b642a4-9e5b-4e01-ada4-cb41ec557269) |
 | BALL x PIT | No (DLAA) | Automatic | DX11 | _**UI ghosts when moving**_, Reflex works | [1](https://github.com/user-attachments/assets/6a7e528c-bdc4-40d0-bc93-90abd0ced92e) [2](https://github.com/user-attachments/assets/6eddca26-f6b9-4585-af0d-4ab46fc05467) |
@@ -43,10 +43,10 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | Contraband Police | No (DLAA) | Force TAA | DX11 | Hudless and Reflex work |
 | Cult of the Lamb | No (DLAA) | Automatic | DX11 | See-through object outlines flicker; turning `JitterTransparents` off may help, Reflex works | [1](https://github.com/user-attachments/assets/f162f431-7e76-469e-9d4e-4253bb6b3164) [2](https://github.com/user-attachments/assets/9ff45e47-2711-40b3-82f7-52d24644eae6) |
 | Darkest Dungeon II | Yes, see notes | TAA, or Force TAA | DX11 | The carriage's dust can show in the wrong place. TAA in fights: fix being tested |
-| Death Must Die | No (DLAA) | Force TAA | DX11 | Player report. Things that move on their own can smear (camera motion only). Needs a build from 23 December 2026 or later |  |
+| Death Must Die | No (DLAA) | Force TAA | DX11 | Player report. Things that move on their own can smear (camera motion only). Needs 0.5.2 |  |
 | Deep Rock Survivor | Yes, see notes | TAA | DX11 | Upscaling works, but the UI goes through the upscaler too and moves with the camera: keep the render scale at 1.0 for now | [1](https://github.com/user-attachments/assets/19cc6e02-260a-4b62-90b6-cb450a32ff3c) [2](https://github.com/user-attachments/assets/bc8e482f-375a-446f-b898-3ce6d5be7f3c) |
 | Dinkum | Yes | Force TAA | DX11 | Fine after the intro; during the intro's zeppelin flight FSR 3.1 shows dark blocks around its moving shadow. Reflex and Hudless work |
-| Echoes of Mystralia | Not reported | Force TAA | DX11 | Player report (DLAA). The game's MSAA is switched off while it runs. Needs a build from 23 December 2026 or later |  |
+| Echoes of Mystralia | Not reported | Force TAA | DX11 | Player report (DLAA). The game's MSAA is switched off while it runs. Needs 0.5.2 |  |
 | FAR: Changing Tides | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/946d9535-0b90-48ce-a3b0-000d5b554671) [2](https://github.com/user-attachments/assets/50fe724d-aa4b-4098-8f50-41a12041e398) |
 | GTFO | Not tried (DLAA works) | TAA | DX11 | Reflex works; upscaling not tried yet | [1](https://github.com/user-attachments/assets/d44b520a-2b0b-42f5-b652-9c29ff3c04e8) |
 | Hell Clock | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/bdc65b50-a747-452b-9f9e-fc35d93b205c) [2](https://github.com/user-attachments/assets/74926a49-98c8-46c0-9f7d-c6b33e7ea090) |
@@ -76,9 +76,9 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | Prodeus | No (DLAA) | Force TAA | DX11 | Some MV blob issue. Reflex works | [1](https://github.com/user-attachments/assets/810077cf-cc9b-45f5-a263-57fc938b7de9) [2](https://github.com/user-attachments/assets/f68cfeb5-fb60-493a-90fa-1802fb268737) |
 | Project Warlock II | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/52fbe9f3-49fc-471e-8915-d19680e27d65) [2](https://github.com/user-attachments/assets/5dabaa24-8c1f-41c3-bb43-a59d65f18564) |
 | Raft | No (DLAA) | Automatic | DX11 | Reflex works |
-| Realm of Ink | No (DLAA) | Force TAA | DX11 | Player report. Needs a build from 23 December 2026 or later |  |
+| Realm of Ink | No (DLAA) | Force TAA | DX11 | Player report. Needs 0.5.2 |  |
 | R.E.P.O. | No (DLAA) | Automatic | DX11, DX12 | The image is darker with TAA on (the game's own TAA does the same). No Hudless |
-| REPLACED | No (DLAA) | Automatic | DX11 | Things that move on their own can smear (camera MVs only, as in the game's own TAA); `ObjectMotion` (optional, experimental) gives moving characters and objects their own motion as a whole, animation in place still gets none. Hudless works. Needs 0.5.1 |  |
+| REPLACED | No (DLAA) | Automatic | DX11 | Things that move on their own can smear (camera MVs only, as in the game's own TAA); `ObjectMotion` (optional, experimental) gives moving characters and objects their own motion as a whole, animation in place still gets none. Hudless works. Needs 0.5.2 |  |
 | Risk of Rain 2 | No (DLAA) | Automatic | DX11 | | [1](https://github.com/user-attachments/assets/9c48be7e-5065-476d-b99f-c67230fcbc6e) [2](https://github.com/user-attachments/assets/77df3ac0-2f0a-41b0-8dec-3f52a905968e) |
 | Rogue Legacy 2 | No (DLAA) | Automatic | DX11 | Works, but not recommended due to artstyle changes | [1](https://github.com/user-attachments/assets/e82270b3-1e8c-4f6b-9a71-9aeb36fef5a8) [2](https://github.com/user-attachments/assets/4bef1a21-4c8d-42b2-9372-3fbfac4fccf8) |
 | Shape of Dreams | Yes | Automatic | DX11 | Turn the game's dynamic resolution off: it switches TAA off while it scales | [1](https://github.com/user-attachments/assets/c213d301-43dd-4c08-8253-b1358daf6ed0) [2](https://github.com/user-attachments/assets/262789ca-be29-4459-a804-d2a0835fb20b) |
@@ -94,11 +94,11 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | The Rogue Prince of Persia | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/fdb51768-4b6b-4c47-8d40-c9e9fae3f64c) [2](https://github.com/user-attachments/assets/d9a74453-f0ab-45c1-b5db-2a0786f84328) |
 | The Stanley Parable: Ultra Deluxe | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/a8897762-c785-417b-859f-465a8347ac42) [2](https://github.com/user-attachments/assets/ec65d65d-9ba9-4f7d-bf46-85a5fbc15809) |
 | Timberborn | Yes | Force TAA | DX11 | The game itself doesn't run on DX12 |
-| Tormented Souls | No (DLAA) | TAA | DX11 | DLSS failed to start before 0.5.1 | [1](https://github.com/user-attachments/assets/9b5f386e-b209-46b6-bf11-b39f210770ba) |
+| Tormented Souls | No (DLAA) | TAA | DX11 | DLSS failed to start before 0.5.2 | [1](https://github.com/user-attachments/assets/9b5f386e-b209-46b6-bf11-b39f210770ba) |
 | Touhou Dystopian | Yes | Automatic | DX11, DX12 |  | [1](https://github.com/user-attachments/assets/7b5558b8-ed90-428e-a654-91956c7ee8b8) |
 | TUNIC | No (DLAA) | Automatic | DX11 | Uses orthogonal camera which makes the depth act weird (FSR kinda deals with it, but XeSS and DLSS might have issues). Reflex works | [1](https://github.com/user-attachments/assets/32bc1e4a-2f9f-4b5e-a976-52510d7bf8a9) [2](https://github.com/user-attachments/assets/73ca6398-1986-4571-9220-50cc5cb351ac) |
 | Turbo Overkill | No (DLAA) | Automatic | DX11 | Game has TAA (also works with Force TAA). Debug view has some weirdness, but seems to work otherwise. Reflex works | [1](https://github.com/user-attachments/assets/b4e0181f-2ab7-4f8a-bd0d-6ceb5b522dfb) [2](https://github.com/user-attachments/assets/b39a4a04-6821-4d0c-aa7e-89e65fdc5707) |
-| VED | Not reported | Force TAA | DX11 | Reported working by a player. Needs 0.5.1 |  |
+| VED | Not reported | Force TAA | DX11 | Reported working by a player. Needs 0.5.2 |  |
 | Untitled Goose Game | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/6b428e8f-c3a9-4b7a-8268-25ef1b16aa6d) [2](https://github.com/user-attachments/assets/17220c6a-88de-4702-914b-25f95d903a47) |
 | V Rising | No (DLAA) | TAA | DX11 | The game's DLSS isn't included in its build. `Fsr1ToTaau` (experimental) upscales but blurs the game's edge effects. Reflex works |
 | Valheim | No (DLAA) | TAA | DX11, DX12, Vulkan | The game's own render scale isn't taken over. Hudless needs that render scale off | [1](https://github.com/user-attachments/assets/34669370-a71b-4fd9-94a4-7048a0853ed5) [2](https://github.com/user-attachments/assets/3993e9f6-faf7-4bd0-8077-97ca9ac2b78f) [3](https://github.com/user-attachments/assets/864bd79a-78dd-4187-807f-40a63e10a78e) [4](https://github.com/user-attachments/assets/c170e61d-1d21-4643-846a-ae15bbacd337) |

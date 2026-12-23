@@ -1,6 +1,6 @@
 # Changelog
 
-**0.5.1**
+**0.5.2**
 - REPLACED (Sad Cat Studios' own render pipeline): its TAA goes to the upscaler, at native resolution (DLAA). The game
   has no motion vectors; camera motion is rebuilt from depth, as the game's own TAA does (tested on D3D11). `Hudless`:
   the game's present pass runs once more before its UI is drawn, and the screen is copied then.
@@ -8,19 +8,6 @@
   own motion as a whole; a sprite's pixels are found by depth, on its plane. A sprite animated in place gets none.
 - Unity 6 IL2CPP games: no crash when the bridge frees one of its object handles (textures remade at a new resolution,
   `ObjectMotion`'s object list); they are 64-bit there and were cut to 32.
-- `ObjectMotion` on URP 10-11 Force TAA (Neon White; experimental): URP 10 draws no motion vectors, so the bridge
-  draws the meshes that moved since last frame with Unity's built-in motion shader, depth-tested against the scene;
-  their motion is kept over the rebuilt camera motion. Skinned meshes move as a whole by their own transform (drawn
-  with their root bone's position and rotation; their animation is not seen), transparents get camera motion only.
-  Force TAA and `ObjectMotion` on by default for Neon White.
-- `ObjectMotion` on built-in Force TAA without motion vectors from Unity (Outer Wilds; experimental, off by default):
-  the same objects, measured relative to the ground body. Outer Wilds' build has no motion shader: each mover is drawn
-  with `Hidden/Internal-Colored` as a number into a texture of ours (depth-tested), and right after the rebuild its
-  motion, per point from depth, is written on its own pixels (`boxmotion.hlsl`, D3D11). Effect volumes are left out
-  (shells around the camera, shadow-only and shadowless meshes). Only visible renderers within 200 m are followed
-  (Outer Wilds keeps 37 000 loaded).
-- `ObjectMotion` on COCOON (optional): the movers are drawn right after URP's opaque pass, with the camera's
-  view-projection, and COCOON's own (flipped by hand) put back after; handed to its compositor's rebuild.
 - URP 17 Force TAA: a base camera with post-processing off under an overlay camera that runs it (Nuclear Option:
   `postProcessingRenderer` on `Main Camera`) gets post-processing for TAA alone, with no volumes reaching it, so the
   overlay's effects are not applied twice. TAA and TAA upscaling then work there.
@@ -59,6 +46,21 @@
   texture instead (GTFO in game: a 16-bit colour `_CameraDepthTexture`).
 - NGX is taken from OptiScaler's own module first (Tormented Souls: OptiScaler did not catch the bridge's
   `_nvngx.dll` load, the NVIDIA driver's came back and DLSS creation failed with 0xBAD0000B).
+
+**0.5.1**
+- `ObjectMotion` on URP 10-11 Force TAA (Neon White; experimental): URP 10 draws no motion vectors, so the bridge
+  draws the meshes that moved since last frame with Unity's built-in motion shader, depth-tested against the scene;
+  their motion is kept over the rebuilt camera motion. Skinned meshes move as a whole by their own transform (drawn
+  with their root bone's position and rotation; their animation is not seen), transparents get camera motion only.
+  Force TAA and `ObjectMotion` on by default for Neon White.
+- `ObjectMotion` on built-in Force TAA without motion vectors from Unity (Outer Wilds; experimental, off by default):
+  the same objects, measured relative to the ground body. Outer Wilds' build has no motion shader: each mover is drawn
+  with `Hidden/Internal-Colored` as a number into a texture of ours (depth-tested), and right after the rebuild its
+  motion, per point from depth, is written on its own pixels (`boxmotion.hlsl`, D3D11). Effect volumes are left out
+  (shells around the camera, shadow-only and shadowless meshes). Only visible renderers within 200 m are followed
+  (Outer Wilds keeps 37 000 loaded).
+- `ObjectMotion` on COCOON (optional): the movers are drawn right after URP's opaque pass, with the camera's
+  view-projection, and COCOON's own (flipped by hand) put back after; handed to its compositor's rebuild.
 
 **0.5.0**
 - Warhammer 40,000: Rogue Trader (Owlcat's Waaagh pipeline, a URP fork): its TAA goes to the upscaler, at native
