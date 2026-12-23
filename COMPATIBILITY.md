@@ -49,6 +49,7 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | Deep Rock Survivor | Yes, see notes | TAA | DX11 | Upscaling works, but the UI goes through the upscaler too and moves with the camera: keep the render scale at 1.0 for now | [1](https://github.com/user-attachments/assets/19cc6e02-260a-4b62-90b6-cb450a32ff3c) [2](https://github.com/user-attachments/assets/bc8e482f-375a-446f-b898-3ce6d5be7f3c) |
 | Dinkum | Yes | Force TAA | DX11 | Fine after the intro; during the intro's zeppelin flight FSR 3.1 shows dark blocks around its moving shadow. Reflex and Hudless work |
 | Dungeons of Hinterberg | No (DLAA) | Force TAA | DX11 | | [1](https://github.com/user-attachments/assets/071cfa8b-34fb-4340-b82e-425b23549082) [2](https://github.com/user-attachments/assets/40348aef-a654-42e5-9208-fdc21dea86e7) |
+| Egging On | Yes | TAA | DX11 | | |
 | FAR: Changing Tides | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/946d9535-0b90-48ce-a3b0-000d5b554671) [2](https://github.com/user-attachments/assets/50fe724d-aa4b-4098-8f50-41a12041e398) |
 | GTFO | Not tried (DLAA works) | TAA | DX11 | Reflex works; upscaling not tried yet | [1](https://github.com/user-attachments/assets/d44b520a-2b0b-42f5-b652-9c29ff3c04e8) |
 | Hell Clock | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/bdc65b50-a747-452b-9f9e-fc35d93b205c) [2](https://github.com/user-attachments/assets/74926a49-98c8-46c0-9f7d-c6b33e7ea090) |
