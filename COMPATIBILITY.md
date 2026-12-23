@@ -36,6 +36,7 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | Art of Rally | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/41b642a4-9e5b-4e01-ada4-cb41ec557269) |
 | BALL x PIT | No (DLAA) | Automatic | DX11 | _**UI ghosts when moving**_, Reflex works | [1](https://github.com/user-attachments/assets/6a7e528c-bdc4-40d0-bc93-90abd0ced92e) [2](https://github.com/user-attachments/assets/6eddca26-f6b9-4585-af0d-4ab46fc05467) |
 | Bendy and the Dark Revival | No (DLAA) | TAA (tested with Force TAA on) | DX11 | Hudless and Reflex work |
+| Between Horizons (demo) | No (DLAA) | Force TAA | DX11 | Turn `ObjectMotion` on too (experimental): characters get their own motion as a whole, their walk animation none. Holograms' motion (`LateDepth`) is on by default, their flicker gets none. Needs 0.5.2 |  |
 | Blue Prince | No (DLAA) | TAA | DX11 | No Hudless: the game colour-grades the screen after drawing its UI |
 | Castlevania: Belmont's Curse | Yes | Force TAA | DX11, DX12 |  | [1](https://github.com/user-attachments/assets/e599b77d-6f24-41be-97dc-0dffecc60332) [2](https://github.com/user-attachments/assets/45d486f9-336e-4b92-aeb9-e3c5e268e07c) |
 | Cities: Skylines II | Yes | DLSS | DX11 | No TAA option; for native-resolution AA set OptiScaler's upscale ratio to 1.0 |

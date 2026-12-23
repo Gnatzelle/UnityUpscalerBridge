@@ -38,6 +38,15 @@ static struct
     Managed mvInstance, mvData, mvSetup, enqueue;
     int mvTexId;
     bool objectMotion; // hooked
+    // LateDepth (URP 12-13): the renderer's depth buffer, which transparents that write depth are in by the time of
+    // post-processing; the depth texture was made before them
+    size_t activeDepth, handleId; // UniversalRenderer.m_ActiveCameraDepthAttachment, RenderTargetHandle.id
+    bool lateFound;
+    int lateId, lateFrame; // main thread: its name id as of this frame's Setup
+    void* lateCamera;
+    void* late; // it copied into a texture of ours
+    uintptr_t lateHandle;
+    uint32_t lateW, lateH;
     // main thread: the frame URP's pass was last queued for which camera, and the jitter's NDC offset then and before
     int objFrame;
     void* objCamera;
@@ -291,6 +300,22 @@ static bool U10Textures(uint32_t w, uint32_t h)
     return ok;
 }
 
+// LateDepth, main thread: whether this frame's depth buffer can be copied, into a texture made here.
+static bool U10LateDepth(void* camera, uint32_t w, uint32_t h)
+{
+    if (!g_opt.lateDepth || !g_u10.lateFound || Renderer() != kRendererD3D11 || g_u10.lateCamera != camera ||
+        g_u10.lateFrame != CallManaged<int>(g_u10.frameCount))
+        return false;
+    if (!Alive(g_u10.late) || g_u10.lateW != w || g_u10.lateH != h)
+    {
+        FreeTexture(g_u10.late, g_u10.lateHandle);
+        g_u10.late = NewTexture(w, h, kRFloat, false, g_u10.lateHandle);
+        g_u10.lateW = w, g_u10.lateH = h;
+        Log("late depth: %ux%u texture %s", w, h, g_u10.late ? "created" : "FAILED");
+    }
+    return g_u10.late != nullptr;
+}
+
 static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32_t w, uint32_t h, const char* source);
 
 static void U10Upscale(uint8_t* self, uint64_t context, void* camera)
@@ -338,9 +363,21 @@ static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32
     float jx = g_u10.jx * static_cast<float>(w) / static_cast<float>(g_u10.jw);
     float jy = g_u10.jy * static_cast<float>(h) / static_cast<float>(g_u10.jh);
     f.exec = { 0, 0.0f, -static_cast<float>(w), -static_cast<float>(h), -jx, -jy, 1.0f, 0, 0, w, h, 0, 0, 0 };
+    // The rebuild's views, before it makes this frame's the last one's (for the sprites below)
+    Mat4 view, prevView;
+    memcpy(view, g_ppMv.view, sizeof(Mat4));
+    memcpy(prevView, g_ppMv.prevCamera == camera ? g_ppMv.prevView : g_ppMv.view, sizeof(Mat4));
     PpFillRebuild(f, camera, "URP 10-13", true);
     if (!f.rebuild.on)
         return; // no camera matrices this frame: URP's frame as it is
+    // URP 12-13: sprites (Between Horizons' characters), which URP's pass draws as whole quads if at all: theirs goes
+    // over the rebuilt motion, found by depth. The box shader is perspective only (p2[2], P33: 1 = orthographic).
+    if (g_opt.objectMotion && SpriteMoversAvailable() && Renderer() == kRendererD3D11 && f.rebuild.p2[2] == 0.0f)
+    {
+        MoverCamera sc {};
+        GetMatrix(g_ppMv.getView, camera, sc.view);
+        f.rebuild.boxes = BoxMovers(camera, sc, view, prevView);
+    }
     // URP 12's motion pass ran for this camera this frame: its values carry the jitter's change since last frame
     bool objects = g_u10.objCamera == camera && g_u10.objFrame == CallManaged<int>(g_u10.frameCount) && g_u10.objPrevOk;
     if (objects)
@@ -363,6 +400,8 @@ static void U10Run(uint64_t context, void* camera, Rti src, Rti depthSrc, uint32
         f.rebuild.keepObjects = true, f.rebuild.fix[0] = f.rebuild.fix[1] = f.rebuild.fix[2] = f.rebuild.fix[3] = 0.0f;
     Blit(cmd, src, RtiOf(0, g_u10.in));
     Blit(cmd, depthSrc, RtiOf(0, g_u10.depth));
+    if (U10LateDepth(camera, w, h))
+        Blit(cmd, RtiOfId(g_u10.lateId), RtiOf(0, g_u10.late)), f.rebuild.late = TextureRef(g_u10.late);
     if (objects)
         Blit(cmd, RtiOfId(g_u10.mvTexId), RtiOf(0, g_u10.mv));
     IssueRebuildEvent(cmd, &f);
@@ -377,6 +416,16 @@ static void HookedU10Setup(uint8_t* self, uint64_t context, uint8_t* renderingDa
 {
     g_u10.origSetup(self, context, renderingData, method);
     void* camera = renderingData ? *reinterpret_cast<void**>(renderingData + g_u10.rdCamera) : nullptr;
+    if (self && camera && camera == g_u10.camera && g_opt.lateDepth && g_u10.lateFound)
+    {
+        // A name id, or below 1: the camera target's own depth or none, which has no name to be read by
+        int id = *reinterpret_cast<int*>(self + g_u10.activeDepth + g_u10.handleId);
+        g_u10.lateId = id, g_u10.lateFrame = CallManaged<int>(g_u10.frameCount);
+        g_u10.lateCamera = id > 0 ? camera : nullptr;
+        static bool toldLate; // main thread
+        if (!toldLate && (toldLate = true))
+            Log("late depth: the renderer's depth buffer %s (id %d)", id > 0 ? "found" : "has no name, not used", id);
+    }
     void* pass = self ? *reinterpret_cast<void**>(self + g_u10.mvPass) : nullptr;
     if (!pass || !camera || camera != g_u10.camera || !g_opt.objectMotion || g_disabled || !g_opt.taa ||
         g_u10.cocoon || camera != g_ppMv.captured)
@@ -697,6 +746,15 @@ static void InstallObjectMotion()
     g_u10.objectMotion = ok && Hook(setup, reinterpret_cast<void*>(&HookedU10Setup), &g_u10.origSetup);
     Log("URP 12-13 object motion: %s", g_u10.objectMotion ? "available (ObjectMotion; URP's motion-vector pass)"
                                        : "unavailable (URP's motion-vector pass or its setup missing, stripped?)");
+    void* handle = FindClass("UnityEngine.Rendering.Universal", "RenderTargetHandle");
+    bool late = g_u10.objectMotion && handle && FieldClass(renderer, "m_ActiveCameraDepthAttachment") == handle;
+    if (late)
+        g_u10.activeDepth = FieldOffset(renderer, "m_ActiveCameraDepthAttachment", false, late),
+        g_u10.handleId = FieldOffset(handle, "<id>k__BackingField", true, late);
+    g_u10.lateFound = late;
+    Log("URP 12-13 late depth: %s", late ? "available (LateDepth, D3D11)" : "unavailable");
+    if (g_u10.objectMotion)
+        InstallMovers(true); // sprites, which URP's pass draws as whole quads
 }
 
 void InstallUrp10Taa(void* cameraData)
@@ -798,4 +856,5 @@ void InstallUrp10Taa(void* cameraData)
 }
 
 bool Urp10TaaHooked() { return g_u10.hooked; }
+bool Urp10LateDepthAvailable() { return g_u10.lateFound; }
 bool Urp10ObjectMotionAvailable() { return g_u10.objectMotion || MoversAvailable(); }

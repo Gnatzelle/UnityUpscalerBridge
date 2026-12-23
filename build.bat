@@ -11,6 +11,8 @@ rem MinHook (third-party) at its own warning level; the bridge at /W4.
 cl /nologo /c /O2 /W1 /I minhook\include minhook\src\buffer.c minhook\src\hook.c minhook\src\trampoline.c minhook\src\hde\hde64.c || exit /b 1
 rem The motion vector rebuild shader (mvfix.cpp), DXBC for D3D11 and D3D12.
 fxc /nologo /T cs_5_0 /E main /O3 /Vn kMvRebuildCs /Fh mvrebuild_cs.h mvrebuild.hlsl >nul || exit /b 1
+rem The same with the late depth (LateDepth), D3D11's.
+fxc /nologo /T cs_5_0 /E main /O3 /D LATE_DEPTH=1 /Vn kMvRebuildLateCs /Fh mvrebuild_late_cs.h mvrebuild.hlsl >nul || exit /b 1
 rem Hudless's linear -> sRGB encode (hudless.cpp), DXBC for D3D11.
 fxc /nologo /T cs_5_0 /E main /O3 /Vn kSrgbEncodeCs /Fh srgbencode_cs.h srgbencode.hlsl >nul || exit /b 1
 rem ObjectMotion as boxes, after the rebuild (mvfix.cpp; unity.cpp), DXBC for D3D11.

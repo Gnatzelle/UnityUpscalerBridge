@@ -88,7 +88,9 @@ struct MoverCamera
     void* body;
     float bodyToWorld[16];
 };
-void InstallMovers();    // install thread, attached; once
+// Install thread, attached; once. `spritesOnly` (URP 12-13): BoxMovers takes sprites alone, MoversAvailable stays false
+void InstallMovers(bool spritesOnly = false);
+bool SpriteMoversAvailable(); // installed with spritesOnly, and what it needs is there
 void MoversWithSprites(); // after it: BoxMovers takes SpriteRenderers too (REPLACED's characters)
 bool MoversAvailable();  // what drawing needs is there
 // Main thread, recorded into `cmd` before the rebuild: the meshes that moved since last frame drawn into `target` (a

@@ -576,6 +576,8 @@ void Ascii(void* str, char* out, size_t size)
 static struct
 {
     void *materialClass, *meshClass, *skinnedClass, *rendererType;
+    bool findInactive; // `find` is FindObjectsOfType(Type, bool): the one with the type alone is stripped
+    Managed transform; // Component.transform: its matrix where Renderer.localToWorldMatrix is stripped
     Managed find, shaderFind, isVisible, gameObject, layer, materialCount, rootBone;
     Managed sharedMaterial, renderQueue;  // transparent materials skipped
     Managed frameCount, cullingMask, name; // Time.frameCount, Camera.cullingMask, Object.name
@@ -583,8 +585,10 @@ static struct
     const MethodInfo *getComponent, *meshBounds; // Component.GetComponent(Type), Mesh.bounds: mesh renderers' boxes
     Managed sharedMesh;                          // MeshFilter.sharedMesh
     void* meshFilterType;                        // System.Type of MeshFilter
-    // Sprites, only where a pipeline asks for them (MoversWithSprites: REPLACED), always as boxes
+    // Sprites, only where a pipeline asks for them (MoversWithSprites: REPLACED; URP 12-13), always as boxes
     void* spriteClass;
+    bool spritesOnly;               // URP 12-13: URP's own pass has the meshes; `ready` stays false (nothing drawn)
+    Managed setMotionMode;          // Renderer.motionVectorGenerationMode, with spritesOnly
     Managed sprite;                 // SpriteRenderer.sprite
     const MethodInfo* spriteBounds; // Sprite.bounds, in the renderer's own space
     // Object numbers where the build has no motion shader (Outer Wilds): Hidden/Internal-Colored, in every build (GL
@@ -676,12 +680,13 @@ static bool MoversMaterial()
 }
 
 // Main thread: the scene's renderers, found again every 600 frames and for a new camera (Outer Wilds keeps 37 000
-// loaded: the search takes milliseconds); candidates no longer there dropped.
+// loaded: the search takes milliseconds); candidates no longer there dropped. Sprites alone are few: every 60 frames.
 static void MoversList(int frame, bool fresh)
 {
-    if (!fresh && g_mov.list && frame - g_mov.listFrame < 600 && frame >= g_mov.listFrame)
+    if (!fresh && g_mov.list && frame - g_mov.listFrame < (g_mov.spritesOnly ? 60 : 600) && frame >= g_mov.listFrame)
         return;
-    auto* list = CallManaged<uint8_t*>(g_mov.find, g_mov.rendererType);
+    auto* list = g_mov.findInactive ? CallManaged<uint8_t*>(g_mov.find, g_mov.rendererType, false)
+                                    : CallManaged<uint8_t*>(g_mov.find, g_mov.rendererType);
     if (g_mov.listHandle)
         il2cpp.gchandleFree(g_mov.listHandle);
     g_mov.list = list, g_mov.listHandle = list ? il2cpp.gchandleNew(list, false) : 0, g_mov.listFrame = frame;
@@ -691,6 +696,11 @@ static void MoversList(int frame, bool fresh)
     for (size_t i = 0; i < n; i++)
     {
         void* r = reinterpret_cast<void**>(list + kArrayData)[i];
+        // URP's pass draws a moving sprite as its whole quad, cut-out and all, while it faces the camera (Between
+        // Horizons: a box around who walks right, none walking left): told camera motion only, it leaves it out
+        constexpr int kCameraMotionOnly = 0; // MotionVectorGenerationMode.Camera
+        if (g_mov.spritesOnly && g_mov.setMotionMode.found() && Alive(r))
+            CallManaged<void>(g_mov.setMotionMode, r, kCameraMotionOnly);
         auto it = g_movPrev.find(r);
         if (it != g_movPrev.end())
             kept.emplace(r, it->second);
@@ -842,7 +852,12 @@ template <class Use> static void MoversEach(MoverFrame& mf, Use use)
         // The object's own transform says whether and how it moved. A skinned mesh's root bone (the hips) sways with
         // its animation: compared, an idle character always moved, its hips' turn spread over the whole body (COCOON)
         float m[16];
-        GetMatrix(g_mov.localToWorld, r, m);
+        if (g_mov.localToWorld)
+            GetMatrix(g_mov.localToWorld, r, m);
+        else if (void* t = CallManaged<void*>(g_mov.transform, r))
+            GetMatrix(g_mov.transformToWorld, t, m);
+        else
+            continue;
         Mat4 world, inBody, prev;
         ToMat(m, world, false);
         MatMul(mf.toBody, world, inBody);
@@ -864,8 +879,9 @@ template <class Use> static void MoversEach(MoverFrame& mf, Use use)
         // Transparent materials (queue 2500+) write no depth: drawn, they would pass the depth test over everything
         // behind them (a camera-attached overlay took the whole frame). Opaque and cut-out only, as URP 12's pass.
         // shortcut: the first material decides for every submesh
-        // Sprites are never drawn here, only matched by depth: one that writes none matches nothing
-        void* material = g_mov.renderQueue.found() && klass != g_mov.spriteClass
+        // Sprites are never drawn here, only matched by depth: one that writes none matches nothing (REPLACED). URP's
+        // transparent ones (glows, icons) are left out: what lies on their plane behind them would take their motion
+        void* material = g_mov.renderQueue.found() && (klass != g_mov.spriteClass || g_mov.spritesOnly)
                              ? CallManaged<void*>(g_mov.sharedMaterial, r)
                              : nullptr;
         if (material && CallManaged<int>(g_mov.renderQueue, material) >= 2500)
@@ -1093,12 +1109,13 @@ const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, 
 {
     static BoxMotion ring[16]; // main thread writes, the render thread reads within the frames' ring (as g_frames)
     static unsigned next;
-    if (!g_mov.ready || !g_mov.bounds)
+    if (!(g_mov.ready || g_mov.spritesOnly) || !g_mov.bounds)
         return nullptr;
     BoxMotion& out = ring[next++ % 16];
     out.count = 0;
     g_idDraws.clear();
-    bool ids = !g_mov.idShaderMissing && IdMaterial(1); // the shader there: movers numbered, else boxes only
+    // The shader there: movers numbered, else boxes only
+    bool ids = !g_mov.spritesOnly && !g_mov.idShaderMissing && IdMaterial(1);
     MoverFrame mf;
     MoversBegin(camera, c, mf);
     Mat4 toBodyFromView;
@@ -1252,7 +1269,7 @@ const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, 
     return &out;
 }
 
-void InstallMovers()
+void InstallMovers(bool spritesOnly)
 {
     if (g_mov.installed)
         return;
@@ -1270,12 +1287,23 @@ void InstallMovers()
     g_mov.rendererType = rendererClass && il2cpp.typeObject ? il2cpp.typeObject(rendererClass) : nullptr;
     void* objectClass = FindClass("UnityEngine", "Object");
     g_mov.find = { MethodWithParams(objectClass, "FindObjectsOfType", { FindClass("System", "Type") }), nullptr };
+    if (!g_mov.find.found())
+    {
+        g_mov.find = { MethodWithParams(objectClass, "FindObjectsOfType",
+                                        { FindClass("System", "Type"), FindClass("System", "Boolean") }),
+                       nullptr };
+        g_mov.findInactive = true;
+    }
     g_mov.shaderFind = FindManaged("UnityEngine", "Shader", "Find", 1, nullptr);
     g_mov.materialCtor = MethodWithParams(g_mov.materialClass, ".ctor", { shaderClass });
     g_mov.localToWorld = rendererClass ? il2cpp.methodFromName(rendererClass, "get_localToWorldMatrix", 0) : nullptr;
     void* transformClass = FindClass("UnityEngine", "Transform"); // skinned meshes: their root bone's matrix
     g_mov.transformToWorld =
         transformClass ? il2cpp.methodFromName(transformClass, "get_localToWorldMatrix", 0) : nullptr;
+    if (g_mov.localToWorld && IsStub(g_mov.localToWorld)) // stripped (Between Horizons): from the transform instead
+        g_mov.localToWorld = nullptr;
+    g_mov.transform =
+        FindManaged("UnityEngine", "Component", "get_transform", 0, "UnityEngine.Component::get_transform");
     g_mov.rootBone = FindManaged("UnityEngine", "SkinnedMeshRenderer", "get_rootBone", 0, nullptr);
     g_mov.bounds = rendererClass ? il2cpp.methodFromName(rendererClass, "get_bounds", 0) : nullptr;
     void* filterClass = FindClass("UnityEngine", "MeshFilter");
@@ -1331,8 +1359,27 @@ void InstallMovers()
     g_mov.zBiasId = id("_ZBias");
     if (!g_mov.transformToWorld || !g_mov.rootBone.found()) // skinned meshes not drawn: their matrix is unknown
         g_mov.skinnedClass = nullptr;
+    bool matrix4 = g_mov.localToWorld || (g_mov.transform.found() && g_mov.transformToWorld);
+    if (spritesOnly)
+    {
+        MoversWithSprites();
+        g_mov.meshClass = g_mov.skinnedClass = nullptr;
+        g_mov.setMotionMode = FindManaged("UnityEngine", "Renderer", "set_motionVectorGenerationMode", 1,
+                                          "UnityEngine.Renderer::set_motionVectorGenerationMode");
+        g_mov.rendererType = g_mov.spriteClass && il2cpp.typeObject ? il2cpp.typeObject(g_mov.spriteClass) : nullptr;
+        g_mov.spritesOnly = g_mov.rendererType && g_mov.find.found() && matrix4 && g_mov.bounds &&
+                            g_mov.frameCount.found() && g_mov.cullingMask.found() && g_mov.name.found() &&
+                            il2cpp.gchandleNew && il2cpp.gchandleFree && il2cpp.gchandleNew(g_mov.rendererType, false);
+        Log("sprite motion: %s%s%s", g_mov.spritesOnly ? "available (ObjectMotion, D3D11), over URP's motion pass"
+                                                     : "unavailable (a method it needs is missing, stripped?)",
+            g_mov.spritesOnly && !g_mov.localToWorld ? "; matrices from their transforms" : "",
+            !g_mov.spritesOnly              ? ""
+            : g_mov.setMotionMode.found() ? "; taken out of URP's pass"
+                                          : "; URP's pass may draw them as quads (setter missing)");
+        return;
+    }
     g_mov.ready = g_mov.rendererType && g_mov.meshClass && g_mov.find.found() && g_mov.shaderFind.found() &&
-                  g_mov.materialCtor && g_mov.localToWorld && g_mov.setTarget && g_mov.clear && g_mov.setVp &&
+                  g_mov.materialCtor && matrix4 && g_mov.setTarget && g_mov.clear && g_mov.setVp &&
                   g_mov.setMatrix && g_mov.draw && g_mov.frameCount.found() && g_mov.cullingMask.found() &&
                   g_mov.name.found() && g_mov.prevMId && g_mov.nonJitteredId && g_mov.prevVpId && il2cpp.stringNew &&
                   il2cpp.objectNew && il2cpp.gchandleNew && il2cpp.gchandleFree &&
@@ -1353,3 +1400,4 @@ void MoversWithSprites()
 }
 
 bool MoversAvailable() { return g_mov.ready; }
+bool SpriteMoversAvailable() { return g_mov.spritesOnly; }

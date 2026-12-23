@@ -6,13 +6,14 @@
 // Here the view-space position comes from depth and a few projection terms, the camera's motion since last frame is
 // a rigid transform computed in double on the CPU (small numbers), and last frame's projection maps the result. No
 // jitter on either side. Compiled with fxc (cs_5_0) into mvrebuild_cs.h by build.bat; D3D11 and D3D12 both run it.
+// With LATE_DEPTH defined (mvrebuild_late_cs.h, D3D11's) it also takes a second depth, read after the transparents.
 
 cbuffer Constants : register(b0) {
     float4 P0;        // current GPU projection (no jitter): P00, P02, P11, P12
     float4 P1;        // P22, P23, P32, threshold (reversed-Z depth below which motion is rebuilt; 2 = everywhere)
     float4 M0, M1, M2;  // current view -> previous view, rows 0-2
     float4 Q0, Q1, Q3;  // previous GPU projection (no jitter), rows 0, 1 and 3
-    uint width, height, keepObjects, unused;  // keepObjects: URP's value stays where it reads as object motion
+    uint width, height, keepObjects, useLate;  // keepObjects: URP's value stays where it reads as object motion
     float4 Fix;  // xy: taken off URP's value (URP 12: the jitter it bakes in); z: tolerance per pixel of camera motion;
                  // w: 1 = an exact zero is missing motion (Unity's own on some surfaces), never kept
     float4 P2;   // current GPU projection: P03, P13, P33 (an orthographic camera's; 0 in perspective), unused
@@ -20,6 +21,9 @@ cbuffer Constants : register(b0) {
 
 Texture2D<float> Depth : register(t0);
 Texture2D<float2> Motion : register(t1);
+#ifdef LATE_DEPTH
+Texture2D<float> Late : register(t2);  // with useLate: the camera's depth buffer after the transparents
+#endif
 RWTexture2D<float2> OutMotion : register(u0);
 RWTexture2D<float> OutDepth : register(u1);
 
@@ -27,6 +31,15 @@ RWTexture2D<float> OutDepth : register(u1);
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= width || id.y >= height) return;
     float z = Depth[id.xy];
+    // Nearer in the late depth: a transparent that writes depth lies there (reversed Z; 0.1% apart is rounding). The
+    // motion texture was drawn before it and holds what is behind: camera motion at its own depth instead. A late depth
+    // that reads empty (0) changes nothing.
+    bool covered = false;
+#ifdef LATE_DEPTH
+    float late = useLate ? Late[id.xy] : 0.0;
+    covered = late > z * 1.001;
+    if (covered) z = late;
+#endif
     float2 raw = Motion[id.xy];
     float2 mv = raw - Fix.xy;
     if (z < P1.w) {
@@ -51,7 +64,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         float2 size = float2(width, height);
         float off = length((mv - camera) * size);
         bool missing = Fix.w > 0.0 && all(raw == 0.0);
-        if (!keepObjects || missing || off <= 0.05 + Fix.z * length(camera * size) || off >= 256.0) mv = camera;
+        if (!keepObjects || covered || missing || off <= 0.05 + Fix.z * length(camera * size) || off >= 256.0) mv = camera;
     }
     OutMotion[id.xy] = mv;
     OutDepth[id.xy] = z;

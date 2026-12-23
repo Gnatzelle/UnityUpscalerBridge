@@ -9,6 +9,7 @@
 *.7z
 *.map
 mvrebuild_cs.h
+mvrebuild_late_cs.h
 srgbencode_cs.h
 boxmotion_cs.h
 __pycache__/

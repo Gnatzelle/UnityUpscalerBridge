@@ -186,6 +186,7 @@ struct MvRebuild
     bool on;            // rebuild where depth < threshold (else a plain copy)
     bool keepObjects;   // keep URP's value where it differs from camera motion by a plausible object motion
     const BoxMotion* boxes; // optional, D3D11: objects' motion written over the rebuilt motion where their boxes are
+    void* late; // optional, D3D11: the depth after the transparents (R32 float), taken where it is nearer (LateDepth)
     void* boxIds;           // optional with boxes: the objects' numbers per pixel in alpha (row index + 1, ARGB half)
     float fix[4]; // taken off URP's value (x, y: URP 12's jitter), tolerance per pixel of camera motion (z), w: 1 = an
                   // exact zero is missing motion (Unity's own: Subnautica's ocean floor), rebuilt
@@ -241,6 +242,7 @@ struct Options
     std::atomic<bool> groundBodyMotion {
         false
     }; // built-in TAA's rebuilt motion relative to the player's ground body (Outer Wilds)
+    std::atomic<bool> lateDepth { false }; // URP 12-13: transparents that write depth get motion at their own depth
     std::atomic<bool> log { true };           // UnityUpscalerBridge.log and its copy in OptiScaler's log
     std::atomic<bool> reflex { false };       // Reflex markers + sleep from Unity's player loop (D3D11 / D3D12)
     std::atomic<bool> reactiveMask { false }; // opt-in: HDRP's DLSS bias colour mask handed on as the reactive mask
@@ -509,6 +511,7 @@ bool Ppv1TaaRecent();        // main thread: v1's own TAA ran within the last se
 // urp10.cpp
 void InstallUrp10Taa(void* cameraData); // URP 10-13 Force TAA: jitter, depth rebuild, NGX before post-processing
 bool Urp10TaaHooked();
+bool Urp10LateDepthAvailable();    // URP 12-13: the renderer's own depth buffer can be found (LateDepth)
 bool Urp10ObjectMotionAvailable(); // URP 12-13: URP's motion-vector pass can be queued (ObjectMotion)
 // builtin_taa.cpp
 void InstallBuiltinTaa(); // built-in pipeline without a post-processing stack: TAA of our own (ForceTaa)

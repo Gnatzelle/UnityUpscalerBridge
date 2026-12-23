@@ -7,6 +7,7 @@
 #include "bridge.h"
 #include <vector>
 #include "mvrebuild_cs.h" // kMvRebuildCs: mvrebuild.hlsl, compiled by build.bat
+#include "mvrebuild_late_cs.h" // kMvRebuildLateCs: the same with LATE_DEPTH, for D3D11
 #include "boxmotion_cs.h" // kBoxMotionCs: boxmotion.hlsl, compiled by build.bat
 
 namespace
@@ -17,7 +18,7 @@ constexpr auto kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RE
 struct Constants
 {
     float p0[4], p1[4], m[12], q[12];
-    uint32_t width, height, keepObjects, unused;
+    uint32_t width, height, keepObjects, useLate;
     float fix[4], p2[4];
 };
 static_assert(sizeof(Constants) == 176, "matches the shader's cbuffer");
@@ -163,7 +164,7 @@ bool Ready11(ID3D11Device* device)
     if (g11.cs)
         g11.cs->Release(), g11.cb->Release(), g11 = {};
     D3D11_BUFFER_DESC b { sizeof(Constants), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
-    if (FAILED(device->CreateComputeShader(kMvRebuildCs, sizeof(kMvRebuildCs), nullptr, &g11.cs)) ||
+    if (FAILED(device->CreateComputeShader(kMvRebuildLateCs, sizeof(kMvRebuildLateCs), nullptr, &g11.cs)) ||
         FAILED(device->CreateBuffer(&b, nullptr, &g11.cb)))
     {
         g11.failed = true;
@@ -281,7 +282,7 @@ void Boxes11(ID3D11Device* device, ID3D11DeviceContext* ctx, Own& o, const Const
         idsSrv->Release();
 }
 
-bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Constants& c)
+bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, Constants c)
 {
     ID3D11Device* device = nullptr;
     depth->GetDevice(&device);
@@ -294,7 +295,7 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
     // Without motion vectors every pixel is rebuilt: an empty slot, read as 0
     DXGI_FORMAT dv = DepthView(dd.Format), mvv = mv ? MotionView(md.Format) : DXGI_FORMAT_R16G16_FLOAT;
     Own* o = nullptr;
-    ID3D11ShaderResourceView *depthSrv = nullptr, *mvSrv = nullptr;
+    ID3D11ShaderResourceView *depthSrv = nullptr, *mvSrv = nullptr, *lateSrv = nullptr;
     bool ok = dv && mvv && dd.SampleDesc.Count == 1 && (!mv || md.SampleDesc.Count == 1) && Ready11(device) &&
               (o = OwnFor(f.key, c.width, c.height)) && Textures11(device, *o);
     if (ok)
@@ -305,17 +306,24 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
         ok = SUCCEEDED(device->CreateShaderResourceView(depth, &v, &depthSrv));
         v.Format = mvv;
         ok = ok && (!mv || SUCCEEDED(device->CreateShaderResourceView(mv, &v, &mvSrv)));
+        auto* late = ok && f.rebuild.late ? static_cast<ID3D11Resource*>(ResolveTexture(f.rebuild.late)) : nullptr;
+        v.Format = DXGI_FORMAT_R32_FLOAT; // a texture of ours, the depth's size
+        c.useLate = late && SUCCEEDED(device->CreateShaderResourceView(late, &v, &lateSrv));
+        static bool told; // render thread
+        if (f.rebuild.late && !told && (told = true))
+            Log("late depth: %s", c.useLate ? "read, taken where it is nearer than the depth texture"
+                                            : "not readable, the depth texture alone is used");
     }
     if (ok)
     {
         // Unity's compute state, put back afterwards.
         ID3D11ComputeShader* oldCs = nullptr;
         ID3D11Buffer* oldCb = nullptr;
-        ID3D11ShaderResourceView* oldSrv[2] {};
+        ID3D11ShaderResourceView* oldSrv[3] {};
         ID3D11UnorderedAccessView* oldUav[2] {};
         ctx->CSGetShader(&oldCs, nullptr, nullptr);
         ctx->CSGetConstantBuffers(0, 1, &oldCb);
-        ctx->CSGetShaderResources(0, 2, oldSrv);
+        ctx->CSGetShaderResources(0, 3, oldSrv);
         ctx->CSGetUnorderedAccessViews(0, 2, oldUav);
         ctx->UpdateSubresource(g11.cb, 0, nullptr, &c, 0, 0);
         // A texture still bound as Unity's render target (the last Blit into it: URP 12's motion copy) is read as
@@ -336,11 +344,11 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
                 r->Release();
         }
         ctx->OMSetRenderTargets(0, nullptr, nullptr);
-        ID3D11ShaderResourceView* srv[2] = { depthSrv, mvSrv };
+        ID3D11ShaderResourceView* srv[3] = { depthSrv, mvSrv, lateSrv };
         ID3D11UnorderedAccessView* uav[2] = { o->mvUav11, o->depthUav11 };
         ctx->CSSetShader(g11.cs, nullptr, 0);
         ctx->CSSetConstantBuffers(0, 1, &g11.cb);
-        ctx->CSSetShaderResources(0, 2, srv);
+        ctx->CSSetShaderResources(0, 3, srv);
         ctx->CSSetUnorderedAccessViews(0, 2, uav, nullptr);
         ctx->Dispatch((c.width + 7) / 8, (c.height + 7) / 8, 1);
         if (f.rebuild.on && f.rebuild.boxes && f.rebuild.boxes->count)
@@ -348,7 +356,7 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
                     f.rebuild.boxIds ? static_cast<ID3D11Resource*>(ResolveTexture(f.rebuild.boxIds)) : nullptr);
         ctx->CSSetShader(oldCs, nullptr, 0);
         ctx->CSSetConstantBuffers(0, 1, &oldCb);
-        ctx->CSSetShaderResources(0, 2, oldSrv);
+        ctx->CSSetShaderResources(0, 3, oldSrv);
         ctx->CSSetUnorderedAccessViews(0, 2, oldUav, nullptr);
         ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, oldRtv, oldDsv);
         for (ID3D11RenderTargetView* v : oldRtv)
@@ -357,7 +365,7 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
         if (oldDsv)
             oldDsv->Release();
         for (IUnknown* u : { static_cast<IUnknown*>(oldCs), static_cast<IUnknown*>(oldCb),
-                             static_cast<IUnknown*>(oldSrv[0]), static_cast<IUnknown*>(oldSrv[1]),
+                             static_cast<IUnknown*>(oldSrv[0]), static_cast<IUnknown*>(oldSrv[1]), static_cast<IUnknown*>(oldSrv[2]),
                              static_cast<IUnknown*>(oldUav[0]), static_cast<IUnknown*>(oldUav[1]) })
             if (u)
                 u->Release();
@@ -367,6 +375,8 @@ bool Rebuild11(Frame& f, ID3D11Resource* depth, ID3D11Resource* mv, const Consta
         depthSrv->Release();
     if (mvSrv)
         mvSrv->Release();
+    if (lateSrv)
+        lateSrv->Release();
     ctx->Release();
     device->Release();
     return ok;
@@ -646,8 +656,12 @@ static bool ReadRg16(ID3D11Resource* tex, std::vector<float>& out, UINT& w, UINT
 
 static void LogUrpMotion(ID3D11Resource* in, ID3D11Resource* out, const Frame& f)
 {
-    static unsigned calls; // render thread: once, ~10 s in (past the menu's camera)
-    if (++calls != 600)
+    // Render thread: once, ~10 s in (past the menu's camera), and three times with sprites moving: their pixels differ
+    // from URP's as its pass leaves sprites out; none differing means it still draws them, as whole quads
+    static unsigned calls, moving;
+    unsigned sprites = f.rebuild.boxes ? f.rebuild.boxes->count : 0;
+    bool sample = sprites && (++moving == 60 || moving == 600 || moving == 1800);
+    if (++calls != 600 && !sample)
         return;
     std::vector<float> a, b;
     UINT w = 0, h = 0, w2 = 0, h2 = 0;
@@ -667,8 +681,8 @@ static void LogUrpMotion(ID3D11Resource* in, ID3D11Resource* out, const Frame& f
     }
     double n = count ? count : 1;
     Log("URP 12 motion %ux%u: URP's less the jitter fix (%.3f,%.3f) mean %.3f,%.3f px; rebuilt mean %.3f,%.3f px; "
-        "%.1f%% the same (kept or agreeing); URP's minus rebuilt mean %.3f,%.3f px, max %.2f px",
-        w, h, fx, fy, ix / n, iy / n, ox / n, oy / n, 100.0 * kept / n, dx / n, dy / n, dmax);
+        "%.2f%% the same (kept or agreeing); URP's minus rebuilt mean %.3f,%.3f px, max %.2f px; %u moving sprites",
+        w, h, fx, fy, ix / n, iy / n, ox / n, oy / n, 100.0 * kept / n, dx / n, dy / n, dmax, sprites);
 }
 
 // Render thread, in an event recorded where URP's depth and motion vectors are current (its TAA pass): `f`'s depth

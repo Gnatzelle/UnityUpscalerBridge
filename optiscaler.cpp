@@ -14,14 +14,15 @@ enum : unsigned
     kCameraMv = 4,
     kInstanceMv = 8,
     kGroundBody = 16,
-    kObjectMotion = 32
+    kObjectMotion = 32,
+    kLateDepth = 64
 };
 static const struct GameDefaults
 {
     const wchar_t* exe;
     unsigned
         on; // options turned on: ForceTaa, UrpOverlayUi, CameraMotionVectors, InstanceMotionVectors, GroundBodyMotion,
-            // ObjectMotion
+            // ObjectMotion, LateDepth
     const char *ppMotionVectors, *ppDepth; // nullptr: Unity's
 } kGames[] = {
     // The Long Dark: own merged world + weapon motion vectors and depth (CameraGlobalRT)
@@ -60,6 +61,8 @@ static const struct GameDefaults
     { L"Neon White.exe", kForceTaa | kObjectMotion },
     // Hell Clock: PPv2 without a TAA option
     { L"Hell Clock.exe", kForceTaa },
+    // Between Horizons (demo): URP 12; its holograms are transparent and write depth, after URP's depth texture is made
+    { L"Between Horizons Demo.exe", kLateDepth },
 };
 static const GameDefaults* g_gameDefaults;
 
@@ -90,6 +93,8 @@ void ApplyGameDefaults()
                 g_opt.groundBodyMotion = true;
             if (g.on & kObjectMotion)
                 g_opt.objectMotion = true;
+            if (g.on & kLateDepth)
+                g_opt.lateDepth = true;
         }
 }
 
@@ -120,11 +125,11 @@ static void LoadOwnIni()
     ReadOptions(ini, section);
     Log("options from %ls (over OptiScaler's): BridgeTaa %d, BridgeFsr2 %d, BridgeStp %d, Fsr1ToTaau %d, ForceTaa %d, "
         "JitterTransparents %d, UrpRenderScale %.2f, UrpStackTaa %d, UrpOverlayUi %d, CameraMotionVectors %d, "
-        "ObjectMotion %d, GroundBodyMotion %d, ReactiveMask %d, Reflex %d, Hudless %d",
+        "ObjectMotion %d, GroundBodyMotion %d, LateDepth %d, ReactiveMask %d, Reflex %d, Hudless %d",
         ini, g_opt.taa.load(), g_opt.fsr2.load(), g_opt.stp.load(), g_opt.fsr1Taau.load(), g_opt.forceTaa.load(),
         g_opt.jitterTransparents.load(), g_opt.urpRenderScale.load(), g_opt.urpStackTaa.load(),
         g_opt.urpOverlayUi.load(), g_opt.cameraMotionVectors.load(), g_opt.objectMotion.load(),
-        g_opt.groundBodyMotion.load(), g_opt.reactiveMask.load(), g_opt.reflex.load(), g_opt.hudless.load());
+        g_opt.groundBodyMotion.load(), g_opt.lateDepth.load(), g_opt.reactiveMask.load(), g_opt.reflex.load(), g_opt.hudless.load());
 }
 
 void LoadOptions()
@@ -138,13 +143,14 @@ void LoadOptions()
     if (g_gameDefaults && !logged && (logged = true))
         Log("game defaults for %ls: PpMotionVectors %s, PpDepth %s, ForceTaa %d, UrpOverlayUi %d, CameraMotionVectors "
             "%d, "
-            "GroundBodyMotion %d, ObjectMotion %d (now %s, %s, %d, %d, %d, %d, %d)",
+            "GroundBodyMotion %d, ObjectMotion %d, LateDepth %d (now %s, %s, %d, %d, %d, %d, %d, %d)",
             g_gameDefaults->exe, g_gameDefaults->ppMotionVectors ? g_gameDefaults->ppMotionVectors : "Unity's",
             g_gameDefaults->ppDepth ? g_gameDefaults->ppDepth : "Unity's", !!(g_gameDefaults->on & kForceTaa),
             !!(g_gameDefaults->on & kOverlayUi), !!(g_gameDefaults->on & kCameraMv),
-            !!(g_gameDefaults->on & kGroundBody), !!(g_gameDefaults->on & kObjectMotion), g_opt.ppMotionVectors,
+            !!(g_gameDefaults->on & kGroundBody), !!(g_gameDefaults->on & kObjectMotion),
+            !!(g_gameDefaults->on & kLateDepth), g_opt.ppMotionVectors,
             g_opt.ppDepth, g_opt.forceTaa.load(), g_opt.urpOverlayUi.load(), g_opt.cameraMotionVectors.load(),
-            g_opt.groundBodyMotion.load(), g_opt.objectMotion.load());
+            g_opt.groundBodyMotion.load(), g_opt.objectMotion.load(), g_opt.lateDepth.load());
 }
 
 // The bridge's keys from one ini section; a missing key or "auto" leaves the option as it is.
@@ -172,6 +178,7 @@ static void ReadOptions(const wchar_t* ini, const wchar_t* section)
     get(L"InstanceMotionVectors", g_opt.instanceMotionVectors);
     get(L"ObjectMotion", g_opt.objectMotion);
     get(L"GroundBodyMotion", g_opt.groundBodyMotion);
+    get(L"LateDepth", g_opt.lateDepth);
     get(L"ReactiveMask", g_opt.reactiveMask);
     get(L"Reflex", g_opt.reflex);
     get(L"Hudless", g_opt.hudless);
@@ -524,7 +531,8 @@ static void DrawStatusTab(void*)
            "Ticked: camera motion is rebuilt from depth for every pixel and\n"
            "objects moving on their own keep their motion (D3D11 / D3D12).\n"
            "URP 12-13: from URP's own motion pass (made for XR, never run on\n"
-           "desktop; experimental: cut-out materials move as whole quads).\n"
+           "desktop; experimental: cut-out materials move as whole quads);\n"
+           "sprites as a whole, by depth (D3D11, perspective cameras).\n"
            "URP 10-11 / built-in without Unity's motion vectors: moving meshes\n"
            "drawn by the bridge with Unity's motion shader, or outlined with\n"
            "another of its shaders where the build lacks it (Outer Wilds;\n"
@@ -533,6 +541,12 @@ static void DrawStatusTab(void*)
            "counts as missing (surfaces Unity leaves without motion).\n"
            "Unticked: URP 10-13: camera motion only; PPv1 / PPv2: as the\n"
            "option above decides.");
+    toggle("Motion for transparents that write depth (URP 12-13)", g_opt.lateDepth, "LateDepth",
+           Urp10LateDepthAvailable(),
+           "Ticked: transparent things that write depth (holograms) get camera\n"
+           "motion at their own distance, not that of what is behind them\n"
+           "(experimental, D3D11). Glass that writes depth gets its own too.\n"
+           "Unticked: motion and depth of what is behind them.");
     if (Urp17TaaHooked())
     {
         toggle("Object motion for instanced draws (URP 17)", g_opt.instanceMotionVectors, "InstanceMotionVectors",
@@ -656,6 +670,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
     g_opt.instanceMotionVectors = api->GetBool(plugin, "InstanceMotionVectors", g_opt.instanceMotionVectors);
     g_opt.objectMotion = api->GetBool(plugin, "ObjectMotion", g_opt.objectMotion); // a per-game default may have set it
     g_opt.groundBodyMotion = api->GetBool(plugin, "GroundBodyMotion", g_opt.groundBodyMotion);
+    g_opt.lateDepth = api->GetBool(plugin, "LateDepth", g_opt.lateDepth);
     for (auto [key, out] :
          { std::pair<const char*, char*> { "PpMotionVectors", g_opt.ppMotionVectors }, { "PpDepth", g_opt.ppDepth } })
     {

@@ -6,6 +6,11 @@
   the game's present pass runs once more before its UI is drawn, and the screen is copied then.
   `ObjectMotion` (experimental, off by default, D3D11): moving meshes and the characters, which are sprites, get their
   own motion as a whole; a sprite's pixels are found by depth, on its plane. A sprite animated in place gets none.
+- `ObjectMotion` on URP 12-13 Force TAA (D3D11): sprites that write depth (Between Horizons' characters) get their own
+  motion as a whole; URP's motion pass drew them as boxes. An animation in place gets none; transparent sprites and
+  orthographic cameras are left out. Works in game.
+- `LateDepth` (new, experimental; URP 12-13 Force TAA, D3D11): transparents that write depth (Between Horizons'
+  holograms) get camera motion at their own depth, not that of what is behind them. On by default for its demo only.
 - Unity 6 IL2CPP games: no crash when the bridge frees one of its object handles (textures remade at a new resolution,
   `ObjectMotion`'s object list); they are 64-bit there and were cut to 32.
 - URP 17 Force TAA: a base camera with post-processing off under an overlay camera that runs it (Nuclear Option:

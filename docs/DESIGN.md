@@ -175,6 +175,22 @@ storage). Kept only when URP's previous matrices are last frame's. On D3D11 the 
 for its dispatch: the copy's destination was still bound, and D3D11 hands a shader nothing for a texture bound as a
 render target (every value read as 0).
 
+Sprites on URP 12-13 (_source: urp10.cpp, U10Run; unity.cpp, InstallMovers(true)_): Between Horizons' characters are
+SpriteRenderers with an opaque cut-out material that writes depth. URP's pass draws a moving one as its whole quad,
+cut-out and all, and only while it faces the camera (seen in game: a box around who walks right, nothing walking
+left), so each is set to motionVectorGenerationMode Camera, which should keep it out of that pass. They go as boxes on
+their own plane, as on REPLACED, over the rebuilt motion; meshes stay with URP's pass. Only SpriteRenderers are listed
+(every 60 frames); transparent ones (queue 2500+) are left out. D3D11, perspective only. Renderer.localToWorldMatrix
+is stripped there: the matrix comes from the transform. Works in game, both
+ways (player report).
+
+LateDepth (URP 12-13, _source: urp10.cpp, U10LateDepth; mvrebuild.hlsl_): URP's depth texture and motion pass come before
+the transparents, so one that writes depth (Between Horizons' holograms, queue 2999) had the motion of the wall behind
+it. The renderer's own depth buffer (m_ActiveCameraDepthAttachment, noted after Setup) holds them by post-processing: it
+is copied too, and where it is nearer the rebuild takes that depth and its camera motion, and drops URP's value (the
+wall's, which would read as an object's motion). Their own movement and shader effects are not seen. The depth buffer
+is found and read in game. D3D11 only: D3D12's root signature has no third input. On for Between Horizons Demo only.
+
 ObjectMotion (URP 10-11, _source: unity.cpp, before g_mov_): URP 10 has no motion-vector pass, so the bridge draws one.
 Before the rebuild, the candidates' matrices are read: mesh renderers seen visible within 200 m by a rolling scan (a
 slice of the scene's renderers each frame, all within about 30 frames; the renderers found every 600 frames and for a
