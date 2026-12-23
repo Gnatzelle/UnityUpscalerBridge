@@ -31,6 +31,8 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 
 | Game | Upscales | In game, choose | Tested with | Notes | Images |
 |---|---|---|---|---|---|
+| 1000xRESIST | No (DLAA) | TAA | DX11 | | [1](https://github.com/user-attachments/assets/89df965c-ad95-4404-9b6c-7ba03cfa8d0b) [2](https://github.com/user-attachments/assets/7d99f9e3-e2e7-45e0-9f7e-cc4cb78db7c4) |
+| Against the Storm | No (DLAA) | Force TAA | DX11 | Force TAA on. Reflex option works. | [1](https://github.com/user-attachments/assets/35e02bd9-c324-4c3c-b0f4-821f21ec4d52) [2](https://github.com/user-attachments/assets/2aa4a960-dbe4-4504-b921-0ba04d58a020) [3](https://github.com/user-attachments/assets/1bca55df-6260-4a57-8c54-ea9471bc8d46) |
 | Atelier Resleriana RW | Not reported | Automatic | Not reported | Reported working by a contributor. Needs 0.5.1 |  |
 | ATLYSS | No (DLAA) | Automatic | DX11 | The game's MSAA is switched off while it runs |  |
 | Art of Rally | No (DLAA) | Automatic | DX11 |  | [1](https://github.com/user-attachments/assets/41b642a4-9e5b-4e01-ada4-cb41ec557269) |
@@ -43,6 +45,7 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | Contraband Police | No (DLAA) | Force TAA | DX11 | Hudless and Reflex work |
 | Cult of the Lamb | No (DLAA) | Automatic | DX11 | See-through object outlines flicker; turning `JitterTransparents` off may help, Reflex works | [1](https://github.com/user-attachments/assets/f162f431-7e76-469e-9d4e-4253bb6b3164) [2](https://github.com/user-attachments/assets/9ff45e47-2711-40b3-82f7-52d24644eae6) |
 | Darkest Dungeon II | Yes, see notes | TAA, or Force TAA | DX11 | The carriage's dust can show in the wrong place. TAA in fights: fix being tested |
+| Death's Door | No (DLAA) | TAA | DX11 | In-Game ANTI ALIASING option must be enabled. Reflex option works | [1](https://github.com/user-attachments/assets/2e405a52-6cde-492a-8ad5-5b10ef5672b6) [2](https://github.com/user-attachments/assets/ef1b28a9-2795-49a0-a580-5696aa68a415) [3](https://github.com/user-attachments/assets/f9a02d97-b937-4d8e-a272-6dd81add218d) |
 | Deep Rock Survivor | Yes, see notes | TAA | DX11 | Upscaling works, but the UI goes through the upscaler too and moves with the camera: keep the render scale at 1.0 for now | [1](https://github.com/user-attachments/assets/19cc6e02-260a-4b62-90b6-cb450a32ff3c) [2](https://github.com/user-attachments/assets/bc8e482f-375a-446f-b898-3ce6d5be7f3c) |
 | Dinkum | Yes | Force TAA | DX11 | Fine after the intro; during the intro's zeppelin flight FSR 3.1 shows dark blocks around its moving shadow. Reflex and Hudless work |
 | Dungeons of Hinterberg | No (DLAA) | Force TAA | DX11 | | [1](https://github.com/user-attachments/assets/071cfa8b-34fb-4340-b82e-425b23549082) [2](https://github.com/user-attachments/assets/40348aef-a654-42e5-9208-fdc21dea86e7) |
@@ -89,6 +92,7 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | SULFUR | No (DLAA) | Automatic | DX11 | Reflex and Hudless work | [1](https://github.com/user-attachments/assets/bd4be8a5-f27c-41f1-a07d-ac0e77a4e059) [2](https://github.com/user-attachments/assets/5b41e7a0-d29d-4218-885e-00fe42c85e35) [3](https://github.com/user-attachments/assets/1926c555-3bcc-4e1c-be1b-7702bfe43ee1) [4](https://github.com/user-attachments/assets/f06eb902-3ba7-491a-b9ff-b3db59aeff5e) |
 | SWORN | Yes | TAA | DX11 | | [1](https://github.com/user-attachments/assets/4ff5107c-3b93-45ab-b7b9-0eb931ec8363) [2](https://github.com/user-attachments/assets/4fb6b090-b2b6-4578-b9c3-ba63c20da76a) |
 | Synthetik 2 | No (DLAA) | TAA | DX11 |  | [1](https://github.com/user-attachments/assets/3d949377-b7af-42ae-b843-d72d203a5e6e) |
+| The Last Hero of Nostalgaia | No (DLAA] | Force TAA | DX11 | Force TAA on required. Reflex option works. | [1](https://github.com/user-attachments/assets/1cb5244c-af49-44d5-b534-79b127b8fcf7) [2](https://github.com/user-attachments/assets/21e8b131-20a9-4392-9dc6-12cce1db3345) |
 | The Long Dark | No (DLAA) | TAA | DX11 | The game hands over poor depth information, which limits quality. Hudless works |
 | The Planet Crafter | Yes | Force TAA | DX11 | The game's MSAA is switched off while it runs. Hudless works |
 | The Rogue Prince of Persia | No (DLAA) | Automatic | DX11 | Reflex works | [1](https://github.com/user-attachments/assets/fdb51768-4b6b-4c47-8d40-c9e9fae3f64c) [2](https://github.com/user-attachments/assets/d9a74453-f0ab-45c1-b5db-2a0786f84328) |
