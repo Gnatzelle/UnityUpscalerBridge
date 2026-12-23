@@ -37,6 +37,8 @@
 - PPv2 on Mono games without `SetRenderTarget(RenderTargetIdentifier)` (Hell Clock 1.2.1, stripped too): the method it
   calls is used, as on IL2CPP; it was refused for not being compiled yet. Force TAA on by default for Hell Clock
   (a player reports it working).
+- PPv2 on D3D11: an orthographic camera's frame without any depth texture gets a flat one of the bridge's instead of
+  skipping the upscaler (Realm of Ink ran for about a second; a player reports it working).
 - URP 17 Force TAA leaves orthographic cameras that draw into a texture alone (Nuclear Option's cockpit screens).
 - The URP camera log line names each camera.
 - Unity 5 games no longer crash at start (Motorsport Manager, Unity 5.5): Unity's plugin interfaces are looked up

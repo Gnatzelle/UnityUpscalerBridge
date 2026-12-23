@@ -1,5 +1,6 @@
 // ppv2.cpp: Post Processing Stack v2 TAA (built-in pipeline) and its Force TAA.
 #include "unity.h"
+#include <vector>
 
 // --- Post Processing Stack v2 (built-in pipeline): TemporalAntialiasing.Render(PostProcessRenderContext) ---
 // D3D12 takes Unity's camera motion vectors and depth only (PpMotionVectors / PpDepth names are D3D11 only).
@@ -28,6 +29,30 @@ static struct
     ID3D11DeviceContext* context; // set once on the main thread, used on the render thread
     std::atomic<bool> noDepthBound; // a TAA draw bound no depth buffer: the global depth offered from then on
 } g_pp;
+
+// Render thread: a depth texture of ours, the same value everywhere, for an orthographic camera whose frame has none (a
+// 2D scene, Realm of Ink): motion comes from Unity's own vectors, the upscaler only needs a depth to be there.
+static ID3D11Texture2D* FlatDepth(UINT w, UINT h)
+{
+    static ID3D11Texture2D* texture;
+    if (D3D11_TEXTURE2D_DESC d; Dx11Desc(texture, d) && d.Width == w && d.Height == h)
+        return texture;
+    if (texture)
+        texture->Release(), texture = nullptr;
+    std::vector<float> values(size_t { w } * h, 0.5f);
+    D3D11_TEXTURE2D_DESC d { w, h, 1, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT,
+                             D3D11_BIND_SHADER_RESOURCE };
+    D3D11_SUBRESOURCE_DATA init { values.data(), w * UINT { sizeof(float) } };
+    ID3D11Device* device = nullptr;
+    g_pp.context->GetDevice(&device);
+    bool ok = SUCCEEDED(device->CreateTexture2D(&d, &init, &texture));
+    device->Release();
+    static bool told;
+    if (!told && (told = true))
+        Log("PPv2 TAA: no depth texture for an orthographic camera, a flat one of ours %s",
+            ok ? "in its place" : "FAILED");
+    return ok ? texture : texture = nullptr;
+}
 
 static void __stdcall OnCaptureEvent(int eventId, void* data)
 {
@@ -79,6 +104,7 @@ static void __stdcall OnCaptureEvent(int eventId, void* data)
     }
     if (!f.depth)
         f.depth = f.depthGlobal, g_pp.noDepthBound = true;
+    bool flat = !f.depth && f.orthographic && f.mv && (f.depth = FlatDepth(f.init.inW, f.init.inH)) != nullptr;
     static const void* described[8]; // render thread: the first 8 cameras' textures, once each
     auto* slot = std::find(std::begin(described), std::end(described), f.key);
     if (slot == std::end(described) &&
@@ -88,7 +114,7 @@ static void __stdcall OnCaptureEvent(int eventId, void* data)
         Log("PPv2 camera %p (%ux%u):", f.key, f.init.inW, f.init.inH);
         LogFrameTextures(f);
         // No depth among them (GTFO in game, its menu has one): name what the TAA shader does read.
-        for (int i = 0; !f.depth && i < 16; i++)
+        for (int i = 0; (!f.depth || flat) && i < 16; i++)
             if (D3D11_TEXTURE2D_DESC d; Dx11Desc(bound[i], d))
                 Log("  TAA shader input t%d: %ux%u format %d bind 0x%X", i, d.Width, d.Height, d.Format, d.BindFlags);
     }

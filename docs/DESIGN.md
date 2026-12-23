@@ -57,7 +57,8 @@ PPv2 hands TAA its textures as RenderTargetIdentifiers, often temporary-RT ids w
 and Unity's camera motion vectors are not reachable from scripts at all. So PPv2's own TAA draw runs and the render
 thread reads what it used: our command buffer binds the source first (captured), then right after PPv2's draw a
 plugin event reads the still-bound destination and shader inputs (motion vectors, depth), and NGX overwrites the
-destination. A frame missing a texture keeps PPv2's result. Only configured global names (PpMotionVectors / PpDepth,
+destination. A frame missing a texture keeps PPv2's result, except that an orthographic camera's without depth (none
+bound, no global one) gets a flat depth texture of ours. Only configured global names (PpMotionVectors / PpDepth,
 for games whose TAA inputs are not the camera's own) are looked up on the main thread: GetNativeTexturePtr waits for
 Unity's render thread (R.E.P.O.: ~180 us per call, ~1 ms per frame), the bound inputs cost nothing.
 D3D12 has no bound-state query, so there PPv2's TAA still runs and then, in its own command buffer, its source,

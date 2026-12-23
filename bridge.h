@@ -203,6 +203,7 @@ struct Frame
     bool boundOutput;  // D3D11: output is the render target bound when the event runs (a render graph raster pass's)
     void* mask;        // optional: HDRP's DLSS bias colour mask (OptiScaler's reactive mask for FSR / XeSS)
     void* depthGlobal; // PPv2: the global depth, taken when its TAA draw binds no depth buffer
+    bool orthographic; // the camera is (SetCamera)
     MvRebuild rebuild; // URP 17: set at record time, used by the rebuild event (mvfix.cpp)
 };
 

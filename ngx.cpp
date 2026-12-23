@@ -327,7 +327,7 @@ void SetCamera(Frame& f, void* camera)
     if (camera && size.found() && CallManaged<bool>(ortho, camera) && f.farPlane > f.nearPlane)
     {
         PerspectiveStandIn s = OrthographicStandIn(f.nearPlane, f.farPlane, CallManaged<float>(size, camera));
-        f.nearPlane = s.nearPlane, f.farPlane = s.farPlane, f.fovY = s.fovY;
+        f.nearPlane = s.nearPlane, f.farPlane = s.farPlane, f.fovY = s.fovY, f.orthographic = true;
         static bool told; // main thread
         if (!told && (told = true))
             Log("camera %p is orthographic: FSR gets a distant narrow perspective camera in its place (near %.0f far "
