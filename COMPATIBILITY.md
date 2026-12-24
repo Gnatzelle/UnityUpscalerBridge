@@ -75,7 +75,7 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | Nuclear Option | Yes | Force TAA | DX11 | No hudless |  |
 | Occupy Mars: The Game | No (DLAA) | TAA | DX11 | Reported working by a player, also with frame generation |  |
 | Outer Wilds | No (DLAA) | Automatic | DX11 | NPCs, foliage and particles can smear. `ObjectMotion` (optional, experimental) gives walking NPCs and other moving objects their own motion (as a whole: animation in place still relies on camera MVs). Reflex works |  |
-| Outward: Definitive Edition | No (DLAA) | Force TAA | DX11 | The game's render scale only stretches the image. Hudless works at full render scale only |
+| Outward: Definitive Edition | No (DLAA) | Force TAA | DX11 | The game's render scale only stretches the image. Hudless works at full render scale only | [1](https://github.com/user-attachments/assets/0e94465b-3252-43d1-8df4-106e49477cbd) |
 | Oxygen Not Included | No (DLAA) | Automatic | DX11 | Works, but not recommended due to artstyle changes, Reflex works | [1](https://github.com/user-attachments/assets/6ec5b8e3-14b7-4c4e-b91a-98d63574aa85) [2](https://github.com/user-attachments/assets/a2f1e329-4c56-4df2-8c56-eaff134970d4) |
 | PEAK | Yes | STP, or TAA with Force TAA | DX11, DX12, Vulkan | |
 | Pools | Yes | DLSS, FSR or TAA | DX11 | |
@@ -134,6 +134,7 @@ The game needs Unity 2019 or newer; the oldest version confirmed to work is 2019
 | Lost in Random (2021) | The game has no TAA (FXAA only) and its build lacks what Force TAA needs. It also closes at start on Proton |
 | Motorsport Manager | Unity 5 with the old Mono runtime, which the bridge doesn't support; its only anti-aliasing is FXAA-style post effects (no TAA) |
 | Ori and the Will of the Wisps | Its own renderer draws the scene in separate layers, which can't be upscaled as one image |
+| Pathfinder: Wrath of the Righteous | Custom renderer |
 | Skul: The Hero Slayer | Not compatible: Unity's plugin-event/native-texture API is missing |
 | Solo Leveling: ARISE OVERDRIVE | The game's modified TAA crashes when forced on (black screen) |
 | Tales of Berseria Remastered | Its own renderer has no TAA (FXAA and SMAA only) and no motion data, so there is nothing to take over |
