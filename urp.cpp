@@ -1001,6 +1001,8 @@ static void InstallUrp14Taa(void* cameraData)
     void* taa = FindClass(ns, "TemporalAA");
     const MethodInfo* execute = taa ? il2cpp.methodFromName(taa, "ExecutePass", 6) : nullptr;
     g_found.urp = execute ? 14 : 13;
+    if (!execute && InstallKuroTaa(cameraData))
+        return void(g_found.urp = 14);
     if (!execute)
     { // the bridge's own TAA instead (urp10.cpp)
         Log("URP before 14: no TAA, jitter or motion vectors of its own");
@@ -1669,7 +1671,7 @@ void InstallUrpHooks()
 
 bool UrpStpHooked() { return g_stp.origRecord != nullptr; }
 bool Urp17TaaHooked() { return g_urpTaa.origRecord != nullptr; }
-bool UrpTaaHooked() { return g_urpTaa.origRecord != nullptr || g_urp14.orig != nullptr || g_compat.orig != nullptr; }
+bool UrpTaaHooked() { return g_urpTaa.origRecord != nullptr || g_urp14.orig != nullptr || g_compat.orig != nullptr || KuroTaaHooked(); }
 bool UrpStackTaaAvailable() { return g_stack.installed && !g_stack.broken; }
 bool UrpOverlayUiAvailable() { return g_ui.installed; }
 // TAA upscaling: URP 14-16 on D3D11 / D3D12 / Vulkan, URP 17 on D3D11 (D3D12 / Vulkan with the FSR pass's
@@ -1682,4 +1684,4 @@ bool UrpUpscaleAvailable()
     bool other = renderer == kRendererD3D12 || renderer == kRendererVulkan;
     return (g_urpUp.ready && (d3d11 || other)) || (g_up17.ready && (d3d11 || (other && Up17Attachment())));
 }
-bool UrpForceTaaAvailable() { return g_urpForce.hooked || g_urp14Force.origCamera != nullptr; }
+bool UrpForceTaaAvailable() { return g_urpForce.hooked || g_urp14Force.origCamera != nullptr || KuroForceTaaAvailable(); }

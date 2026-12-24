@@ -13,3 +13,4 @@ mvrebuild_late_cs.h
 srgbencode_cs.h
 boxmotion_cs.h
 __pycache__/
+restorealpha_cs.h
