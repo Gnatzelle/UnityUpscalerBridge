@@ -173,6 +173,7 @@ static void ReadOptions(const wchar_t* ini, const wchar_t* section)
     get(L"BridgeStp", g_opt.stp);
     get(L"Fsr1ToTaau", g_opt.fsr1Taau);
     get(L"ForceTaa", g_opt.forceTaa);
+    get(L"LimitRenderScale", g_opt.limitRenderScale);
     get(L"JitterTransparents", g_opt.jitterTransparents);
     get(L"UrpStackTaa", g_opt.urpStackTaa);
     get(L"UrpOverlayUi", g_opt.urpOverlayUi);
@@ -326,6 +327,12 @@ const char* CompatSummary(char* buf, size_t size)
                         g_opt.forceTaa ? "Compatible (URP 10-13), idle: Force TAA is on, waiting for the main camera "
                                          "with post-processing"
                                        : "Compatible (URP 10-13): tick Force TAA to add TAA"),
+               buf;
+    if (KuroTaaHooked() && KuroForceTaaAvailable())
+        return snprintf(buf, size, "Compatible (Kuro's URP), idle: %s",
+                        !g_opt.taa       ? "Bridge TAA is unticked"
+                        : g_opt.forceTaa ? "Force TAA is on, waiting for a 3D scene"
+                                         : "tick Force TAA"),
                buf;
     if (urp == 13)
         return snprintf(buf, size, "Not compatible: LWRP / URP before 14 has no TAA, jitter or motion vectors"), buf;
@@ -579,6 +586,12 @@ static void DrawStatusTab(void*)
            "Ticked: HDRP's mask of materials excluded from TAA (DLSS / FSR2\n"
            "passes) goes to OptiScaler: DLSS's bias mask, FSR / XeSS's reactive\n"
            "mask. Empty unless the game's materials use that flag.");
+    if (KuroRenderScaleAvailable())
+        toggle("Limit render scale to 100%", g_opt.limitRenderScale, "LimitRenderScale", g_opt.taa,
+               "Ticked: scenes the game renders above the output's resolution\n"
+               "(1.33x, 1.4x) are rendered at the output's while the upscaler\n"
+               "runs. Much lighter.\n"
+               "Unticked: the game's own render scale.");
     if (UrpUpscaleAvailable())
     {
         // Applied on release (or when Ctrl+click typing ends): every new render size recreates the upscaler, so not on
@@ -664,6 +677,7 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* api, O
     g_opt.fsr2 = api->GetBool(plugin, "BridgeFsr2", true);
     g_opt.stp = api->GetBool(plugin, "BridgeStp", true);
     g_opt.fsr1Taau = api->GetBool(plugin, "Fsr1ToTaau", false);
+    g_opt.limitRenderScale = api->GetBool(plugin, "LimitRenderScale", true);
     g_opt.forceTaa = api->GetBool(plugin, "ForceTaa", g_opt.forceTaa); // a per-game default may have set it
     g_opt.jitterTransparents = api->GetBool(plugin, "JitterTransparents", true);
     g_opt.reactiveMask = api->GetBool(plugin, "ReactiveMask", false);

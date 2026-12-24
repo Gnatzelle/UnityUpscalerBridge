@@ -87,6 +87,7 @@ struct MoverCamera
     float view[16], proj[16], nonJittered[16];
     void* body;
     float bodyToWorld[16];
+    bool allSkinned; // skinned meshes are never taken for effect volumes, whatever their shadows and bounds say (Kuro's URP)
 };
 // Install thread, attached; once. `spritesOnly` (URP 12-13): BoxMovers takes sprites alone, MoversAvailable stays false
 void InstallMovers(bool spritesOnly = false);

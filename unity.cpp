@@ -1151,7 +1151,9 @@ const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, 
                    // a cube projecting a blob shadow: the floor in it took the player's motion). Solid movers cast
                    // shadows. shortcut: a moving prop set to cast none gets camera motion only
                    constexpr int kShadowsOff = 0; // ShadowCastingMode.Off
-                   if (g_mov.shadowMode.found() && CallManaged<int>(g_mov.shadowMode, r) == kShadowsOff)
+                   bool skinned = ObjectClass(r) == g_mov.skinnedClass;
+                   if (!(skinned && c.allSkinned) && g_mov.shadowMode.found() &&
+                       CallManaged<int>(g_mov.shadowMode, r) == kShadowsOff)
                    {
                        g_mov.shadowless++;
                        if (logNow && !*leftOut)
@@ -1229,7 +1231,7 @@ const BoxMotion* BoxMovers(void* camera, const MoverCamera& c, const Mat4 view, 
         double in[3];
         for (int a = 0; a < 3; a++)
             in[a] = inv[a][0] * eye[0] + inv[a][1] * eye[1] + inv[a][2] * eye[2] + inv[a][3];
-        if (in[0] >= x.lo[0] && in[0] <= x.hi[0] && in[1] >= x.lo[1] && in[1] <= x.hi[1] && in[2] >= x.lo[2] &&
+        if (!(x.skinned && c.allSkinned && ids) && in[0] >= x.lo[0] && in[0] <= x.hi[0] && in[1] >= x.lo[1] && in[1] <= x.hi[1] && in[2] >= x.lo[2] &&
             in[2] <= x.hi[2])
         {
             g_mov.enclosing++;

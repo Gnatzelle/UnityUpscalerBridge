@@ -231,6 +231,7 @@ struct Options
 {
     std::atomic<bool> taa { true }, fsr2 { true }, stp { true };
     std::atomic<bool> fsr1Taau { false }; // opt-in: HDRP's FSR 1 upscale replaced by TAAU (NGX upscale)
+    std::atomic<bool> limitRenderScale { true }; // Kuro's URP: no supersampling (a scale above 1) under the upscaler
     std::atomic<bool> forceTaa { false }; // opt-in: PPv2 games that do not offer TAA get it (then bridged to NGX)
     std::atomic<bool> jitterTransparents { true }; // PPv1/PPv2: transparents drawn jittered too, so NGX resolves them
     std::atomic<float> urpRenderScale { 1.0f };    // URP TAA games: below 1, render smaller and NGX upscales (TAAU)
@@ -515,6 +516,12 @@ bool Ppv1TaaRecent();        // main thread: v1's own TAA ran within the last se
 void InstallUrp10Taa(void* cameraData); // URP 10-13 Force TAA: jitter, depth rebuild, NGX before post-processing
 bool Urp10TaaHooked();
 bool Urp10LateDepthAvailable();    // URP 12-13: the renderer's own depth buffer can be found (LateDepth)
+bool RestoreAlpha11(ID3D11Resource* scene, ID3D11Resource* upscaled, ID3D11Resource* result); // alpha.cpp
+void IssueAlphaEvent(void* cmd, void* scene, void* upscaled, void* result);
+bool InstallKuroTaa(void* cameraData); // kuro.cpp: Kuro Games' own URP (Punishing: Gray Raven)
+bool KuroTaaHooked();
+bool KuroForceTaaAvailable();
+bool KuroRenderScaleAvailable(); // LimitRenderScale
 bool Urp10ObjectMotionAvailable(); // URP 12-13: URP's motion-vector pass can be queued (ObjectMotion)
 // builtin_taa.cpp
 void InstallBuiltinTaa(); // built-in pipeline, no post-processing stack in use: TAA of our own (ForceTaa)
